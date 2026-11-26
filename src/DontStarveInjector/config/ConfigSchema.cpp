@@ -54,6 +54,10 @@ bool ConfigSchemaRegistry::add(OptionSchemaEntry e) {
     return entry_equal(it->second, e);
 }
 
+bool ConfigSchemaRegistry::remove(std::string_view key) {
+    return entries_.erase(std::string(key)) != 0;
+}
+
 const OptionSchemaEntry *ConfigSchemaRegistry::find(std::string_view key) const {
     auto it = entries_.find(std::string(key));
     if (it == entries_.end()) {

@@ -38,6 +38,20 @@ void PluginHost::register_plugin(IPlugin *plugin) {
         return;
     }
     const auto &id = plugin->manifest().id;
+    if (staged_ && staged_->external) {
+        if (id.empty()) {
+            ++staged_->conflicts;
+            return;
+        }
+        for (const IPlugin *staged : staged_->plugins) {
+            if (staged->manifest().id == id) {
+                ++staged_->conflicts;
+                return;
+            }
+        }
+        staged_->plugins.push_back(plugin);
+        return;
+    }
     if (id.empty() || index_.count(id)) {
         return;
     }
@@ -52,21 +66,84 @@ bool PluginHost::register_option_schema(OptionSchemaEntry e) {
     if (!registration_open_) {
         return false;
     }
-    return option_schema_.add(std::move(e));
+    if (staged_ && staged_->external) {
+        const std::string key = e.key;
+        if (key.empty() || option_schema_.find(key) != nullptr) {
+            // Never touch (or later remove) an entry this window did not create.
+            ++staged_->conflicts;
+            return false;
+        }
+        for (const auto &staged : staged_->schemas) {
+            if (staged.key == key) {
+                ++staged_->conflicts;
+                return false;
+            }
+        }
+        staged_->schemas.push_back(std::move(e));
+        return true;
+    }
+    const std::string key = e.key;
+    const bool ok = option_schema_.add(std::move(e));
+    if (staged_ && ok) {
+        staged_->schema_keys.push_back(key);
+    }
+    return ok;
 }
 
 bool PluginHost::register_service(const char *name, const GiType *types, size_t ntypes, void *fn) {
     if (!registration_open_) {
         return false;
     }
-    return ds::plugin::register_service(name, types, ntypes, fn);
+    if (staged_ && staged_->external) {
+        if (name == nullptr || name[0] == '\0' || types == nullptr || ntypes < 1 ||
+            ntypes > kGiMaxTypes || fn == nullptr ||
+            ds::plugin::lookup_service(name) != nullptr) {
+            ++staged_->conflicts;
+            return false;
+        }
+        for (const auto &staged : staged_->services) {
+            if (staged.name == name) {
+                ++staged_->conflicts;
+                return false;
+            }
+        }
+        StagedService service;
+        service.name = name;
+        service.types.assign(types, types + ntypes);
+        service.fn = fn;
+        staged_->services.push_back(std::move(service));
+        return true;
+    }
+    const bool ok = ds::plugin::register_service(name, types, ntypes, fn);
+    return ok;
 }
 
 bool PluginHost::register_game_injector_export(const char *name, const GiType *types, size_t ntypes, void *fn) {
     if (!registration_open_) {
         return false;
     }
-    return ds::plugin::register_game_injector_export(name, types, ntypes, fn);
+    if (staged_ && staged_->external) {
+        if (name == nullptr || name[0] == '\0' || types == nullptr || ntypes < 1 ||
+            ntypes > kGiMaxTypes || fn == nullptr ||
+            ds::plugin::game_injector_export_exists(name)) {
+            ++staged_->conflicts;
+            return false;
+        }
+        for (const auto &staged : staged_->exports) {
+            if (staged.name == name) {
+                ++staged_->conflicts;
+                return false;
+            }
+        }
+        StagedExport export_entry;
+        export_entry.name = name;
+        export_entry.types.assign(types, types + ntypes);
+        export_entry.fn = fn;
+        staged_->exports.push_back(std::move(export_entry));
+        return true;
+    }
+    const bool ok = ds::plugin::register_game_injector_export(name, types, ntypes, fn);
+    return ok;
 }
 
 namespace {
@@ -107,6 +184,9 @@ bool name_exists(const std::vector<::ds::sig::ProviderV1> &providers, const char
 
 bool PluginHost::register_signature_provider(const ds::sig::ProviderV1 *provider) {
     if (!registration_open_ || !provider_well_formed(provider)) {
+        if (staged_ && staged_->external) {
+            ++staged_->conflicts;
+        }
         return false;
     }
     // One all-or-nothing check: an empty/duplicate name rejects the whole
@@ -115,13 +195,22 @@ bool PluginHost::register_signature_provider(const ds::sig::ProviderV1 *provider
     for (uint32_t i = 0; i < count; ++i) {
         ds::sig::EntryView view{};
         if (!provider->entry_at(provider->self, i, &view)) {
+            if (staged_ && staged_->external) {
+                ++staged_->conflicts;
+            }
             return false;
         }
         if (view.name[0] == '\0' || view.owner[0] == '\0') {
+            if (staged_ && staged_->external) {
+                ++staged_->conflicts;
+            }
             return false;
         }
         if (name_exists(providers_, view.name, view.platform_mask) ||
             name_exists(pending_providers_, view.name, view.platform_mask)) {
+            if (staged_ && staged_->external) {
+                ++staged_->conflicts;
+            }
             return false;
         }
     }
@@ -129,15 +218,115 @@ bool PluginHost::register_signature_provider(const ds::sig::ProviderV1 *provider
     return true;
 }
 
-void PluginHost::publish_module_registration() {
-    for (const auto &provider : pending_providers_) {
-        providers_.push_back(provider);
+void PluginHost::rollback_staged(StagedModule &staged) {
+    for (const auto &service : staged.services) {
+        (void)ds::plugin::unregister_service(service.name);
+    }
+    for (const auto &export_entry : staged.exports) {
+        (void)ds::plugin::unregister_game_injector_export(export_entry.name.c_str());
+    }
+    for (const auto &entry : staged.schemas) {
+        (void)option_schema_.remove(entry.key);
+    }
+    for (const auto &key : staged.schema_keys) {
+        (void)option_schema_.remove(key);
+    }
+    staged.plugins.clear();
+    staged.services.clear();
+    staged.exports.clear();
+    staged.schemas.clear();
+    staged.schema_keys.clear();
+}
+
+bool PluginHost::publish_module_registration() {
+    bool ok = true;
+    bool published_plugin = false;
+    if (staged_ && staged_->external) {
+        ok = staged_->conflicts == 0 && staged_->plugins.size() == 1 &&
+             staged_->plugins.front()->manifest().id == staged_->expected_id;
+        if (ok) {
+            const auto &id = staged_->plugins.front()->manifest().id;
+            ok = index_.count(id) == 0;
+        }
+        // Publish the staged registries as one unit. Everything was checked for
+        // duplicates at registration time; a failure here still reverts the
+        // entries already written in this loop.
+        size_t services_done = 0;
+        size_t exports_done = 0;
+        size_t schemas_done = 0;
+        if (ok) {
+            for (const auto &service : staged_->services) {
+                if (!ds::plugin::register_service(service.name, service.types.data(),
+                                                  service.types.size(), service.fn)) {
+                    ok = false;
+                    break;
+                }
+                ++services_done;
+            }
+        }
+        if (ok) {
+            for (const auto &export_entry : staged_->exports) {
+                if (!ds::plugin::register_game_injector_export(
+                        export_entry.name.c_str(), export_entry.types.data(),
+                        export_entry.types.size(), export_entry.fn)) {
+                    ok = false;
+                    break;
+                }
+                ++exports_done;
+            }
+        }
+        if (ok) {
+            for (const auto &entry : staged_->schemas) {
+                if (!option_schema_.add(entry)) {
+                    ok = false;
+                    break;
+                }
+                ++schemas_done;
+            }
+        }
+        if (ok) {
+            const auto &id = staged_->plugins.front()->manifest().id;
+            index_[id] = entries_.size();
+            Entry e;
+            e.plugin = staged_->plugins.front();
+            e.status = PluginStatus::Registered;
+            entries_.push_back(std::move(e));
+            published_plugin = true;
+        }
+        if (!ok) {
+            for (size_t i = 0; i < services_done; ++i) {
+                (void)ds::plugin::unregister_service(staged_->services[i].name);
+            }
+            for (size_t i = 0; i < exports_done; ++i) {
+                (void)ds::plugin::unregister_game_injector_export(
+                    staged_->exports[i].name.c_str());
+            }
+            for (size_t i = 0; i < schemas_done; ++i) {
+                (void)option_schema_.remove(staged_->schemas[i].key);
+            }
+            if (published_plugin) {
+                index_.erase(staged_->plugins.front()->manifest().id);
+                entries_.pop_back();
+            }
+            rollback_staged(*staged_);
+        }
+    }
+    if (ok) {
+        for (const auto &provider : pending_providers_) {
+            providers_.push_back(provider);
+        }
     }
     pending_providers_.clear();
+    staged_.reset();
+    return ok;
 }
 
 void PluginHost::discard_module_registration() {
+    if (staged_) {
+        rollback_staged(*staged_);
+    }
     pending_providers_.clear();
+    staged_.reset();
 }
 
 size_t PluginHost::signature_provider_count() const {
@@ -148,8 +337,14 @@ const ds::sig::ProviderV1 *PluginHost::signature_provider(size_t index) const {
     return index < providers_.size() ? &providers_[index] : nullptr;
 }
 
-void PluginHost::begin_module_registration() {
+void PluginHost::begin_module_registration(const char *expected_plugin_id) {
     registration_open_ = true;
+    pending_providers_.clear();
+    staged_ = StagedModule{};
+    staged_->external = expected_plugin_id != nullptr;
+    if (expected_plugin_id != nullptr) {
+        staged_->expected_id = expected_plugin_id;
+    }
 }
 
 void PluginHost::end_module_registration() {

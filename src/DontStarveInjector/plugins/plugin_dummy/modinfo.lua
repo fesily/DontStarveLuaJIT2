@@ -1,6 +1,6 @@
--- DST mini-mod / external pack face for debug.dummy
+-- Built-in fixture: this package is one plugin (debug.dummy).
 name = "LuaJIT Plugin Dummy"
-description = "Smoke external luajit_plugin_pack for DontStarveLuaJit2 (debug.dummy)."
+description = "Built-in fixture: one package == one plugin (debug.dummy)."
 author = "fesil"
 version = "1.0.0"
 api_version = 10
@@ -15,7 +15,9 @@ all_clients_require_mod = false
 
 priority = 1000
 
--- External discovery marker (required for packs outside DontStarveLuaJit2)
+-- Marker only: "this package is a plugin". It carries no identity; plugin_dummy
+-- keeps it so plugins/init.lua does not load it into its own registry (legacy
+-- fixture usage, see docs/plugin-system.md).
 luajit_plugin_pack = true
 plugin_id = "debug.dummy"
 

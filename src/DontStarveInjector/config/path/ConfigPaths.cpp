@@ -288,4 +288,105 @@ bool is_supported_lua_vm_type(std::string_view value) {
            value == "5.1"sv || value == "jit_gen"sv || value == "_51"sv;
 }
 
+namespace {
+
+// A first-level directory name made only of ASCII digits is a client account
+// save root, never a dedicated-server owner.
+bool is_account_component(const std::filesystem::path &component) {
+    const auto name = component.native();
+    if (name.empty()) {
+        return false;
+    }
+    for (const auto c : name) {
+        if (c < static_cast<std::decay_t<decltype(c)>>('0') ||
+            c > static_cast<std::decay_t<decltype(c)>>('9')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+std::filesystem::path GetServerModOverridesForAdmission(
+    const GameInfo &game_info, const std::optional<std::string> &ownerdir_hint,
+    std::string *reason) {
+    if (reason != nullptr) {
+        reason->clear();
+    }
+    const auto persist_root = GetPersistentStorageRootDir(game_info.persist_root);
+    if (persist_root.empty()) {
+        if (reason != nullptr) {
+            *reason = "no_persistent_root";
+        }
+        return {};
+    }
+    const auto config_root = persist_root / game_info.config_dir;
+    const auto shard_suffix = game_info.cluster_name / game_info.shared_name / "modoverrides.lua";
+
+    std::error_code ec;
+    auto is_file = [&](const std::filesystem::path &candidate) {
+        ec.clear();
+        return std::filesystem::is_regular_file(candidate, ec) && !ec;
+    };
+
+    if (ownerdir_hint && !ownerdir_hint->empty()) {
+        auto candidate = config_root / util::path_from_utf8(*ownerdir_hint) / shard_suffix;
+        if (is_file(candidate)) {
+            return candidate;
+        }
+    }
+    // Standard shard path first: an un-owned dedicated server writes here and
+    // must not be shadowed by a client's numeric account directory.
+    auto standard = config_root / shard_suffix;
+    if (is_file(standard)) {
+        return standard;
+    }
+    auto cluster_level = config_root / game_info.cluster_name / "modoverrides.lua";
+    if (is_file(cluster_level)) {
+        return cluster_level;
+    }
+
+    std::vector<std::filesystem::path> matches;
+    std::string scan_stop;
+    for (const auto &owner :
+         list_owner_dirs(config_root, game_info.cluster_name, &scan_stop)) {
+        if (is_account_component(owner.filename())) {
+            continue;
+        }
+        auto candidate = owner / shard_suffix;
+        if (is_file(candidate)) {
+            matches.push_back(candidate);
+        }
+    }
+    if (matches.size() == 1) {
+        return matches.front();
+    }
+    if (matches.size() > 1) {
+        if (reason != nullptr) {
+            *reason = "ambiguous_owner";
+        }
+        return {};
+    }
+    if (reason != nullptr) {
+        *reason = "not_found";
+    }
+    return {};
+}
+
+std::filesystem::path GetClientSaveDirForAccount(std::uint32_t account_id) {
+    if (account_id == 0) {
+        return {};
+    }
+    // Same platform root resolution as the server paths (persistent_storage_root
+    // default, -conf_dir override), so a client profile is found even when the
+    // server binds a different conf_dir without an explicit persistent root.
+    const auto game_info = GetServerGameInfo();
+    const auto root = GetPersistentStorageRootDir(game_info.persist_root);
+    if (root.empty()) {
+        return {};
+    }
+    return root / game_info.config_dir / std::to_string(account_id) / "client_save";
+}
+
 } // namespace ds::config::path

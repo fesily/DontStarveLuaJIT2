@@ -47,6 +47,8 @@ class ConfigSchemaRegistry {
 public:
     // returns false on conflict (same key, different type/default/allowed)
     bool add(OptionSchemaEntry e);
+    // Rollback of a staged entry (external module registration window).
+    bool remove(std::string_view key);
     const OptionSchemaEntry *find(std::string_view key) const;
     std::vector<const OptionSchemaEntry *> all() const;
     size_t size() const { return entries_.size(); }

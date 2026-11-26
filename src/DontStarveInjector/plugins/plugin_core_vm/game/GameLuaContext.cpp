@@ -5,6 +5,8 @@
 #include "LuajitVariantNames.hpp"
 #include "config/ResolvedConfig.hpp"
 #include "config/ConfigSession.hpp"
+#include "core/ExternalPluginAdmission.hpp"
+#include "../injector/ExternalPackLuaExports.hpp"
 #include "util/platform.hpp"
 #include "util/lua_io2.hpp"
 #include "io/gameio.h"
@@ -19,6 +21,8 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #ifndef _WIN32
 #include <dlfcn.h>
@@ -522,6 +526,88 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
 }
 
 namespace ds::core_vm::detail {
+namespace {
+
+// One hand-off per lua_State. The flag lives in that state's registry: it dies
+// with the state, so a VM switch that reuses the same lua_State address is not
+// mistaken for a second install.
+constexpr const char *kModEnvLatchKey = "__ds_luajit_mod_env_initialized";
+
+// The admission table is keyed by a token stored in this state's registry, never
+// by the lua_State pointer: the C side must not dereference a state that was
+// destroyed, and a new state at the same address starts with an empty table.
+ds::plugin::ExternalPackStateToken state_admission_token(LuaApis &api, lua_State *L) {
+    api._lua_getfield(L, LUA_REGISTRYINDEX, kExternalPackStateTokenKey);
+    ds::plugin::ExternalPackStateToken token = 0;
+    if (api._lua_type(L, -1) == LUA_TNUMBER) {
+        token = static_cast<decltype(token)>(api._lua_tointeger(L, -1));
+    }
+    api._lua_pop(L, 1);
+    if (token == 0) {
+        token = ds::plugin::allocate_external_pack_state_token();
+        api._lua_pushinteger(L, static_cast<lua_Integer>(token));
+        api._lua_setfield(L, LUA_REGISTRYINDEX, kExternalPackStateTokenKey);
+    }
+    return token;
+}
+
+bool latch_mod_environment(LuaApis &api, lua_State *L) {
+    api._lua_getfield(L, LUA_REGISTRYINDEX, kModEnvLatchKey);
+    const bool already = api._lua_type(L, -1) == LUA_TBOOLEAN && api._lua_toboolean(L, -1) != 0;
+    api._lua_pop(L, 1);
+    if (already) {
+        return false;
+    }
+    api._lua_pushboolean(L, 1);
+    api._lua_setfield(L, LUA_REGISTRYINDEX, kModEnvLatchKey);
+    return true;
+}
+
+// private_root._install_external_pack_admissions(modnames): rebuilds this
+// state's external pack admission table from the game's actual selection.
+// Raw API table calls (this TU links no Lua symbols), one state identity: the
+// list is stored against the calling lua_State and every read export queries it.
+int install_external_pack_admissions(lua_State *L) {
+    auto *ctx = GameLuaContextImpl::currentCtx;
+    FAST_ASSUME(ctx != nullptr);
+    LuaApis &api = ctx->api;
+    api._luaL_checktype(L, 1, LUA_TTABLE);
+
+    std::vector<std::string> names;
+    const int count = static_cast<int>(api._lua_objlen(L, 1));
+    names.reserve(static_cast<std::size_t>(count > 0 ? count : 0));
+    for (int i = 1; i <= count; ++i) {
+        api._lua_rawgeti(L, 1, i);
+        if (api._lua_type(L, -1) == LUA_TSTRING) {
+            std::size_t len = 0;
+            const char *name = api._lua_tolstring(L, -1, &len);
+            if (name != nullptr && len > 0) {
+                names.emplace_back(name, len);
+            }
+        }
+        api._lua_pop(L, 1);
+    }
+
+    const auto report = ds::plugin::bind_external_pack_state(state_admission_token(api, L), names);
+
+    api._lua_createtable(L, 0, 4);
+    api._lua_pushinteger(L, static_cast<lua_Integer>(report.bound_mods));
+    api._lua_setfield(L, -2, "bound_mods");
+    api._lua_pushinteger(L, static_cast<lua_Integer>(report.plugins_lua_only));
+    api._lua_setfield(L, -2, "plugins_lua_only");
+    api._lua_pushinteger(L, static_cast<lua_Integer>(report.plugins_native));
+    api._lua_setfield(L, -2, "plugins_native");
+    api._lua_createtable(L, static_cast<int>(report.skipped.size()), 0);
+    int index = 1;
+    for (const auto &reason : report.skipped) {
+        api._lua_pushlstring(L, reason.data(), reason.size());
+        api._lua_rawseti(L, -2, index++);
+    }
+    api._lua_setfield(L, -2, "skipped");
+    return 1;
+}
+
+} // namespace
 
 // GameInjector.InitializeModEnvironment(mod_env): the one hand-off from this mod to the plugin.
 // It binds the injector tables into the mod's environment (the mod clears the real GLOBAL
@@ -538,6 +624,9 @@ int initialize_mod_environment(lua_State *L) {
     }
     LuaApis &api = ctx->api;
     api._luaL_checktype(L, 1, LUA_TTABLE);  // the mod's env table
+    if (!latch_mod_environment(api, L)) {
+        return api._luaL_error(L, "mod environment already initialized for this lua_State");
+    }
     api.push_private_root(L);
 
     // The mod's own environment keeps both injector tables. Nothing is exported to GLOBAL and no
@@ -546,6 +635,11 @@ int initialize_mod_environment(lua_State *L) {
     api._lua_setfield(L, 1, "GameInjector");
     api._lua_getfield(L, -1, "GameLuaInjector");
     api._lua_setfield(L, 1, "GameLuaInjector");
+
+    // Private per-state admission builder: mounted on the private root only (never
+    // on the public GameInjector table), so only this mod can hand the selection in.
+    api._lua_pushcfunction(L, &install_external_pack_admissions);
+    api._lua_setfield(L, -2, "_install_external_pack_admissions");
 
     // results: root, real registry (the manager writes its private caches into both).
     api._lua_pushvalue(L, LUA_REGISTRYINDEX);

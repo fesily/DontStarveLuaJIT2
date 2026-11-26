@@ -1,9 +1,10 @@
 #include "Workshop.hpp"
-#include "util/platform.hpp"
+#include "util/GamePaths.hpp"
 #include "util/PathText.hpp"
 
 #include <algorithm>
 #include <string>
+#include <spdlog/fmt/std.h>
 #include <spdlog/spdlog.h>
 
 namespace ds::sdk::steam {
@@ -13,16 +14,6 @@ std::optional<std::filesystem::path> steam_root;
 std::optional<std::filesystem::path> content_directory;
 std::string absolute_directory;
 bool directory_resolved = false;
-
-std::optional<std::filesystem::path> GetCommandLineDirectory() {
-    const auto cmds = get_cmds();
-    auto iter = std::find(cmds.begin(), cmds.end(), "-ugc_directory");
-    if (iter != cmds.end() && ++iter != cmds.end()) {
-        spdlog::info("workshop_dir ugc_directory: {}", *iter);
-        return *iter;
-    }
-    return std::nullopt;
-}
 
 } // namespace
 
@@ -37,14 +28,17 @@ void SetWorkshopDirectory(const char *folder) {
 
 const std::optional<std::filesystem::path> &GetWorkshopDirectory() {
     if (!directory_resolved) {
-        static const auto command_line_root = GetCommandLineDirectory();
-        const auto &root = command_line_root ? command_line_root : steam_root;
-        if (root) {
-            content_directory = *root / "content" / "322330";
+        // `-ugc_directory` (UTF-8 command line) wins; then a path captured from
+        // the Steam UGC hook; the exe-derived Steam default is the last fallback.
+        auto command_line_root = ds::util::command_line_ugc_content_root();
+        if (!command_line_root.empty()) {
+            content_directory = std::move(command_line_root);
+        } else if (steam_root) {
+            content_directory = *steam_root / "content" / "322330";
         } else {
-            auto fallback = std::filesystem::relative(std::filesystem::path("..") / ".." / ".." / "workshop");
-            if (std::filesystem::exists(fallback)) {
-                content_directory = fallback / "content" / "322330";
+            auto exe_root = ds::util::workshop_content_root();
+            if (!exe_root.empty()) {
+                content_directory = std::move(exe_root);
             }
         }
         directory_resolved = true;

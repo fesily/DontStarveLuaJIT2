@@ -1,18 +1,15 @@
 #include "ExternalPluginDiscovery.hpp"
+
 #include "EnabledDstMods.hpp"
-#include "PluginPackModinfo.hpp"
+#include "ExternalPackFs.hpp"
+#include "ExternalPluginAdmission.hpp"
+#include "ExternalPluginModinfo.hpp"
 #include "util/PathText.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <string_view>
-
-#if defined(_WIN32)
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <Windows.h>
-#endif
+#include <unordered_set>
 
 namespace ds::plugin {
 namespace {
@@ -37,16 +34,6 @@ bool ieq_ascii(std::string_view a, std::string_view b) {
     return true;
 }
 
-const char *plugin_module_extension() {
-#if defined(_WIN32)
-    return ".dll";
-#elif defined(__APPLE__)
-    return ".dylib";
-#else
-    return ".so";
-#endif
-}
-
 std::filesystem::path weakly_canonical_or(const std::filesystem::path &p, std::error_code &ec) {
     auto c = std::filesystem::weakly_canonical(p, ec);
     if (ec) {
@@ -54,6 +41,17 @@ std::filesystem::path weakly_canonical_or(const std::filesystem::path &p, std::e
         return p.lexically_normal();
     }
     return c;
+}
+
+void reserve_builtin_identities(std::unordered_set<std::string> &ids,
+                                std::unordered_set<std::string> &stems) {
+    for (const auto &builtin : builtin_plugin_identities()) {
+        ids.insert(builtin.plugin_id);
+        if (builtin.dir_stem != nullptr) {
+            stems.insert(builtin.dir_stem);
+        }
+        stems.insert(external_pack_stem(builtin.plugin_id));
+    }
 }
 
 } // namespace
@@ -70,8 +68,6 @@ bool path_under_root(const std::filesystem::path &root, const std::filesystem::p
     if (rs.empty()) {
         return false;
     }
-    // Exact match (root itself) is allowed for jail checks of the root path;
-    // module candidates should still be under plugins/ — listing enforces that.
     if (ieq_ascii(rs, cs)) {
         return true;
     }
@@ -89,55 +85,13 @@ bool path_under_root(const std::filesystem::path &root, const std::filesystem::p
 #endif
 }
 
-std::vector<std::filesystem::path> list_pack_modules_under_mod(const std::filesystem::path &mod_root) {
-    std::vector<std::filesystem::path> out;
-    if (mod_root.empty()) {
-        return out;
-    }
-    const auto plugins = mod_root / "plugins";
-    std::error_code ec;
-    if (!std::filesystem::is_directory(plugins, ec)) {
-        return out;
-    }
-
-    for (const auto &entry : std::filesystem::directory_iterator(plugins, ec)) {
-        if (ec) {
-            break;
-        }
-        if (!entry.is_directory(ec) || ec) {
-            continue;
-        }
-        const auto stem = util::path_to_utf8(entry.path().filename());
-        if (stem.rfind("plugin_", 0) != 0) {
-            continue;
-        }
-        auto module_path = entry.path() / (stem + plugin_module_extension());
-        if (!std::filesystem::is_regular_file(module_path, ec) || ec) {
-#if defined(__APPLE__)
-            module_path = entry.path() / (stem + std::string(".so"));
-            if (!std::filesystem::is_regular_file(module_path, ec) || ec) {
-                continue;
-            }
-#else
-            continue;
-#endif
-        }
-        if (!path_under_root(mod_root, module_path)) {
-            continue;
-        }
-        std::error_code path_ec;
-        auto abs = weakly_canonical_or(module_path, path_ec);
-        out.push_back(std::move(abs));
-    }
-    return out;
-}
-
-
 ExternalDiscoverReport
 discover_and_load_external_plugins(PluginHost &host, bool is_client,
                                    const std::filesystem::path &this_mod_root,
                                    ExternalModuleLoadFn load_fn) {
     ExternalDiscoverReport report;
+    set_external_admission_role(is_client);
+
     std::error_code ec;
     std::filesystem::path this_root_canon;
     if (!this_mod_root.empty()) {
@@ -148,73 +102,127 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
         }
     }
 
-    auto mods = enumerate_enabled_dst_mods(is_client);
+    const auto mods = enumerate_enabled_dst_mods(is_client);
     report.mods_seen = mods.size();
+    std::fprintf(stderr, "[plugin-discover] role=%s mods_seen=%zu\n",
+                 is_client ? "client" : "server", mods.size());
+
+    std::unordered_set<std::string> reserved_ids;
+    std::unordered_set<std::string> reserved_stems;
+    reserve_builtin_identities(reserved_ids, reserved_stems);
+    for (const auto &admission : external_startup_admissions()) {
+        reserved_ids.insert(admission.plugin_id);
+        reserved_stems.insert(admission.stem);
+    }
+
+    std::unordered_set<std::string> legacy_warned;
 
     for (const auto &mod : mods) {
         if (mod.root.empty()) {
             report.skipped.push_back(mod.name + ": empty_root");
             continue;
         }
-        auto mod_canon = std::filesystem::weakly_canonical(mod.root, ec);
-        if (ec) {
-            mod_canon = mod.root.lexically_normal();
-            ec.clear();
-        }
+        std::error_code mod_ec;
+        const auto mod_canon = weakly_canonical_or(mod.root, mod_ec);
+        const auto mod_text = util::path_to_utf8_generic(mod_canon);
         if (!this_root_canon.empty() &&
-            util::path_to_utf8_generic(mod_canon) ==
-                util::path_to_utf8_generic(this_root_canon)) {
+            mod_text == util::path_to_utf8_generic(this_root_canon)) {
             std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=this_mod\n", mod.name.c_str());
             continue;
         }
 
-        const auto modinfo_path = mod.root / "modinfo.lua";
-        auto info = parse_plugin_pack_modinfo(modinfo_path);
-        if (!external_pack_trust_ok(info)) {
+        // A legacy container layout is ignored, not loaded; the root rules are
+        // the only ones. Warn once per mod root.
+        std::error_code plugins_ec;
+        if (std::filesystem::is_directory(mod_canon / "plugins", plugins_ec) &&
+            legacy_warned.insert(mod_text).second) {
+            std::fprintf(stderr,
+                         "[plugin-discover] warn mod=%s reason=legacy_container_layout "
+                         "(<mod>/plugins is not scanned; move the module and plugin_main.lua "
+                         "to the mod root)\n",
+                         mod.name.c_str());
+        }
+
+        const auto info = review_external_pack_modinfo(mod_canon);
+        if (!external_plugin_trust_ok(info)) {
             std::string reason = !info.ok ? ("modinfo:" + info.parse_error)
                                           : (!info.luajit_plugin_pack ? "no_luajit_plugin_pack"
-                                                                      : "missing_plugin_id");
+                                                                      : "unsafe_plugin_id");
             report.skipped.push_back(mod.name + ": " + reason);
             std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=%s\n", mod.name.c_str(),
                          reason.c_str());
             continue;
         }
-
-        ++report.mods_accepted;
-        std::fprintf(stderr, "[plugin-discover] accept mod=%s id=%s\n", mod.name.c_str(),
-                     info.plugin_id.c_str());
-
-        auto modules = list_pack_modules_under_mod(mod.root);
-        for (const auto &module_path : modules) {
-            if (!path_under_root(mod.root, module_path)) {
-                report.skipped.push_back(util::path_to_utf8(module_path) + ": path_jail");
-                std::fprintf(stderr, "[plugin-discover] skip mod=%s path=%s reason=path_jail\n",
-                             mod.name.c_str(), util::path_to_utf8(module_path).c_str());
-                continue;
-            }
-            std::string skip;
-            bool loaded = false;
-            if (load_fn) {
-                loaded = load_fn(module_path, &skip);
-            } else {
-                // Production path requires a live DynamicPluginLoader instance;
-                // call site uses load_all overload that passes a bound load_fn.
-                skip = "no_load_fn";
-            }
-            if (!loaded) {
-                report.skipped.push_back(util::path_to_utf8(module_path) + ": " +
-                                         (skip.empty() ? "load_failed" : skip));
-                std::fprintf(stderr, "[plugin-discover] skip mod=%s path=%s reason=%s\n",
-                             mod.name.c_str(), util::path_to_utf8(module_path).c_str(),
-                             skip.empty() ? "load_failed" : skip.c_str());
-                continue;
-            }
-            ++report.modules_loaded;
-            report.loaded_modules.push_back(util::path_to_utf8(module_path));
-            std::fprintf(stderr, "[plugin-discover] load mod=%s id=%s module=%s\n", mod.name.c_str(),
-                         info.plugin_id.c_str(), util::path_to_utf8(module_path).c_str());
-            (void)host;
+        if (is_client && !info.client_only_mod) {
+            report.skipped.push_back(mod.name + ": client_only_required");
+            std::fprintf(stderr,
+                         "[plugin-discover] skip mod=%s reason=client_only_required "
+                         "(native load needs client_only_mod = true)\n",
+                         mod.name.c_str());
+            continue;
         }
+
+        const auto scan = list_pack_modules_at_root(mod_canon);
+        if (!scan.rejected.empty()) {
+            const std::string reason = "module_rejected:" + scan.rejected.front();
+            report.skipped.push_back(mod.name + ": " + reason);
+            std::fprintf(stderr,
+                         "[plugin-discover] skip mod=%s reason=%s (a rejected plugin_* file "
+                         "invalidates the pack)\n",
+                         mod.name.c_str(), reason.c_str());
+            continue;
+        }
+        if (scan.count == ExternalModuleCount::Ambiguous) {
+            report.skipped.push_back(mod.name + ": ambiguous_module");
+            std::fprintf(stderr,
+                         "[plugin-discover] skip mod=%s reason=ambiguous_module (>=2 "
+                         "current-platform plugin_* modules at the pack root)\n",
+                         mod.name.c_str());
+            continue;
+        }
+        if (scan.count == ExternalModuleCount::None) {
+            // Lua-only pack: the Lua face is bound per lua_State later.
+            continue;
+        }
+
+        const auto &module_path = scan.modules.front();
+        const auto module_text = util::path_to_utf8_generic(module_path);
+        const auto stem = external_pack_stem(info.plugin_id);
+        if (reserved_ids.count(info.plugin_id) != 0 || reserved_stems.count(stem) != 0) {
+            report.skipped.push_back(mod.name + ": duplicate_stem");
+            std::fprintf(stderr,
+                         "[plugin-discover] skip mod=%s plugin_id=%s reason=duplicate_stem\n",
+                         mod.name.c_str(), info.plugin_id.c_str());
+            continue;
+        }
+
+        std::string skip;
+        bool loaded = false;
+        if (load_fn) {
+            loaded = load_fn(module_path, stem, info.plugin_id, &skip);
+        } else {
+            skip = "no_load_fn";
+        }
+        if (!loaded) {
+            report.skipped.push_back(module_text + ": " + (skip.empty() ? "load_failed" : skip));
+            std::fprintf(stderr, "[plugin-discover] skip mod=%s plugin_id=%s module=%s reason=%s\n",
+                         mod.name.c_str(), info.plugin_id.c_str(), module_text.c_str(),
+                         skip.empty() ? "load_failed" : skip.c_str());
+            continue;
+        }
+
+        // Only a published registration reserves the identity for the process.
+        reserved_ids.insert(info.plugin_id);
+        reserved_stems.insert(stem);
+        record_external_startup_admission(
+            ExternalStartupAdmission{mod.name, mod_text, info.plugin_id, stem, module_text});
+
+        ++report.plugins_accepted;
+        ++report.modules_loaded;
+        report.loaded_modules.push_back(module_text);
+        std::fprintf(stderr, "[plugin-discover] accept mod=%s plugin_id=%s module=%s\n",
+                     mod.name.c_str(), info.plugin_id.c_str(), module_text.c_str());
+        (void)host;
     }
     return report;
 }

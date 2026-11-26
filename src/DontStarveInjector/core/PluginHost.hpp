@@ -8,6 +8,7 @@
 
 #include <string>
 #include <string_view>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -71,14 +72,20 @@ public:
     // staged and only published after the module's init succeeded, so a module
     // that fails init never leaves a provider behind.
     DS_PLUGIN_HOST_API bool register_signature_provider(const ds::sig::ProviderV1 *provider);
-    DS_PLUGIN_HOST_API void publish_module_registration();
+    // Publishes the registration window. Returns false when an external window
+    // (non-null expected_plugin_id) was rejected: nothing is left behind.
+    DS_PLUGIN_HOST_API bool publish_module_registration();
     DS_PLUGIN_HOST_API void discard_module_registration();
     // Published providers, for the Injector to adopt into its SignatureManager
     // (the single runtime registry). Empty in the DS_PLUGIN_HOST_STATIC tests.
     DS_PLUGIN_HOST_API size_t signature_provider_count() const;
     DS_PLUGIN_HOST_API const ds::sig::ProviderV1 *signature_provider(size_t index) const;
 
-    DS_PLUGIN_HOST_API void begin_module_registration();
+    // expected_plugin_id == nullptr: built-in module window (registrations apply
+    // immediately, as before). Non-null: external window, where plugin entries,
+    // option schemas, services, exports and providers are staged and published
+    // only if the module commits exactly one IPlugin whose manifest id matches.
+    DS_PLUGIN_HOST_API void begin_module_registration(const char *expected_plugin_id = nullptr);
     DS_PLUGIN_HOST_API void end_module_registration();
     DS_PLUGIN_HOST_API ConfigSchemaRegistry &option_schema();
     DS_PLUGIN_HOST_API const ConfigSchemaRegistry &option_schema() const;
@@ -113,6 +120,32 @@ private:
     const Entry *find(std::string_view id) const;
     std::vector<std::string> topo_order_for_phase(PluginPhase phase) const;
 
+    // External module registration window: everything a module registers is
+    // staged here and published atomically only after the module's init reported
+    // success and the transaction shape was accepted. A rejected window therefore
+    // leaves no schema/schema-shadowing, service, export or provider behind.
+    struct StagedService {
+        std::string name;
+        std::vector<GiType> types;
+        void *fn = nullptr;
+    };
+    struct StagedExport {
+        std::string name;
+        std::vector<GiType> types;
+        void *fn = nullptr;
+    };
+    struct StagedModule {
+        bool external = false;
+        std::string expected_id;
+        std::vector<IPlugin *> plugins;
+        std::vector<StagedService> services;
+        std::vector<StagedExport> exports;
+        std::vector<OptionSchemaEntry> schemas;
+        std::vector<std::string> schema_keys; // built-in window rollback
+        size_t conflicts = 0;
+    };
+    void rollback_staged(StagedModule &staged);
+
     std::vector<Entry> entries_;
     std::unordered_map<std::string, size_t> index_;
     std::vector<PluginEvent> events_;
@@ -123,6 +156,7 @@ private:
     // Staged during module_init; published only when init reported success.
     std::vector<::ds::sig::ProviderV1> pending_providers_;
     std::vector<::ds::sig::ProviderV1> providers_;
+    std::optional<StagedModule> staged_;
     // Production: closed until DynamicPluginLoader opens around module_init.
     // DS_PLUGIN_HOST_STATIC tests: open by default so graph tests stay simple.
 #if defined(DS_PLUGIN_HOST_STATIC)

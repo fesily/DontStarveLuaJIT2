@@ -48,6 +48,7 @@ set(PLUGIN_CORE_VM_GAME_SOURCES
 )
 set(PLUGIN_CORE_VM_INJECTOR_SOURCES
     injector/GameLuaModule.cpp
+    injector/ExternalPackLuaExports.cpp
     injector/GameLuaInjectFramework.c
     injector/GameInjectorApply.cpp
 )

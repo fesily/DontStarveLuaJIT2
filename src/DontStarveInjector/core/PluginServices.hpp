@@ -16,6 +16,8 @@
 namespace ds::plugin {
 
 bool register_service(std::string_view name, const GiType *types, size_t ntypes, void *fn);
+// Rollback of one staged registration (external module registration window).
+bool unregister_service(std::string_view name);
 void *lookup_service(std::string_view name);
 void *lookup_service_typed(std::string_view name, const GiType *types, size_t ntypes);
 

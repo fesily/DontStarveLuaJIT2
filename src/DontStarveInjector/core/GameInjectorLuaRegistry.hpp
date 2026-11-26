@@ -42,6 +42,10 @@ struct GameInjectorExport {
 // Window-gated write (PluginHost). types[0]=ret, types[1..ntypes)=args.
 // ntypes must be in [1, kGiMaxTypes]. Copies the type array into registry storage.
 bool register_game_injector_export(const char *name, const GiType *types, size_t ntypes, void *fn);
+// Rollback of one staged registration (external module registration window).
+bool unregister_game_injector_export(const char *name);
+// Presence probe used to reject an external module before it stages a duplicate.
+bool game_injector_export_exists(const char *name);
 
 // Snapshot for core.vm (name/types point into registry storage until process exit).
 int copy_game_injector_exports(GameInjectorExport *out, int max);

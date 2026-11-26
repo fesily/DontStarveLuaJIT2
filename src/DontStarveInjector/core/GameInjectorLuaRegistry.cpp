@@ -44,6 +44,33 @@ bool register_game_injector_export(const char *name, const GiType *types, size_t
     return true;
 }
 
+bool unregister_game_injector_export(const char *name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    std::lock_guard lock(g_mu);
+    for (auto it = g_exports.begin(); it != g_exports.end(); ++it) {
+        if (it->name == name) {
+            g_exports.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool game_injector_export_exists(const char *name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    std::lock_guard lock(g_mu);
+    for (const auto &e : g_exports) {
+        if (e.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int copy_game_injector_exports(GameInjectorExport *out, int max) {
     std::lock_guard lock(g_mu);
     const int n = static_cast<int>(g_exports.size());

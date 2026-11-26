@@ -1199,11 +1199,13 @@ COMPAT53_API void luaL_requiref(lua_State* L, const char* modname, lua_CFunction
 #endif
 #include "config/ConfigSchema.hpp"
 #include "core/PluginPath.hpp"
+#include "ExternalPackLuaExports.hpp"
 #include "core/ExternalPluginDiscovery.hpp"
 #include "util/PathText.hpp"
 
 #include <fstream>
 #include <iterator>
+#include <string_view>
 #include "util/PersistentString.hpp"
 
 
@@ -1302,6 +1304,11 @@ int luaopen_GameInjector(lua_State* L) {
     lua_setfield(L, -2, "InitializeModEnvironment");
     lua_pushcclosure(L, &game_injector_get_function_environment, 0);
     lua_setfield(L, -2, "GetFunctionEnvironment");
+    // External pack faces: exact-arity closures over the per-state admission table.
+    lua_pushcfunction(L, &ds::core_vm::detail::external_pack_root_export);
+    lua_setfield(L, -2, "DS_LUAJIT_external_pack_root");
+    lua_pushcfunction(L, &ds::core_vm::detail::pack_readfile_export);
+    lua_setfield(L, -2, "DS_LUAJIT_pack_readfile");
     ds::core_vm::apply_game_injector_exports(L, -1);
     lua_settop(L, lua_gettop(L) - 1);
 

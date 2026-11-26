@@ -259,8 +259,10 @@ DynamicLoadReport DynamicPluginLoader::load_all(PluginHost &host, bool is_client
     // External enabled packs: trust gate then load via this loader instance.
     auto ext = discover_and_load_external_plugins(
         host, is_client, this_mod_root,
-        [this, &host](const std::filesystem::path &module_path, std::string *skip_reason) {
-            return this->load_module_path(host, module_path, skip_reason);
+        [this, &host](const std::filesystem::path &module_path, std::string_view stem,
+                      std::string_view expected_plugin_id, std::string *skip_reason) {
+            return this->load_module_path(host, module_path, skip_reason, stem,
+                                          expected_plugin_id);
         });
     report.loaded_modules.insert(report.loaded_modules.end(), ext.loaded_modules.begin(),
                                  ext.loaded_modules.end());
@@ -270,25 +272,46 @@ DynamicLoadReport DynamicPluginLoader::load_all(PluginHost &host, bool is_client
 
 
 bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesystem::path &module_path,
-                                           std::string *skip_reason) {
+                                           std::string *skip_reason,
+                                           std::string_view stem_override,
+                                           std::string_view expected_plugin_id) {
     std::error_code path_ec;
     const auto abs = std::filesystem::weakly_canonical(module_path, path_ec);
     const auto path = path_ec ? module_path : abs;
     const auto path_str = util::path_to_utf8(path);
 
+    const bool external = !stem_override.empty();
+    const std::string stem =
+        external ? std::string{stem_override} : stem_from_module_path(path);
+
     // One copy per plugin stem: external enabled packs can carry a package whose
     // stem the built-in root already initialized, and initializing the second copy
     // re-registers its services (host rejects init, the module is then unloaded
     // while the first copy's registrations stay live).
-    if (!mark_stem_handled(handled_stems_, stem_from_module_path(path))) {
-        if (skip_reason) {
-            *skip_reason = "duplicate_stem";
+    if (!external) {
+        if (!mark_stem_handled(handled_stems_, stem)) {
+            if (skip_reason) {
+                *skip_reason = "duplicate_stem";
+            }
+            std::fprintf(stderr,
+                         "[DynamicPluginLoader] skipped duplicate module (stem already handled "
+                         "from an earlier root): %s\n",
+                         path_str.c_str());
+            return false;
         }
-        std::fprintf(stderr,
-                     "[DynamicPluginLoader] skipped duplicate module (stem already handled "
-                     "from an earlier root): %s\n",
-                     path_str.c_str());
-        return false;
+    } else {
+        for (const auto &done : handled_stems_) {
+            if (done == stem) {
+                if (skip_reason) {
+                    *skip_reason = "duplicate_stem";
+                }
+                std::fprintf(stderr,
+                             "[DynamicPluginLoader] skipped external module (stem already "
+                             "reserved): %s stem=%s\n",
+                             path_str.c_str(), stem.c_str());
+                return false;
+            }
+        }
     }
 
     (void)configure_plugin_dll_search({path.parent_path()});
@@ -335,32 +358,33 @@ bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesyst
     }
 
     bool ok = false;
+    const char *required_id = external ? expected_plugin_id.data() : nullptr;
     try {
-        host.begin_module_registration();
+        host.begin_module_registration(required_id);
         ok = init(&host);
         host.end_module_registration();
     } catch (...) {
         host.end_module_registration();
         ok = false;
     }
-    // Staged signature providers become visible only for a module that actually
-    // finished init; a failed module must not leave callbacks into a library we
-    // are about to close.
-    if (ok) {
-        host.publish_module_registration();
-    } else {
-        host.discard_module_registration();
-    }
-    if (!ok) {
-        close_library(handle);
+    // Providers/entries become visible only for a module that finished init and
+    // (external) committed exactly the declared plugin. Once `init` ran, the
+    // handle stays mapped even on rejection: static constructors may already have
+    // registered destructors and objects the host still points at.
+    const bool published = ok ? host.publish_module_registration() : (host.discard_module_registration(), false);
+    handles_.push_back(handle);
+    if (!published) {
         if (skip_reason) {
-            *skip_reason = "init_failed";
+            *skip_reason = ok ? "registration_rejected" : "init_failed";
         }
-        std::fprintf(stderr, "[DynamicPluginLoader] init_failed: %s\n", path_str.c_str());
+        std::fprintf(stderr, "[DynamicPluginLoader] %s: %s\n",
+                     ok ? "registration_rejected" : "init_failed", path_str.c_str());
         return false;
     }
 
-    handles_.push_back(handle);
+    if (external) {
+        handled_stems_.push_back(stem);
+    }
     std::fprintf(stderr, "[DynamicPluginLoader] loaded: %s\n", path_str.c_str());
     std::fflush(stderr);
     return true;
@@ -469,19 +493,18 @@ DynamicLoadReport DynamicPluginLoader::load_directory(PluginHost &host, const st
             host.end_module_registration();
             ok = false;
         }
-        if (ok) {
-            host.publish_module_registration();
-        } else {
-            host.discard_module_registration();
-        }
-        if (!ok) {
-            close_library(handle);
-            report.skipped.push_back(skip_reason(path, "init_failed"));
-            std::fprintf(stderr, "[DynamicPluginLoader] init_failed: %s\n", path_str.c_str());
+        // Same rule as load_module_path: once init ran, the handle stays mapped.
+        // Static constructors/destructors and host pointers make unload UB.
+        const bool published =
+            ok ? host.publish_module_registration() : (host.discard_module_registration(), false);
+        handles_.push_back(handle);
+        if (!published) {
+            report.skipped.push_back(skip_reason(path, ok ? "registration_rejected" : "init_failed"));
+            std::fprintf(stderr, "[DynamicPluginLoader] %s: %s\n",
+                         ok ? "registration_rejected" : "init_failed", path_str.c_str());
             continue;
         }
 
-        handles_.push_back(handle);
         report.loaded_modules.push_back(path_str);
         std::fprintf(stderr, "[DynamicPluginLoader] loaded: %s\n", path_str.c_str());
     }

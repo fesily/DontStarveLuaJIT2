@@ -12,6 +12,7 @@ set(SOURCES
         ${DONTSTARVEINJECTOR_UTIL_DIR}/module.cpp
         ${DONTSTARVEINJECTOR_UTIL_DIR}/lua51_object.cpp
         ${DONTSTARVEINJECTOR_UTIL_DIR}/PersistentString.cpp
+        ${DONTSTARVEINJECTOR_UTIL_DIR}/GamePaths.cpp
         ${DONTSTARVEINJECTOR_UTIL_DIR}/Unsafedata.cpp
         config/ConfigSession.cpp
         GameRuntimeApis.cpp
@@ -45,7 +46,9 @@ set(SOURCES
         core/PluginPendingUpdates.cpp
         core/PluginProcessLock.cpp
         core/CoreVmBootstrap.cpp
-        core/PluginPackModinfo.cpp
+        core/ExternalPluginModinfo.cpp
+        core/ExternalPackFs.cpp
+        core/ExternalPluginAdmission.cpp
         core/ExternalPluginDiscovery.cpp
         core/EnabledDstMods.cpp
 )
