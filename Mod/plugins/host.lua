@@ -311,7 +311,23 @@ function PluginHost:loaded_order(phase)
     return out
 end
 
+-- External packages never observe this plugin's injector/controller/mod env: the
+-- same stripped view is used for when()/can_load() and for load().
+local function external_ctx(plugin, ctx)
+    if not plugin or plugin.external ~= true or type(ctx) ~= "table" then
+        return ctx
+    end
+    local stripped = {}
+    for key, value in pairs(ctx) do
+        if key ~= "injector" and key ~= "mod_env" and key ~= "controller" then
+            stripped[key] = value
+        end
+    end
+    return stripped
+end
+
 local function can_load_plugin(plugin, ctx)
+    ctx = external_ctx(plugin, ctx)
     if type(plugin.can_load) == "function" then
         return plugin.can_load(ctx) and true or false
     end
@@ -739,7 +755,7 @@ function PluginHost:load_phase(phase)
                 local load_fn = e.plugin.load
                 local ok, err = true, nil
                 if type(load_fn) == "function" then
-                    ok, err = pcall(load_fn, self.last_ctx)
+                    ok, err = pcall(load_fn, external_ctx(e.plugin, self.last_ctx))
                 end
                 if ok then
                     e.status = STATUS.Loaded

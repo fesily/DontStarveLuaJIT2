@@ -127,8 +127,31 @@ local function normalize_modimport_name(name)
     return rel
 end
 
+-- External packs are read through the C admission table (pack_readfile); the
+-- returned text is compiled by this VM. No path is ever joined here, and the
+-- loader never falls back to this mod's MODROOT.
+local function external_reader(api)
+    local read = api.readfile
+    return function(rel)
+        if type(read) ~= "function" then
+            return "external package readfile is missing"
+        end
+        local source, err = read(rel)
+        if type(source) ~= "string" then
+            return "cannot read " .. tostring(rel) .. ": " .. tostring(err)
+        end
+        local chunk, compile_err = (loadstring or load)(source, "@" .. tostring(rel))
+        if not chunk then
+            return tostring(compile_err)
+        end
+        return chunk
+    end
+end
+
 local function build_plugin_table(env, package_root, stem, api)
     api = api or {}
+    local external = api.external == true
+    local entry_file = api.entry_file or "modmain.lua"
     local cfg_name = api.config_modname
     local cfg_for = api.config_for_mod
     local config_lookup
@@ -155,11 +178,13 @@ local function build_plugin_table(env, package_root, stem, api)
         luajit_plugin_pack = rawget(env, "luajit_plugin_pack") and true or false,
         priority = rawget(env, "priority") or 100,
         when = rawget(env, "when"),  -- rawget: parent may be strict.lua (no bare when)
+        -- External package marker: host.lua strips this plugin's context for it.
+        external = external,
+        entry_file = entry_file,
         load = function(ctx)
-            local modmain_path = package_root .. "modmain.lua"
+            local modmain_path = package_root .. entry_file
             -- External (other mod's) packages get neither this plugin's context nor its
             -- injector: only the owning mod's authorised env and generic config lookups.
-            local external = api.external == true
             if external and type(ctx) == "table" then
                 local stripped = {}
                 for key, value in pairs(ctx) do
@@ -171,19 +196,15 @@ local function build_plugin_table(env, package_root, stem, api)
             end
             local parent_modimport = api.modimport
             local parent_env = api.parent_env or _G
-            -- An external package's modimport must stay inside its own package root: this mod's
+            local reader = external and external_reader(api) or nil
+            -- An external package's modimport must stay inside its own pack root: this mod's
             -- modimport resolves relative to its own MODROOT, which would load the wrong file.
             local package_modimport = api.package_modimport
             if external and type(package_modimport) ~= "function" then
                 package_modimport = function(root, rel, package_env)
-                    local path = root .. rel .. ".lua"
-                    local loader = api.kleiloadlua
-                    if type(loader) ~= "function" then
-                        error("external package modimport needs kleiloadlua: " .. path, 2)
-                    end
-                    local chunk = loader(path)
+                    local chunk = reader(rel .. ".lua")
                     if type(chunk) ~= "function" then
-                        error("package modimport failed: " .. path .. " " .. tostring(chunk), 2)
+                        error("package modimport failed: " .. rel .. ".lua " .. tostring(chunk), 2)
                     end
                     setfenv(chunk, package_env or parent_env)
                     return chunk()
@@ -240,16 +261,38 @@ local function build_plugin_table(env, package_root, stem, api)
                 __index = external and parent_lookup or parent_env,
                 __newindex = parent_env,
             })
-            local loader = api.kleiloadlua or function(p)
-                local f, err = loadfile(p)
-                if not f then return err end
-                return f
+            if external then
+                load_chunk(entry_file, mod_env, reader)
+            else
+                local loader = api.kleiloadlua or function(p)
+                    local f, err = loadfile(p)
+                    if not f then return err end
+                    return f
+                end
+                load_chunk(modmain_path, mod_env, loader)
             end
-            load_chunk(modmain_path, mod_env, loader)
         end,
         unload = function(ctx) end,
     }
     return plugin
+end
+
+-- External manifest: marker + exact plugin id only (the identity the C admission
+-- already matched). The old DS/RoG/role compatibility fields are not required
+-- from a third-party root modinfo; DST itself owns those checks.
+function M.validate_external_modinfo(env, expected_plugin_id)
+    if rawget(env, "luajit_plugin_pack") ~= true then
+        return false, "luajit_plugin_pack must be boolean true"
+    end
+    local id = rawget(env, "plugin_id")
+    if type(id) ~= "string" or id == "" then
+        return false, "missing plugin_id"
+    end
+    if type(expected_plugin_id) == "string" and expected_plugin_id ~= ""
+        and id ~= expected_plugin_id then
+        return false, "plugin_id mismatch (expected " .. expected_plugin_id .. ", got " .. id .. ")"
+    end
+    return true
 end
 
 -- Production path uses MODROOT + kleiloadlua from caller env.
@@ -268,13 +311,23 @@ function M.load_package_from_root(package_root, stem, api)
     package_root = package_root:gsub("\\", "/")
     local env = make_modinfo_env(stem, package_root, api)
     M.last_modinfo_env = env
-    local loader = api.kleiloadlua or function(p)
-        local f, err = loadfile(p)
-        if not f then return err end
-        return f
+    local external = api.external == true
+    if external then
+        load_chunk("modinfo.lua", env, external_reader(api))
+    else
+        local loader = api.kleiloadlua or function(p)
+            local f, err = loadfile(p)
+            if not f then return err end
+            return f
+        end
+        load_chunk(package_root .. "modinfo.lua", env, loader)
     end
-    load_chunk(package_root .. "modinfo.lua", env, loader)
-    local ok, err = M.validate_modinfo(env)
+    local ok, err
+    if external then
+        ok, err = M.validate_external_modinfo(env, api.expected_plugin_id)
+    else
+        ok, err = M.validate_modinfo(env)
+    end
     if not ok then
         error("package " .. stem .. " modinfo: " .. err, 2)
     end

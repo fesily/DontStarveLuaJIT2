@@ -752,12 +752,74 @@ local function main()
 			local PluginHost = run_mod_chunk("plugins/host.lua")
 			local registry = run_mod_chunk("plugins/init.lua") or {}
 			-- External enabled luajit_plugin_pack mods (faces only; native via C EarlyNative).
+			-- One admission table per VM state: the C side resolves roots, checks the root
+			-- manifest and arbitrates identity against built-ins and this process's native
+			-- registrations. This mod only hands in the game's actual selection.
 			do
 				local ok_disc, discover = pcall(run_mod_chunk, "plugins/discover_external.lua")
 				if ok_disc and type(discover) == "table" and type(discover.run) == "function" then
 					local package_load = run_mod_chunk("plugins/package_load.lua")
+					local install_admissions = runtime and runtime.root
+						and rawget(runtime.root, "_install_external_pack_admissions")
+					local pack_root = GameInjector.DS_LUAJIT_external_pack_root
+					local pack_readfile = GameInjector.DS_LUAJIT_pack_readfile
+					local external_modnames = {}
+					local pack_io_ready = type(install_admissions) == "function"
+						and type(pack_root) == "function"
+						and type(pack_readfile) == "function"
+					if pack_io_ready then
+						local function add_modname(candidate)
+							if type(candidate) ~= "string" or candidate == "" then
+								return
+							end
+							local compatible = true
+							if type(KnownModIndex) == "table"
+								and type(KnownModIndex.IsModCompatibleWithMode) == "function" then
+								local okc, value = pcall(function()
+									return KnownModIndex:IsModCompatibleWithMode(candidate)
+								end)
+								if okc then
+									compatible = value ~= false
+								end
+							end
+							if compatible then
+								external_modnames[#external_modnames + 1] = candidate
+							end
+						end
+						if type(ModManager) == "table" and type(ModManager.mods) == "table" then
+							for _, entry in ipairs(ModManager.mods) do
+								if type(entry) == "table" and type(entry.env) == "table" then
+									add_modname(entry.env.modname)
+								end
+							end
+						elseif type(ModManager) == "table"
+							and type(ModManager.GetEnabledModNames) == "function" then
+							local okn, names = pcall(function()
+								return ModManager:GetEnabledModNames()
+							end)
+							if okn and type(names) == "table" then
+								for _, candidate in ipairs(names) do
+									add_modname(candidate)
+								end
+							end
+						end
+						local okb, bind_report = pcall(install_admissions, external_modnames)
+						if okb and type(bind_report) == "table" then
+							print(string.format(
+								"[luajit][plugin-discover] admission bound=%s lua_only=%s native=%s",
+								tostring(bind_report.bound_mods),
+								tostring(bind_report.plugins_lua_only),
+								tostring(bind_report.plugins_native)))
+						elseif not okb then
+							print("[luajit][plugin-discover] admission failed: " .. tostring(bind_report))
+						end
+					else
+						-- Old core.vm or a state without the hand-off: no external Lua faces.
+						print("[luajit][plugin-discover] skip reason=no_pack_io")
+					end
 					local api = {
 						this_modname = modname,
+						modnames = external_modnames,
 						is_client = not TheNet:IsDedicated(),
 						MODROOT = MODROOT,
 						kleiloadlua = kleiloadlua,
@@ -769,6 +831,8 @@ local function main()
 						GetModConfigData = GetModConfigData,
 						config_for_mod = config_for_mod,
 						package_load = package_load,
+						pack_root = pack_root,
+						pack_readfile = pack_readfile,
 						-- The owning mod's authorised local env: an external package never
 						-- inherits this mod's env (or its injector tables).
 						external_env_for = function(m)
@@ -777,30 +841,16 @@ local function main()
 							end
 							return nil
 						end,
-						mod_root_for = function(m)
-							local root = rawget(_G, "MODS_ROOT") or "../mods/"
-							if type(root) ~= "string" or root == "" then root = "../mods/" end
-							if root:sub(-1) ~= "/" and root:sub(-1) ~= "\\" then root = root .. "/" end
-							return root .. m .. "/"
-						end,
-						package_dirs_for_mod = function(mod_root)
-							-- Probe package dirs by trying kleiloadlua on common layout:
-							-- we cannot readdir portably; list via soft path check of plugin_*/modinfo.lua
-							-- when GameInjector/FS helpers missing, return empty (native-only packs OK).
-							local dirs = {}
-							if type(kleiloadlua) ~= "function" then return dirs end
-							-- Optional: TheSim:ListDirectory or similar is not stable; leave empty unless
-							-- DS_LUAJIT_EXTERNAL_PACKAGE_DIRS env-style not available in Lua.
-							return dirs
-						end,
 					}
-					local ok_run, external = pcall(discover.run, api)
-					if ok_run and type(external) == "table" then
-						for i = 1, #external do
-							registry[#registry + 1] = external[i]
+					if pack_io_ready then
+						local ok_run, external = pcall(discover.run, api)
+						if ok_run and type(external) == "table" then
+							for i = 1, #external do
+								registry[#registry + 1] = external[i]
+							end
+						elseif not ok_run then
+							print("[luajit][plugin-discover] run failed: " .. tostring(external))
 						end
-					elseif not ok_run then
-						print("[luajit][plugin-discover] run failed: " .. tostring(external))
 					end
 				end
 			end

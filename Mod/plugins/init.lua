@@ -229,9 +229,10 @@ local function add_package(stem)
     local ok, pkg = pcall(load_package, stem)
     if ok and pkg then
         if pkg.luajit_plugin_pack then
-            -- Smoke/pack face shipped for another mod's external discovery
-            -- (plugin_dummy); loading it here would be noise, not a feature.
-            print("[luajit][plugin] package " .. tostring(stem) .. " is an external pack face; skipped")
+            -- The marker only says "this package is a plugin" and carries no
+            -- identity. Built-in fixture usage: plugin_dummy ships it so this
+            -- registry leaves the smoke package to external discovery.
+            print("[luajit][plugin] package " .. tostring(stem) .. " is a plugin package; skipped")
             return false
         end
         registry[#registry + 1] = pkg
