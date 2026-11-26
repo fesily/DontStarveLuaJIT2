@@ -1,0 +1,364 @@
+# 外部插件（external plugin pack）开发指南
+
+**适用版本：** 2026-11-26 起的「一个 mod 目录 = 一个插件」模型  
+**规范来源：** `docs/superpowers/plans/2026-11-26-external-pack-single-plugin.md`、`docs/plugin-system.md` §14
+
+本文面向**第三方 mod 作者**：怎样把一个普通 DST mod 变成一个同时提供原生插件和/或 Lua 插件的
+外部插件包，以及哪些行为由本运行时保证、哪些会被拒绝。
+
+---
+
+## 1. 一句话模型
+
+外部 mod 的**根目录就是插件包根**。根 `modinfo.lua` 用 `luajit_plugin_pack = true` 对运行时
+opt-in，并用 `plugin_id` 声明**插件自己的唯一身份**。没有“包 id”，也没有容器层级；
+`<mod>/plugins/` 不参与发现。
+
+```text
+mods/<你的mod>/
+  modinfo.lua                     -- 必需：引擎字段 + marker + plugin_id（插件清单）
+  modmain.lua                     -- 可选：DST 游戏入口（游戏执行，不是插件入口）
+  plugin_main.lua                 -- 可选：Lua 插件面（由本 mod 的 Lua PluginHost 执行）
+  plugin_<任意名>.<dll|so|dylib>  -- 可选：原生插件（当前平台最多 1 个）
+  scripts/                        -- 可选：Lua 插件面自己的 modimport 根
+```
+
+一个 mod 最多同时提供同一插件的**两个面**：原生（EarlyNative）与 Lua（AfterModMain）。
+两个面共用 `modinfo.lua` 里声明的同一个 `plugin_id`。
+
+---
+
+## 2. 最小可用包
+
+### 2.1 Lua-only（推荐先从这里开始）
+
+`modinfo.lua`
+
+```lua
+-- 普通 DST 清单字段（引擎要求）
+name = "My Pack"
+description = "Example external plugin pack"
+author = "you"
+version = "1.0.0"
+api_version = 10
+dst_compatible = true
+dont_starve_compatible = false
+reign_of_giants_compatible = false
+client_only_mod = false        -- 客户端原生需要 true；纯 Lua 面不受此限制
+server_only_mod = false
+all_clients_require_mod = false
+priority = 2e53
+
+-- 外部插件 opt-in：marker 只表示“这是一个插件”，不携带身份
+luajit_plugin_pack = true
+plugin_id = "vendor.feature"   -- 插件唯一身份，见 §5 字符集
+
+-- 可选 host 字段（与内置包一致，从根清单读取）
+-- depends / soft_depends / conflicts
+-- phases = "AfterModMain"
+-- support_reload = false
+-- configuration_options = { ... }   -- 选项规则见 docs/plugin-system.md §5
+-- when = function(ctx) return ctx.is_mastersim ~= false end
+```
+
+`plugin_main.lua`（Lua 插件面）
+
+```lua
+-- 由 Lua PluginHost 在本 mod 的隔离环境里执行；每个 modmain 状态执行一次。
+-- 这里只返回/定义插件体；when / phases / depends / configuration_options 全部来自
+-- 根 modinfo.lua（host 字段），不要在这个文件里定义。print 等引擎函数可用，但
+-- injector / mod_env / controller 被剥离；根 modinfo.lua 才进受限沙箱（无 print/io/os）。
+-- 不要在这里做 DST 的 AddGamePostInit（那是 modmain 的职责）。
+modimport("scripts/extra")   -- 相对于**本包根**解析
+```
+
+`modmain.lua`（DST 入口，可选）
+
+```lua
+-- 由游戏执行（每次 mod 脚本装载一次）；不会被 Lua PluginHost 执行。
+print("[my pack] dst modmain")
+```
+
+`scripts/extra.lua`
+
+```lua
+print("[my pack] import")
+```
+
+### 2.2 原生插件
+
+`modinfo.lua` 同上（客户端原生需 `client_only_mod = true`），根目录放**恰好一个**当前平台的模块：
+
+```text
+mods/MyPack/plugin_myfeature.so      -- Linux
+mods/MyPack/plugin_myfeature.dll     -- Windows
+mods/MyPack/plugin_myfeature.dylib   -- macOS（macOS 同时识别 .dylib 与 .so）
+```
+
+规则：
+
+- 文件名不必等于 `plugin_id`，但前缀必须是 `plugin_`；其它扩展名一律忽略。
+- 根目录当前平台候选 **0 个** = Lua-only；**1 个** = 原生（可另附 Lua 面）；**≥2 个** =
+  `ambiguous_module`，两个面都被拒绝。
+- 原生模块只能读取**根目录**里的文件；不允许符号链接/重解析点。
+
+最小 C++ 模块（导出两个符号）：
+
+```cpp
+#include "core/PluginModuleAbi.hpp"
+#include "core/PluginHost.hpp"
+
+namespace {
+struct MyPlugin final : ds::plugin::IPlugin {
+    ds::plugin::PluginManifest man{};
+    MyPlugin() {
+        man.id = "vendor.feature";      // 必须与 modinfo 的 plugin_id 逐字节相等
+        man.version = "1.0.0";
+        man.phases = ds::plugin::PluginPhase::EarlyNative;
+        man.options.kind = ds::plugin::OptionRuleKind::AlwaysOn;
+    }
+    const ds::plugin::PluginManifest &manifest() const override { return man; }
+    bool can_load(const ds::plugin::PluginContext &) const override { return true; }
+    void load(ds::plugin::PluginContext &) override { /* 初始化钩子等 */ }
+    void unload(ds::plugin::PluginContext &) override {}
+};
+MyPlugin g_plugin;
+} // namespace
+
+DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
+    return DS_PLUGIN_ABI_VERSION;
+}
+
+DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
+    if (host == nullptr) return false;
+    host->register_plugin(&g_plugin);
+    return true;   // 恰好 1 个 IPlugin；多于 1 个或 id 不符会整体回滚
+}
+```
+
+原生登记是一个全有或全无的事务：恰好提交 1 个 `IPlugin`、`manifest().id` 与声明一致、
+option schema / service / GameInjector export / signature provider 无键冲突，才会发布；
+失败时全部回滚（进入过 `ds_plugin_module_init` 的模块保持映射，不会 `dlclose`）。
+
+---
+
+## 3. 两个入口的执行语义
+
+| 文件 | 谁执行 | 次数 |
+|---|---|---|
+| `modmain.lua` | DST 游戏 | 每个 mod 脚本装载状态一次（专用服一次启动会有前端/脚本状态 + shard 状态两次） |
+| `plugin_main.lua` | 本 mod 的 Lua PluginHost | 每个跑 modmain 的 `lua_State` 一次；host 门控关闭/`when` 为假时**零次** |
+| `scripts/**.lua` | 你的 `plugin_main.lua` 通过 `modimport` | 由你控制；每个面执行一次时通常一次 |
+
+- `plugin_main.lua` **不会**被 DST 执行；`modmain.lua` **不会**被 PluginHost 执行。
+  两个入口可以并存，各自执行一次。
+- `worldgen` 状态不跑 `modmain.lua`，也不会建立准入表；在那里调用读取 API 一律被拒绝。
+- Lua 面在隔离环境中执行：`external = true`，`when`/`can_load`/`load` 三个阶段都拿不到
+  `injector`、`mod_env`、`controller`。`GLOBAL` 只来自**拥有该 mod 的**本地环境；
+  拥有环境不可用时只提供引擎 `GLOBAL` 的共享视图，绝不继承本运行时自己的授权视图。
+- 包内相对文件请用 `modimport("scripts/xxx")`（自动去掉 `.lua`、相对包根）。
+  不要拼 `MODROOT` 做文件 IO：`MODROOT` 只是包根的显示字符串，读取必须走运行时 API。
+
+---
+
+## 4. 启用与授权（两个独立闸门）
+
+| 角色 | 谁决定 | 规则 |
+|---|---|---|
+| 原生（EarlyNative） | **启动档案**，不是游戏内名单 | 客户端：当前 Steam 账号的 `<client_save>/modindex(_dev)` 里 `enabled = true`，且根清单 `client_only_mod = true`。专用服：`modoverrides.lua` 里 `enabled = true`（档案选择顺序见下） |
+| Lua 面（AfterModMain） | 游戏本轮**实际选择** | `ModManager.mods` 中经 `KnownModIndex:IsModCompatibleWithMode` 过滤后的 mod；由运行时按 `lua_State` 建表 |
+
+要点：
+
+- `modsettings.lua` 的 `ForceEnableMod`、运行期 `-force_enable_mods`、游戏内临时启用
+  **不会**授予进程内原生执行权限；启用原生包后必须重启游戏。
+- 客户端 `client_only_mod` 只约束**原生**面；`all_clients_require_mod` 的共享 mod
+  可以只提供 Lua 面。
+- 专用服档案选择：显式 `-ownerdir` → 标准 `<conf_dir>/<cluster>/<shard>/modoverrides.lua`
+  → `<conf_dir>/<cluster>/modoverrides.lua` → 唯一一个非数字账号 owner 目录；
+  数字账号目录永远不算专用服 owner，多个命中记 `ambiguous_owner` 并跳过原生。
+- `modindex` 使用真实 Klei 持久化格式，条目在 `known_mods` 下；运行时同时支持
+  `modindex` 与 `modindex_dev`（由 `AppVersionDevPatch` / 引擎 dev 分支决定）。
+  引擎 dev 分支探测（`core.vm.build_type`）只在 Windows 实现；Linux/macOS 只看
+  `AppVersionDevPatch`，读不到引擎分支时就按 release `modindex` 处理。
+- 专用服上的**主机内 listen server**（单进程同时跑客户端与主机）只建一份进程级原生
+  准入记录；客户端身份要求 `client_only_mod = true`，因此这类原生包在 listen server
+  上不会被加载。需要原生面时使用独立客户端进程 + 专用服进程。
+
+---
+
+## 5. 身份、去重与清单沙箱
+
+### 5.1 `plugin_id`
+
+- 非空、≤96 字节、合法 UTF-8；
+- 禁止 `/`、`\`、`:`、`..`、空白与控制字符；允许合法非 ASCII（`Ünïcode.插件`）；
+- 归一化 stem 由运行时计算：每个非 `[A-Za-z0-9_]` 字节替换为 `_`（`vendor.feature` → `vendor_feature`）。
+
+### 5.2 去重
+
+候选按 mod 名字节序处理。以下身份被预留，命中任一即 `duplicate_stem`，**两个面都拒绝**：
+
+- 内置插件 id 与目录 stem（`core.vm`、`debug.dummy`、`network.rpc`、`jit.tailcall` …）；
+- 本进程已成功发布的其它外部原生插件的 `plugin_id` 与 stem。
+
+同一个原生命名空间里先到先得；运行期移除已准入的原生模块不会把包重新归类为 Lua-only
+（会记 `native_module_missing`，需要改布局后重启）。
+
+### 5.3 清单沙箱
+
+根 `modinfo.lua` 在独立的受限 PUC Lua 5.1 状态里执行一次：
+
+- 有内存与指令预算；**不提供** `_G`、`package`、`io`、`os`、`debug`、`coroutine`、
+  `load*`、`dofile`、`pcall`/`xpcall`、`collectgarbage`、`newproxy`、`string.dump`；
+- 只提供 `folder_name`、`locale`、`ChooseTranslationTable` 与纯函数
+  （`tostring`/`tonumber`/`type`/`ipairs`/`pairs`/`next`/`select`/`unpack`、
+  浅拷贝只读 `string`（去 `dump`）/`table`/`math`）；
+- 因此清单**不能**引用 `TheNet`、`TheWorld` 等引擎运行期全局；一旦引用即解析失败、资格关闭。
+- 清单不能产生文件副作用（`io`/`dofile` 不可用）。
+- 拒绝以 `"\x1bLua"` 开头的字节码文件，单文件上限 1 MiB。
+
+运行时把你清单的**已审核字节**缓存起来：`modinfo.lua` 只执行一次；之后即使磁盘内容被改，
+读取 API 仍返回审核时的字节，直到下一次准入重建（通常重启）。
+
+---
+
+## 6. 读取 API（Lua 侧）
+
+只有本 mod 的脚本能拿到它们（`GameInjector` 表上的函数）：
+
+```lua
+local root, plugin_id, stem, has_lua_face = GameInjector.DS_LUAJIT_external_pack_root(modname)
+-- 拒绝时: nil, reason
+
+local source, reason = GameInjector.DS_LUAJIT_pack_readfile(modname, "scripts/extra.lua")
+-- 拒绝时: nil, reason
+```
+
+- 两个 API 只查**当前 `lua_State`** 的准入表：别的状态、`worldgen` 状态、未准入的 mod 都拒绝。
+- `relpath` 是包内相对路径（`/` 分隔）：绝对路径、盘符路径、`..`、反斜杠、NUL 一律拒绝。
+- 根内任何符号链接/重解析点都被拒绝（POSIX `O_NOFOLLOW`，Windows 句柄归一化后比较路径前缀）。
+- `pack_readfile(modname, "modinfo.lua")` 返回**已审核字节**，永远不会重新执行清单。
+- 单次读取上限 1 MiB。
+
+`pack_readfile` / `pack_root` 直接返回的 `reason`：
+
+| reason | 含义 |
+|---|---|
+| `no_state` | 当前 `lua_State` 还没建立本轮准入表（含 worldgen） |
+| `bad_args` | 参数不是字符串 |
+| `rejected_path` | 路径越界/绝对/盘符/`..`/反斜杠/ADS 冒号 |
+| `symlink_rejected` | 根或根内任一组件是符号链接/重解析点 |
+| `root_replaced` | 准入后根目录对象被替换（device/inode 或卷序列号不符） |
+| `not_found` | 文件不存在 |
+| `not_regular` | 目标不是普通文件（目录、FIFO、设备） |
+| `not_admitted` | 该 mod 不在本轮准入表（未启用/被拒/身份冲突） |
+| `too_large` | 超过 1 MiB |
+| `root_open_failed` / `root_unverifiable` / `not_a_directory` | 根或路径组件不可确认（被替换/权限） |
+| `open_failed` / `stat_failed` / `read_failed` | 底层打开/读取失败（原因随附） |
+
+以下原因出现在**准入日志 / 准入报告**（`[plugin-discover] skip … reason=…`、
+`admission bound=…` 的 `skipped` 列表、或 `pack_root` 最终落到 `not_admitted`）：
+
+| 准入原因 | 含义 |
+|---|---|
+| `root:no_root` / `root:ambiguous_root` / `root:unsafe_name` | 根映射失败 |
+| `modinfo:<err>` / `no_luajit_plugin_pack` / `unsafe_plugin_id` | 根清单不可审核或 marker/id 不合法 |
+| `client_only_required` | 客户端原生要求根清单 `client_only_mod = true` |
+| `ambiguous_module` | 根目录当前平台模块 ≥ 2 个 |
+| `module_rejected:<file>: <reason>` | 根目录里某个 `plugin_*` 不是可验证的普通文件（符号链接/目录/FIFO/根被替换）：**整个包**拒绝，不回落到 Lua 面 |
+| `native_not_admitted` | 原生模块存在，但启动档案没有授权它 |
+| `native_module_missing` | 本进程已准入过原生，运行期模块消失（不回落 Lua-only） |
+| `plugin_id_mismatch` | 根清单 `plugin_id` 与启动原生记录不一致 |
+| `duplicate_stem` | id 或归一化 stem 与内置/已发布原生冲突 |
+| `no_entry` | 既无 `plugin_main.lua` 也无被准入的原生模块 |
+| `no_pack_io` | 当前 core.vm 没有外部读取导出（新旧混装）：整个外部 Lua 面跳过 |
+
+---
+
+## 7. 从旧容器布局迁移
+
+旧布局（不再支持）：
+
+```text
+mods/MyPack/
+  modinfo.lua              -- 被当作“包 id”
+  plugins/plugin_foo/
+    plugin_foo.dll
+    modinfo.lua            -- 面自己的 plugin_id
+    modmain.lua
+```
+
+新布局（一个目录一个插件）：
+
+1. 决定**一个** `plugin_id`（旧包 id 或旧面 id 之一），保留在根 `modinfo.lua`；
+2. 把选定的原生模块移到根目录并改名为 `plugin_<任意名>.<ext>`（当前平台只留 1 个；
+   其它平台的二进制可以留在包里，运行时会忽略）；
+3. 把旧 `plugins/plugin_foo/modmain.lua` 的内容移到根 `plugin_main.lua`（它是 Lua 面，
+   不是 DST 入口）；旧 `plugins/plugin_foo/scripts/` 合并到根 `scripts/`；
+4. 根 `modmain.lua`（若有）保持为 DST 入口；两个入口可以并存；
+5. 每个 mod 只能在根提供**一个**插件；确实有多个插件时，拆成多个 mod 目录。
+
+旧的 `<mod>/plugins/` 内容会被忽略，并在发现时记一次
+`legacy_container_layout` 警告。启用状态是玩家档案/shard 配置的一部分：迁移后让玩家
+重新确认启用（或由服主更新 `modoverrides.lua`），原生面需要重启。
+
+---
+
+## 8. 调试与自检
+
+日志关键字（stderr，默认 `log_level=err` 时也可能出现）：
+
+```text
+[plugin-discover] role=client|server mods_seen=N
+[plugin-discover] accept mod=<name> plugin_id=<id> module=<path>
+[plugin-discover] skip mod=<name> reason=<reason>
+[plugin-discover] warn mod=<name> reason=legacy_container_layout ...
+[luajit][plugin-discover] admission bound=N lua_only=N native=N
+[luajit][plugin-discover] register mod=<name> plugin_id=<id> stem=<stem>
+[luajit][plugin-discover] skip <name> plugin_id=<id> reason=<reason>
+```
+
+排查顺序：
+
+1. **根映射**：mod 是否在 `<game>/mods/<name>` 或 Workshop content 根下？名字是否含非法字符？
+2. **档案**：客户端当前账号的 `client_save/modindex(_dev)` 是否有该条目且 `enabled=true`？
+   专用服选中的 `modoverrides.lua` 是否正确？（`-force_enable_mods` 不算授权）
+3. **清单**：根 `modinfo.lua` 是否在沙箱中能跑完？`plugin_id` 是否合法、是否与原生模块
+   `man.id` 逐字节相等？
+4. **模块数**：当前平台根目录是否为 0 或 1 个 `plugin_*.<ext>`？
+5. **身份**：是否与内置插件或其他已发布外部插件撞 id/stem？
+6. **Lua 面**：`plugin_main.lua` 是否存在、`when` 是否为真、host 选项是否关闭？
+   `plugin_main.lua` 自身报错只会让该 face 失败，不影响其它包。
+
+真机整链自检（Linux/WSL，需要本地 DST 安装）：
+
+```bash
+cmake --install builds/ninja-multi-vcpkg --config RelWithDebInfo
+python3 tools/deploy_mod.py \
+  --target "$HOME/.steam/steam/steamapps/common/Don't Starve Together/mods/DontStarveLuaJit2" \
+  --no-shell
+
+DS_REQUIRE_GAME=1 LG_REQUIRE_GAME=1 LC_REQUIRE_GAME=1 \
+  ctest --test-dir builds/ninja-multi-vcpkg -C RelWithDebInfo \
+        -R '^plugin_external_pack_(server|client)$'
+```
+
+harness 用真实 `modoverrides.lua` / `client_save/modindex(_dev)` 授权（不用
+`-force_enable_mods`），按四个 marker 计数：原生一次、DST 入口、Lua face、嵌套
+`modimport`；禁用重启后全部为 0。
+
+---
+
+## 9. 禁止事项速查
+
+- ❌ 根目录放 2 个以上当前平台原生模块 → `ambiguous_module`，两个面都拒绝。
+- ❌ 原生模块 `man.id` 与 `plugin_id` 不一致 → 整包拒绝。
+- ❌ 在清单里访问 `TheNet`/`TheWorld`/`io`/`os`/`pcall` 等 → 清单解析失败。
+- ❌ 用 `plugin_id` 之外的目录名另起身份；或让 `<mod>/plugins/` 承载插件。
+- ❌ 客户端原生依赖 `-force_enable_mods`/`modsettings.lua`/临时启用 → 不会获得原生权限。
+- ❌ 读取根外路径、绝对路径、符号链接 → 一律 `nil, reason`。
+- ❌ 依赖 Lua face 在 `worldgen` 执行 → 那里没有准入表，读取被拒绝。
+
+参考：`docs/plugin-system.md` §14（运行时规则）、`tests/fixtures/external_pack_mod/`
+（模板）、`tests/plugin_external_pack/run.py`（真机 harness）。

@@ -335,10 +335,11 @@ There is deliberately no static fallback list — it would reintroduce the secon
 source of truth that drifted from the installed set. New dual-face packages
 therefore need **no** registry edit.
 
-Packages whose `modinfo` sets `luajit_plugin_pack = true` are **external pack
-faces** (e.g. `plugin_dummy`, shipped as a smoke fixture for another mod's
-discovery) and are skipped by the built-in registry — they load only through
-`discover_external.lua`.
+Packages whose `modinfo` sets `luajit_plugin_pack = true` are skipped by the
+built-in registry. The marker only says "this package is a plugin" and carries no
+identity. `plugin_dummy` (id `debug.dummy`) keeps it as a **legacy fixture** so the
+in-tree smoke package is not loaded into this mod's own registry; external packs are
+discovered by `discover_external.lua` instead.
 
 `load_package` loads `plugins/plugin_<stem>/modinfo.lua` (+ modmain rebind).
 `load_flat` uses `kleiloadlua(MODROOT .. "plugins/" .. name .. ".lua")` in-game,
@@ -989,57 +990,84 @@ Safety is unchanged: `package` must be a single safe segment and every member is
 
 Related plan: `docs/superpowers/plans/2026-08-05-plugin-manager.md`.
 
-## 14. External plugin packs (enabled DST mods)
+## 14. External plugin packs (one enabled DST mod == one plugin)
 
-External packs are **other enabled DST mods** (not this mod) that opt in with:
-
-```lua
--- modinfo.lua of the external mod
-luajit_plugin_pack = true
-plugin_id = "vendor.feature"  -- required
-```
+An external pack is **another enabled DST mod** that opts in. Its **mod root is the
+package root**: there is no container level, and `<mod>/plugins/` is not scanned
+(one `legacy_container_layout` warning). `plugin_id` is that plugin's only identity;
+there is no package id. `luajit_plugin_pack` is a boolean opt-in marker and carries
+no identity.
 
 ### Layout
 
 ```text
 mods/<external_mod>/
-  modinfo.lua                 -- marker + plugin_id + normal DST fields
-  plugins/plugin_foo/
-    plugin_foo.dll            -- optional native (package layout)
-    modinfo.lua               -- optional per-package face metadata
-    modmain.lua               -- optional AfterModMain face
-    scripts/...
+  modinfo.lua                      -- marker + plugin_id + normal DST fields
+                                   -- client native also needs client_only_mod = true
+  modmain.lua                      -- optional DST entry; the game runs it once
+  plugin_main.lua                  -- optional Lua face; the Lua PluginHost runs it
+  plugin_<anything>.<dll|so|dylib> -- optional native module (at most one, this platform)
+  scripts/                         -- optional modimport root for the Lua face
 ```
 
-### Load rules
+### Enablement (two independent gates)
 
-| Rule | Behavior |
-|------|----------|
-| Must be **enabled** | Disabled mods are never discovered (C or Lua) |
-| Trust before LoadLibrary | C parses mod `modinfo` first; no export-probe trust |
-| This mod | Marker-exempt; always uses its own `plugins/` |
-| Client enable UI | Enabling a marked external mod shows confirm; Cancel leaves it disabled |
-| Lua faces | `Mod/plugins/discover_external.lua` after built-in `init.lua` |
-| Native | `DynamicPluginLoader` external pass during Inject |
+| Role | Who decides | Rule |
+|---|---|---|
+| Native (`EarlyNative`) | Startup profile, not the game list | Client: `<client_save>/modindex(_dev)` of the current Steam account, entry `enabled == true` and none of `temp_disabled` / `disabled_bad` / `disabled_incompatible_with_mode`, plus root `client_only_mod == true`. Server: the one `modoverrides.lua` chosen by `GetServerModOverridesForAdmission` (explicit `-ownerdir`, standard shard path, cluster-level file, or exactly one non-account owner directory), entry `enabled == true` |
+| Lua face (`AfterModMain`) | The game's actual selection | `ModManager.mods` `env.modname` filtered by `KnownModIndex:IsModCompatibleWithMode`, handed to the per-`lua_State` admission builder |
+
+`modsettings.lua` (`ForceEnableMod`), runtime `-force_enable_mods` and temporary
+in-game enables never grant native execution in the running process: enabling a
+native pack requires a restart. Client shared mods (`all_clients_require_mod`) may
+carry a Lua-only root; a shared mod with a native module needs the client profile
+record above.
+
+### Rules
+
+- Native module: only `plugin_*<current-platform ext>` files at the root. 0 = Lua-only,
+  1 = native (the file name need not match the id), >= 2 = `ambiguous_module` (both
+  faces refused).
+- Identity: `plugin_id` must be non-empty, <= 96 bytes, valid UTF-8, with no `/ \ : ..`,
+  whitespace or control bytes. C computes the stem by replacing every non-`[A-Za-z0-9_]`
+  byte with `_`.
+- Dedup: built-in ids/stems and this process's published native registrations are
+  reserved. Candidates are processed in mod-name byte order; the first wins and a loser
+  loses both faces (`duplicate_stem`).
+- Lua reads: `DS_LUAJIT_external_pack_root(modname)` returns
+  `root, plugin_id, stem, has_lua_face` (or `nil, reason`);
+  `DS_LUAJIT_pack_readfile(modname, relpath)` returns source (or `nil, reason`). Both
+  query the current `lua_State`'s admission table only (`worldgen` builds none). Every
+  read is `O_NOFOLLOW` / `GetFinalPathNameByHandleW` verified: symbolic links,
+  absolute paths and escapes are refused.
+- `modinfo.lua` is parsed once in a restricted PUC 5.1 sandbox (memory and instruction
+  budgets; no `_G`/`package`/`io`/`os`/`debug`/`coroutine`/`load*`/`dofile`/`pcall`/
+  `collectgarbage`/`string.dump`). `pack_readfile("modinfo.lua")` returns the bytes that
+  were reviewed, never a re-execution of a changed file.
+- Lua face isolation: `external = true`, `config_modname = modname`; `when`/`can_load`
+  and `load` all receive a context without `injector`/`mod_env`/`controller`.
 
 ### Author checklist
 
-1. Ship a normal DST-compatible mod with `modinfo.lua`.
-2. Set `luajit_plugin_pack = true` and non-empty `plugin_id`.
-3. Place native modules under `plugins/plugin_<stem>/plugin_<stem>.dll` (package layout).
-4. Optional: package `modmain.lua` for AfterModMain face.
-5. Users must **enable** the mod; clients see a risk confirmation dialog.
+1. Ship a normal DST-compatible mod; keep its `modinfo.lua` at the root.
+2. Set `luajit_plugin_pack = true` and a safe `plugin_id`.
+3. Put `plugin_main.lua` at the root if there is a Lua face; `modmain.lua` is DST's.
+4. Put at most one current-platform `plugin_*.<ext>` at the root, with `scripts/` beside it.
+5. `client_only_mod = true` for a client-native pack. Users enable the mod normally.
 
-Design: `docs/superpowers/specs/2026-08-08-external-plugin-discovery-design.md`.
+Author-facing guide: `docs/external-plugin-guide.md` (layout, manifest sandbox limits,
+enablement, migration from the container layout, read-API reasons).
 
+Design history: `docs/superpowers/specs/2026-08-08-external-plugin-discovery-design.md`
+(superseded in part by the 2026-11-26 single-plugin plan).
 
-## 14. Signature providers (fixed-pattern signatures)
+## 15. Signature providers (fixed-pattern signatures)
 
 Every hand-written byte pattern in the repository now has **one** definition, owned
 by the plugin (or L0 component) that consumes it, and is resolved through a shared
 registry. No plugin scans for itself and no second copy of a pattern list exists.
 
-### 14.1 Contract
+### 15.1 Contract
 
 `src/DontStarveInjector/core/SignatureProvider.hpp` (POD, cross-DLL safe):
 
@@ -1079,7 +1107,7 @@ Rules the contract enforces:
 * `definition_revision` must be bumped whenever the scan/decode contract changes;
   a cache record with a different revision is stale, never reused.
 
-### 14.2 Registration lifecycle
+### 15.2 Registration lifecycle
 
 1. **L0 (`injector` owner)** — registered by the Injector itself before
    `LoadGameModConfig()`, because `injector.set_thread_name` has to be resolvable
@@ -1097,7 +1125,7 @@ Rules the contract enforces:
    process lifetime, so a second query after the caller's own hook is installed
    never re-scans patched bytes. Resolution never runs in a frame callback.
 
-### 14.3 Cache file
+### 15.3 Cache file
 
 `plugin_signatures_{client,server}.json` at the mod root (next to the Lua DBs),
 `format_version` 1, one section per `<system>-<arch>`:
@@ -1121,7 +1149,7 @@ Rules the contract enforces:
   other platforms and other owners survive, and entries that no longer verify are
   dropped rather than re-stamped with the new identity.
 
-### 14.4 Tools
+### 15.4 Tools
 
 | Command | Behaviour |
 |---|---|
@@ -1143,7 +1171,7 @@ Rules the contract enforces:
 * The tool links every provider TU directly (`tools/Creater/signature_providers.cpp`)
   — it never loads the Injector or a plugin DLL.
 
-### 14.5 Adding a signature
+### 15.5 Adding a signature
 
 1. Add an `EntryDef` to the owning plugin's `*Signatures.cpp` (owner, stable name,
    pattern list, offset, platform mask, hit policy, resolve kind, revision, and a
