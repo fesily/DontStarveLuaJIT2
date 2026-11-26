@@ -1,9 +1,19 @@
+-- External pack discovery: the C admission owns roots/identity; this spec pins the
+-- Lua contract only (pack_root/pack_readfile tuple, entry file, owner env fallback).
+-- Runner: tests/plugin/run_discover_external.py
+
 local function repo_root()
-    local r = os.getenv("REPO_ROOT")
-    if r and #r > 0 then
-        return r:gsub("\\", "/")
+    local from_env = os.getenv("REPO_ROOT")
+    if from_env and from_env ~= "" then
+        return from_env:gsub("\\", "/")
     end
-    return "."
+    local src = debug.getinfo(1, "S").source
+    if src:sub(1, 1) == "@" then
+        src = src:sub(2)
+    end
+    src = src:gsub("\\", "/")
+    local dir = src:match("^(.*)/[^/]+$") or "."
+    return dir:match("^(.*)/tests/plugin$") or (dir .. "/../..")
 end
 
 local ROOT = repo_root()
@@ -17,191 +27,145 @@ local function assert_true(cond, msg)
     end
 end
 
--- Fake KnownModIndex
-local mods = {}
-_G.KnownModIndex = {
-    GetClientModNames = function()
-        local t = {}
-        for name, _ in pairs(mods) do
-            t[#t + 1] = name
-        end
-        return t
-    end,
-    GetServerModNames = function()
-        return _G.KnownModIndex:GetClientModNames()
-    end,
-    IsModEnabled = function(_, name)
-        return mods[name] and mods[name].enabled or false
-    end,
-    GetModInfo = function(_, name)
-        return mods[name] and mods[name].info or nil
-    end,
-}
+local this_mod = "DontStarveLuaJit2"
 
-local function test_skips_unmarked()
-    mods = {
-        plain = { enabled = true, info = { name = "plain" } },
+local function base_api(overrides)
+    local api = {
+        this_modname = this_mod,
+        modnames = {},
+        package_load = {},
+        engine_global = { require = function() end },
     }
-    local loaded = {}
-    local out = discover.run({
-        this_modname = "DontStarveLuaJit2",
-        is_client = true,
-        package_load = {
-            load_package_from_root = function(root, stem)
-                loaded[#loaded + 1] = stem
-                return { id = "x" }
-            end,
-        },
-        package_dirs_for_mod = function()
-            return { "/tmp/plain/plugins/plugin_x/" }
-        end,
-    })
-    assert_true(#out == 0, "unmarked should not load")
-    assert_true(#loaded == 0)
-    print("PASS: skips_unmarked")
+    for k, v in pairs(overrides or {}) do
+        api[k] = v
+    end
+    return api
 end
 
-local function test_skips_disabled()
-    mods = {
-        pack = {
-            enabled = false,
-            info = { luajit_plugin_pack = true, plugin_id = "vendor.x" },
-        },
-    }
-    local loaded = {}
-    local out = discover.run({
-        this_modname = "DontStarveLuaJit2",
-        is_client = true,
-        package_load = {
-            load_package_from_root = function()
-                loaded[#loaded + 1] = true
-                return { id = "vendor.x" }
-            end,
-        },
-        package_dirs_for_mod = function()
-            return { "/tmp/pack/plugins/plugin_x/" }
-        end,
+local function test_skips_when_not_admitted()
+    local calls = 0
+    local api = base_api({
+        modnames = { "other_mod" },
+        pack_root = function() return nil, "not_admitted" end,
+        pack_readfile = function() error("must not read") end,
     })
-    assert_true(#out == 0)
-    assert_true(#loaded == 0)
-    print("PASS: skips_disabled")
+    local out = discover.run(api)
+    assert_true(#out == 0, "not-admitted mod produced a plugin")
+    calls = calls + 1
+    print("PASS: skips_when_not_admitted")
 end
 
-local function test_loads_marked_enabled()
-    mods = {
-        pack = {
-            enabled = true,
-            info = { luajit_plugin_pack = true, plugin_id = "vendor.x" },
-        },
-    }
-    local loaded = {}
-    local out = discover.run({
-        this_modname = "DontStarveLuaJit2",
-        is_client = true,
-        mod_root_for = function()
-            return "/tmp/pack/"
+local function test_skips_native_only()
+    local api = base_api({
+        modnames = { "native_only" },
+        pack_root = function(name)
+            return "/mods/" .. name .. "/", "vendor.native", "vendor_native", false
         end,
-        package_dirs_for_mod = function()
-            return { "/tmp/pack/plugins/plugin_x/" }
-        end,
+        pack_readfile = function() error("must not read") end,
         package_load = {
-            load_package_from_root = function(root, stem)
-                loaded[#loaded + 1] = { root = root, stem = stem }
-                return { id = "vendor.x", version = "1.0.0" }
-            end,
+            load_package_from_root = function() error("native-only must not load Lua face") end,
         },
     })
-    assert_true(#out == 1, "expected one plugin")
-    assert_true(out[1].id == "vendor.x")
-    assert_true(#loaded == 1)
-    assert_true(loaded[1].stem == "plugin_x")
-    print("PASS: loads_marked_enabled")
+    local out = discover.run(api)
+    assert_true(#out == 0, "native-only mod loaded a Lua face")
+    print("PASS: skips_native_only")
 end
 
-local function test_skips_missing_plugin_id()
-    mods = {
-        pack = {
-            enabled = true,
-            info = { luajit_plugin_pack = true, plugin_id = "" },
-        },
-    }
-    local loaded = {}
-    discover.run({
-        this_modname = "DontStarveLuaJit2",
-        is_client = true,
-        package_dirs_for_mod = function()
-            return { "/tmp/pack/plugins/plugin_x/" }
+local function test_loads_lua_face_with_expected_identity()
+    local captured
+    local owner_env = { owner = true }
+    local api = base_api({
+        modnames = { "pack_mod" },
+        pack_root = function(name)
+            assert_true(name == "pack_mod", "wrong modname")
+            return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
+        end,
+        pack_readfile = function(name, rel)
+            return "source of " .. name .. ":" .. rel
+        end,
+        external_env_for = function(name)
+            assert_true(name == "pack_mod", "owner env queried for wrong mod")
+            return owner_env
         end,
         package_load = {
-            load_package_from_root = function()
-                loaded[#loaded + 1] = true
-                return { id = "x" }
+            load_package_from_root = function(root, stem, pack_api)
+                captured = { root = root, stem = stem, api = pack_api }
+                return { id = "vendor.feature" }
             end,
         },
     })
-    assert_true(#loaded == 0)
-    print("PASS: skips_missing_plugin_id")
+    local out = discover.run(api)
+    assert_true(#out == 1, "Lua face not registered")
+    assert_true(captured.root == "/mods/pack_mod/" and captured.stem == "vendor_feature",
+        "root/stem not forwarded")
+    assert_true(captured.api.external == true, "external flag missing")
+    assert_true(captured.api.entry_file == "plugin_main.lua", "entry_file must be plugin_main.lua")
+    assert_true(captured.api.expected_plugin_id == "vendor.feature", "expected id missing")
+    assert_true(captured.api.config_modname == "pack_mod", "config_modname must be the mod folder")
+    assert_true(captured.api.parent_env == owner_env, "owner env not used")
+    assert_true(captured.api.readfile("plugin_main.lua") == "source of pack_mod:plugin_main.lua",
+        "readfile not delegated to pack_readfile")
+    print("PASS: loads_lua_face_with_expected_identity")
+end
+
+local function test_owner_env_fallback_is_engine_global()
+    local captured
+    local engine = { require = function() end, marker = 7 }
+    local api = base_api({
+        modnames = { "pack_mod" },
+        pack_root = function()
+            return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
+        end,
+        pack_readfile = function() return "x" end,
+        engine_global = engine,
+        external_env_for = function() return nil end,
+        package_load = {
+            load_package_from_root = function(root, stem, pack_api)
+                captured = pack_api
+                return { id = "vendor.feature" }
+            end,
+        },
+    })
+    discover.run(api)
+    assert_true(captured.parent_env.GLOBAL == engine, "fallback parent env is not the engine GLOBAL")
+    print("PASS: owner_env_fallback_is_engine_global")
 end
 
 local function test_skips_this_mod()
-    mods = {
-        DontStarveLuaJit2 = {
-            enabled = true,
-            info = { luajit_plugin_pack = true, plugin_id = "should.not" },
-        },
-    }
-    local loaded = {}
-    discover.run({
-        this_modname = "DontStarveLuaJit2",
-        is_client = true,
-        package_dirs_for_mod = function()
-            return { "/tmp/self/plugins/plugin_x/" }
-        end,
-        package_load = {
-            load_package_from_root = function()
-                loaded[#loaded + 1] = true
-                return { id = "x" }
-            end,
-        },
+    local api = base_api({
+        modnames = { this_mod },
+        pack_root = function() error("this mod must never be queried") end,
+        pack_readfile = function() error("must not read") end,
     })
-    assert_true(#loaded == 0)
+    local out = discover.run(api)
+    assert_true(#out == 0, "this mod registered itself")
     print("PASS: skips_this_mod")
 end
 
-local function test_forwards_pack_config_modname()
-    mods = {
-        pack_x = {
-            enabled = true,
-            info = { luajit_plugin_pack = true, plugin_id = "vendor.x" },
-        },
-    }
-    local seen = {}
-    discover.run({
-        this_modname = "DontStarveLuaJit2",
-        is_client = true,
-        config_modname = "DontStarveLuaJit2",
-        mod_root_for = function()
-            return "/tmp/pack_x/"
-        end,
-        package_dirs_for_mod = function()
-            return { "/tmp/pack_x/plugins/plugin_x/" }
-        end,
-        package_load = {
-            load_package_from_root = function(_, _, api)
-                seen[#seen + 1] = api and api.config_modname
-                return { id = "vendor.x" }
-            end,
-        },
+local function test_bad_identity_skips()
+    local api = base_api({
+        modnames = { "pack_mod" },
+        pack_root = function() return "/mods/pack_mod/", "", "vendor_feature", true end,
+        pack_readfile = function() error("must not read") end,
+        package_load = { load_package_from_root = function() error("must not load") end },
     })
-    assert_true(#seen == 1, "expected one load")
-    assert_true(seen[1] == "pack_x", "pack folder not this_modname: " .. tostring(seen[1]))
-    print("PASS: forwards_pack_config_modname")
+    local out = discover.run(api)
+    assert_true(#out == 0, "empty plugin_id was accepted")
+    print("PASS: bad_identity_skips")
 end
 
-test_skips_unmarked()
-test_skips_disabled()
-test_loads_marked_enabled()
-test_skips_missing_plugin_id()
-test_forwards_pack_config_modname()
+local function test_missing_pack_io()
+    local api = base_api({ modnames = { "pack_mod" } })
+    local out = discover.run(api)
+    assert_true(#out == 0, "missing pack io still produced plugins")
+    print("PASS: missing_pack_io")
+end
+
+test_skips_when_not_admitted()
+test_skips_native_only()
+test_loads_lua_face_with_expected_identity()
+test_owner_env_fallback_is_engine_global()
 test_skips_this_mod()
+test_bad_identity_skips()
+test_missing_pack_io()
 print("ALL PASS discover_external_spec")

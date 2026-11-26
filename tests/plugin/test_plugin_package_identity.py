@@ -163,6 +163,39 @@ class PluginPackageIdentityTest(unittest.TestCase):
                 msg=f"missing modinfo should skip; stdout={result.stdout!r} stderr={result.stderr!r}",
             )
 
+    def test_reserved_table_id_drift_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            _write_package(td, plugin_id="save.fork", man_id="save.fork")
+            core = td / "src" / "DontStarveInjector" / "core"
+            core.mkdir(parents=True, exist_ok=True)
+            (core / "ExternalPluginAdmission.cpp").write_text(
+                'static const rows[] = { {"save.other", "plugin_save_fork"} };\n',
+                encoding="utf-8",
+            )
+            (td / "Mod" / "plugins").mkdir(parents=True, exist_ok=True)
+            result = _run(td)
+            self.assertNotEqual(
+                result.returncode,
+                0,
+                msg=f"reserved id drift went unnoticed: {result.stdout!r} {result.stderr!r}",
+            )
+
+    def test_reserved_table_missing_native_dir_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            _write_package(td, plugin_id="save.fork", man_id="save.fork")
+            core = td / "src" / "DontStarveInjector" / "core"
+            core.mkdir(parents=True, exist_ok=True)
+            (core / "ExternalPluginAdmission.cpp").write_text(
+                'static const rows[] = { {"save.fork", "plugin_missing_dir"} };\n',
+                encoding="utf-8",
+            )
+            (td / "Mod" / "plugins").mkdir(parents=True, exist_ok=True)
+            result = _run(td, "--stem", "plugin_save_fork")
+            # --stem skips unrelated packages, but the reservation check still runs.
+            self.assertNotEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+
     def test_repo_source_root_currently_skips_or_passes(self) -> None:
         """Repo dual-face stems must pass native identity and src/Mod copy checks."""
         result = _run(ROOT)

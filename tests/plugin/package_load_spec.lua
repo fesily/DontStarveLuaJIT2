@@ -226,23 +226,28 @@ end
 
 -- An external (another mod's) package must not inherit this plugin's injector or context:
 -- its parent is the owning mod's authorised env, so capability follows that env only.
+local function readfile_from(dir)
+    return function(rel)
+        local f = io.open(dir .. "/" .. rel, "rb")
+        if not f then
+            return nil, "not found: " .. rel
+        end
+        local source = f:read("*a")
+        f:close()
+        return source
+    end
+end
+
 local function test_external_package_isolation()
     local dir = tmp_dir("ds_pkg_external")
+    -- External packs need only the marker + plugin id: the old DS/RoG/role
+    -- compatibility fields are not required from a third-party root manifest.
     write_fixture(dir, "modinfo.lua", [[
 name = "Pack"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
+luajit_plugin_pack = true
 plugin_id = "pack.external"
 ]])
-    write_fixture(dir, "modmain.lua", [[
+    write_fixture(dir, "plugin_main.lua", [[
 print("injector", tostring(GameInjector))
 print("luajit", tostring(luajit ~= nil))
 print("jitcopy", tostring(GLOBAL.jit ~= nil))
@@ -259,7 +264,10 @@ print("jitcopy", tostring(GLOBAL.jit ~= nil))
     end
     local base = {
         MODROOT = dir .. "/",
-        kleiloadlua = function(p) return loadfile(p) end,
+        readfile = readfile_from(dir),
+        external = true,
+        expected_plugin_id = "pack.external",
+        entry_file = "plugin_main.lua",
         config_modname = "workshop-owner",
     }
 
@@ -274,7 +282,6 @@ print("jitcopy", tostring(GLOBAL.jit ~= nil))
     local external_api = {}
     for k, v in pairs(base) do external_api[k] = v end
     external_api.parent_env = compat_env
-    external_api.external = true
     local out = run(external_api, { injector = { leaked = true }, mod_env = compat_env, controller = {} })
     assert_true(out:find("injector\tnil", 1, true) ~= nil, "external package saw an injector: " .. out)
     assert_true(out:find("luajit\ttrue", 1, true) ~= nil, "external package lost its capability: " .. out)
@@ -286,16 +293,41 @@ print("jitcopy", tostring(GLOBAL.jit ~= nil))
     local plain_api = {}
     for k, v in pairs(base) do plain_api[k] = v end
     plain_api.parent_env = plain_env
-    plain_api.external = true
     out = run(plain_api, { injector = { leaked = true }, mod_env = plain_env })
     assert_true(out:find("injector\tnil", 1, true) ~= nil, "plain external package saw an injector")
     assert_true(out:find("luajit\tfalse", 1, true) ~= nil, "plain external package gained luajit")
 
-    -- Internal package: the host context still supplies the injector.
-    local internal_api = {}
-    for k, v in pairs(base) do internal_api[k] = v end
-    internal_api.parent_env = setmetatable({ GLOBAL = {} }, { __index = _G })
-    out = run(internal_api, { injector = { leaked = true } })
+    -- Internal package: the host context still supplies the injector. Built-in
+    -- manifests keep the strict engine-field validation and modmain.lua entry.
+    local internal_dir = tmp_dir("ds_pkg_external_internal")
+    write_fixture(internal_dir, "modinfo.lua", [[
+name = "Internal"
+description = "d"
+author = "a"
+version = "1.0.0"
+api_version = 10
+dst_compatible = true
+dont_starve_compatible = false
+reign_of_giants_compatible = false
+client_only_mod = false
+server_only_mod = true
+all_clients_require_mod = false
+plugin_id = "pack.internal"
+]])
+    write_fixture(internal_dir, "modmain.lua", [[
+print("injector", tostring(GameInjector))
+]])
+    local internal_api = {
+        MODROOT = internal_dir .. "/",
+        kleiloadlua = function(p) return loadfile(p) end,
+        config_modname = "workshop-owner",
+        parent_env = setmetatable({ GLOBAL = {} }, { __index = _G }),
+    }
+    local printed = {}
+    internal_api.print = function(...) printed[#printed + 1] = table.concat({ ... }, "\t") end
+    local internal_plugin = PL.load_package_from_root(internal_dir, "plugin_internal", internal_api)
+    internal_plugin.load({ injector = { leaked = true } })
+    out = table.concat(printed, "\n")
     assert_true(out:find("injector\ttable", 1, true) ~= nil,
         "internal package lost its injector: " .. out)
     print("PASS: external_package_isolation")

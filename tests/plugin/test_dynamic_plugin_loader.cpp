@@ -1,6 +1,10 @@
 #include "core/DynamicPluginLoader.hpp"
 #include "core/PluginHost.hpp"
+#include "core/PluginServices.hpp"
+#include "core/GameInjectorLuaRegistry.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -222,3 +226,157 @@ TEST_CASE("test_dynamic_plugin_loader/duplicate_stem_across_roots") {
 // Real plugin_dummy load is skipped here: MODULE imports Injector.dll
 // (and its transitive deps). Under Inject() Injector is already mapped so
 // LoadLibrary binds cleanly; a bare unit EXE cannot satisfy that graph.
+
+// --- External module registration window (staged, all-or-nothing) ---------------
+namespace {
+
+struct WindowFixturePlugin : IPlugin {
+    PluginManifest man;
+    explicit WindowFixturePlugin(std::string id) { man.id = std::move(id); }
+    const PluginManifest &manifest() const override { return man; }
+    bool can_load(const PluginContext &) const override { return true; }
+    void load(PluginContext &) override {}
+    void unload(PluginContext &) override {}
+};
+
+int window_service_fn() {
+    return 7;
+}
+
+bool export_present(const char *name) {
+    ds::plugin::GameInjectorExport exports[256]{};
+    const int count = ds::plugin::copy_game_injector_exports(exports, 256);
+    for (int i = 0; i < count && i < 256; ++i) {
+        if (std::strcmp(exports[i].name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool resolve_has(PluginHost &host, const std::string &id) {
+    const ConfigView config;
+    PluginContext ctx{};
+    const auto resolved = host.resolve(config, ctx);
+    return std::find(resolved.enabled.begin(), resolved.enabled.end(), id) !=
+           resolved.enabled.end();
+}
+
+} // namespace
+
+TEST_CASE("test_dynamic_plugin_loader/external_window_accepts_exact_identity") {
+    PluginHost host;
+    WindowFixturePlugin plugin("vendor.window.ok");
+    host.begin_module_registration("vendor.window.ok");
+    host.register_plugin(&plugin);
+    REQUIRE(host.register_service("window.ok.service", &window_service_fn));
+    const ds::plugin::GiType export_types[] = {ds::plugin::GiType::I32};
+    REQUIRE(host.register_game_injector_export(
+        "DS_WINDOW_OK_EXPORT", export_types, 1,
+        reinterpret_cast<void *>(&window_service_fn)));
+    ds::plugin::OptionSchemaEntry schema{};
+    schema.key = "window_ok_key";
+    schema.type = ds::plugin::ConfigValueType::Bool;
+    REQUIRE(host.register_option_schema(std::move(schema)));
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+    REQUIRE(resolve_has(host, "vendor.window.ok"));
+    REQUIRE(ds::plugin::lookup_service("window.ok.service") != nullptr);
+    REQUIRE(export_present("DS_WINDOW_OK_EXPORT"));
+    REQUIRE(host.option_schema().find("window_ok_key") != nullptr);
+}
+
+TEST_CASE("test_dynamic_plugin_loader/external_window_rejects_wrong_identity") {
+    PluginHost host;
+    WindowFixturePlugin wrong("vendor.window.other");
+    host.begin_module_registration("vendor.window.expected");
+    host.register_plugin(&wrong);
+    REQUIRE(host.register_service("window.wrong.service", &window_service_fn));
+    ds::plugin::OptionSchemaEntry schema{};
+    schema.key = "window_wrong_key";
+    schema.type = ds::plugin::ConfigValueType::Bool;
+    REQUIRE(host.register_option_schema(std::move(schema)));
+    host.end_module_registration();
+    REQUIRE_FALSE(host.publish_module_registration());
+
+    REQUIRE_FALSE(resolve_has(host, "vendor.window.other"));
+    REQUIRE(ds::plugin::lookup_service("window.wrong.service") == nullptr);
+    REQUIRE(host.option_schema().find("window_wrong_key") == nullptr);
+
+    // The rejected id is not poisoned: a correct window can still publish it.
+    WindowFixturePlugin correct("vendor.window.expected");
+    host.begin_module_registration("vendor.window.expected");
+    host.register_plugin(&correct);
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+    REQUIRE(resolve_has(host, "vendor.window.expected"));
+}
+
+TEST_CASE("test_dynamic_plugin_loader/external_window_requires_exactly_one_plugin") {
+    PluginHost host;
+    WindowFixturePlugin first("vendor.window.one");
+    WindowFixturePlugin second("vendor.window.two");
+    host.begin_module_registration("vendor.window.one");
+    host.register_plugin(&first);
+    host.register_plugin(&second); // two commits -> conflict
+    REQUIRE(host.register_service("window.two.service", &window_service_fn));
+    host.end_module_registration();
+    REQUIRE_FALSE(host.publish_module_registration());
+    REQUIRE_FALSE(resolve_has(host, "vendor.window.one"));
+    REQUIRE_FALSE(resolve_has(host, "vendor.window.two"));
+    REQUIRE(ds::plugin::lookup_service("window.two.service") == nullptr);
+
+    host.begin_module_registration("vendor.window.one");
+    host.register_plugin(&first);
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+    REQUIRE(resolve_has(host, "vendor.window.one"));
+}
+
+TEST_CASE("test_dynamic_plugin_loader/external_window_zero_plugins_rolls_back") {
+    PluginHost host;
+    host.begin_module_registration("vendor.window.none");
+    REQUIRE(host.register_service("window.none.service", &window_service_fn));
+    host.end_module_registration();
+    REQUIRE_FALSE(host.publish_module_registration());
+    REQUIRE(ds::plugin::lookup_service("window.none.service") == nullptr);
+}
+
+TEST_CASE("test_dynamic_plugin_loader/external_window_conflict_keeps_previous_owner") {
+    PluginHost host;
+    // A built-in module already owns this service (published outside any window).
+    REQUIRE(ds::plugin::register_service("window.builtin.service", &window_service_fn));
+
+    WindowFixturePlugin plugin("vendor.window.conflict");
+    host.begin_module_registration("vendor.window.conflict");
+    host.register_plugin(&plugin);
+    REQUIRE_FALSE(host.register_service("window.builtin.service", &window_service_fn));
+    host.end_module_registration();
+    REQUIRE_FALSE(host.publish_module_registration());
+    // The rollback must not touch the pre-existing owner.
+    REQUIRE(ds::plugin::lookup_service("window.builtin.service") != nullptr);
+    REQUIRE_FALSE(resolve_has(host, "vendor.window.conflict"));
+}
+
+TEST_CASE("test_dynamic_plugin_loader/builtin_window_keeps_immediate_registration") {
+    PluginHost host;
+    WindowFixturePlugin plugin("vendor.builtin.direct");
+    host.begin_module_registration(); // nullptr expected id: built-in semantics
+    host.register_plugin(&plugin);
+    // Visible before publish, exactly as before the external window existed.
+    REQUIRE(resolve_has(host, "vendor.builtin.direct"));
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+}
+
+TEST_CASE("test_dynamic_plugin_loader/external_window_discard_leaves_nothing") {
+    PluginHost host;
+    WindowFixturePlugin plugin("vendor.window.discard");
+    host.begin_module_registration("vendor.window.discard");
+    host.register_plugin(&plugin);
+    REQUIRE(host.register_service("window.discard.service", &window_service_fn));
+    host.end_module_registration();
+    host.discard_module_registration();
+    REQUIRE_FALSE(resolve_has(host, "vendor.window.discard"));
+    REQUIRE(ds::plugin::lookup_service("window.discard.service") == nullptr);
+}

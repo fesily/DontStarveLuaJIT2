@@ -1727,4 +1727,60 @@ test_fps_render_enable_matrix()
 test_jit_tailcall_enable_matrix()
 test_jit_runtime_enable_matrix()
 
+
+-- External packages never observe this plugin's injector/controller/mod env, in
+-- when()/can_load() and in load(); ordinary fields stay visible.
+local function test_external_ctx_stripped()
+    local seen = {}
+    local plugin = {
+        id = "vendor.external",
+        phases = "AfterModMain",
+        external = true,
+        when = function(ctx)
+            seen.when = ctx
+            return true
+        end,
+        load = function(ctx)
+            seen.load = ctx
+            return true
+        end,
+    }
+    local host = PluginHost.new()
+    host:register(plugin)
+    host:resolve({}, {
+        injector = { leaked = true },
+        mod_env = { leaked = true },
+        controller = { leaked = true },
+        has_luajit = true,
+    })
+    host:load_phase(PHASE.AfterModMain)
+    for _, stage in ipairs({ "when", "load" }) do
+        local ctx = seen[stage]
+        assert_true(ctx ~= nil, stage .. " never ran")
+        assert_true(ctx.injector == nil, stage .. " saw the injector")
+        assert_true(ctx.mod_env == nil, stage .. " saw the mod env")
+        assert_true(ctx.controller == nil, stage .. " saw the controller")
+        assert_true(ctx.has_luajit == true, stage .. " lost ordinary fields")
+    end
+    print("PASS: external_ctx_stripped")
+
+    -- Host gate off (when false): the external face executes zero times while the
+    -- mod remains enabled for DST.
+    local gated = {
+        id = "vendor.gated",
+        phases = "AfterModMain",
+        external = true,
+        when = function() return false end,
+        load = function() error("must not load") end,
+    }
+    local gated_host = PluginHost.new()
+    gated_host:register(gated)
+    gated_host:resolve({}, {})
+    local loaded = gated_host:load_phase(PHASE.AfterModMain)
+    assert_true(#loaded.loaded_order == 0, "gated external plugin loaded")
+    assert_eq(gated_host:status("vendor.gated"), STATUS.Disabled, "gated must be disabled")
+    print("PASS: external_when_false_runs_zero")
+end
+
+test_external_ctx_stripped()
 print("plugin_host_lua_spec: all tests passed")

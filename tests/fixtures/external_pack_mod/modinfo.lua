@@ -1,3 +1,5 @@
+-- External pack fixture: one mod directory == one plugin.
+-- luajit_plugin_pack is the opt-in marker; plugin_id is this plugin's only identity.
 name = "Example External Pack"
 description = "Fixture only — not for production."
 author = "DontStarveLuaJit2"
@@ -12,3 +14,9 @@ all_clients_require_mod = false
 
 luajit_plugin_pack = true
 plugin_id = "example.external"
+
+-- Host gate field (read from the root manifest, like built-in packages); the host
+-- strips injector/mod_env/controller before calling it.
+when = function(ctx)
+    return ctx ~= nil
+end

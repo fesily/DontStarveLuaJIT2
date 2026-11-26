@@ -75,3 +75,94 @@ TEST_CASE("test_plugin_services/all") {
         REQUIRE(found);
     }
 }
+
+namespace {
+
+struct ExternalWindowPlugin final : ds::plugin::IPlugin {
+    ds::plugin::PluginManifest man{};
+
+    explicit ExternalWindowPlugin(const char *id) {
+        man.id = id;
+        man.version = "1.0.0";
+        man.phases = ds::plugin::PluginPhase::EarlyNative;
+        man.priority = 10;
+        man.options.kind = ds::plugin::OptionRuleKind::AlwaysOn;
+    }
+
+    const ds::plugin::PluginManifest &manifest() const override { return man; }
+    bool can_load(const ds::plugin::PluginContext &) const override { return true; }
+    void load(ds::plugin::PluginContext &) override {}
+    void unload(ds::plugin::PluginContext &) override {}
+};
+
+ds::plugin::OptionSchemaEntry bool_schema(const char *key) {
+    ds::plugin::OptionSchemaEntry entry;
+    entry.key = key;
+    entry.type = ds::plugin::ConfigValueType::Bool;
+    entry.default_value = ds::plugin::ConfigValue::boolean(false);
+    return entry;
+}
+
+} // namespace
+
+TEST_CASE("test_plugin_services/external_window_is_invisible_until_publish") {
+    ds::plugin::PluginHost host;
+    REQUIRE(host.register_option_schema(bool_schema("test.preexisting")));
+    const auto *pre_before = host.option_schema().find("test.preexisting");
+    REQUIRE_NE(pre_before, nullptr);
+
+    ExternalWindowPlugin plugin("ext.staged");
+    host.begin_module_registration("ext.staged");
+    REQUIRE(host.register_service("test.ext_window_service", &add_one));
+    REQUIRE(host.register_game_injector_export("test.ext_window_export", &add_one));
+    REQUIRE(host.register_option_schema(bool_schema("test.ext_window_key")));
+    host.register_plugin(&plugin);
+
+    // Nothing is published before the transaction commits.
+    REQUIRE_EQ(ds::plugin::lookup_service("test.ext_window_service"), nullptr);
+    REQUIRE_FALSE(ds::plugin::game_injector_export_exists("test.ext_window_export"));
+    REQUIRE_EQ(host.option_schema().find("test.ext_window_key"), nullptr);
+
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+    REQUIRE_NE(ds::plugin::lookup_service("test.ext_window_service"), nullptr);
+    REQUIRE(ds::plugin::game_injector_export_exists("test.ext_window_export"));
+    REQUIRE_NE(host.option_schema().find("test.ext_window_key"), nullptr);
+
+    ds::plugin::ConfigView cfg;
+    cfg["A"] = ds::plugin::ConfigValue::boolean(true);
+    ds::plugin::PluginContext ctx;
+    ctx.is_client = true;
+    const auto resolved = host.resolve(cfg, ctx);
+    bool enabled = false;
+    for (const auto &id : resolved.enabled) {
+        enabled = enabled || id == "ext.staged";
+    }
+    REQUIRE(enabled);
+}
+
+TEST_CASE("test_plugin_services/external_window_conflict_never_removes_existing_schema") {
+    ds::plugin::PluginHost host;
+    REQUIRE(host.register_option_schema(bool_schema("test.shared_key")));
+    REQUIRE_NE(host.option_schema().find("test.shared_key"), nullptr);
+
+    ExternalWindowPlugin plugin("ext.rejected");
+    host.begin_module_registration("ext.rejected");
+    // Registering an identical key is still a conflict: this window did not
+    // create the entry and must not be able to remove it on rollback.
+    REQUIRE_FALSE(host.register_option_schema(bool_schema("test.shared_key")));
+    REQUIRE(host.register_service("test.rejected_window_service", &add_one));
+    host.register_plugin(&plugin);
+    host.end_module_registration();
+    REQUIRE_FALSE(host.publish_module_registration());
+
+    REQUIRE_NE(host.option_schema().find("test.shared_key"), nullptr);
+    REQUIRE_EQ(ds::plugin::lookup_service("test.rejected_window_service"), nullptr);
+
+    ds::plugin::ConfigView cfg;
+    ds::plugin::PluginContext ctx;
+    const auto resolved = host.resolve(cfg, ctx);
+    for (const auto &id : resolved.enabled) {
+        REQUIRE(id != "ext.rejected");
+    }
+}

@@ -34,6 +34,11 @@ HOST_GATE_RE = re.compile(
 NAME_ASSIGN_RE = re.compile(r"""name\s*=\s*["']([^"']+)["']""")
 
 MAN_ID_RE = re.compile(r"""man\.id\s*=\s*["']([^"']+)["']""")
+
+# C-side built-in identity reservation: {"plugin.id", "plugin_dir"} or
+# {"plugin.id", nullptr} for the flat Lua faces.
+RESERVED_ROW_RE = re.compile(r'\{\s*"([^"]+)"\s*,\s*(nullptr|"([^"]+)")\s*\}')
+FLAT_LOAD_RE = re.compile(r'load_flat\(\s*"([^"]+)"\s*\)')
 MAN_VERSION_RE = re.compile(r"""man\.version\s*=\s*["']([^"']+)["']""")
 MAN_OPTIONS_KIND_RE = re.compile(
     r"""man\.options\.kind\s*=\s*OptionRuleKind::(\w+)"""
@@ -257,6 +262,86 @@ def check_stem(source_root: Path, stem: str) -> list[str]:
     return errors
 
 
+def check_reserved_identities(source_root: Path) -> list[str]:
+    """The C table is the single reservation set; it must match the tree.
+
+    Validates: unique ids/stems, every row maps to its native manifest id (and
+    package modinfo when one exists), flat faces are loaded by
+    Mod/plugins/init.lua, and every native plugin directory is reserved.
+    """
+    table_path = (
+        source_root / "src" / "DontStarveInjector" / "core" / "ExternalPluginAdmission.cpp"
+    )
+    if not table_path.is_file():
+        return []
+    try:
+        text = table_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        return [f"reserved identity table unreadable: {exc}"]
+    rows: list[tuple[str, str | None]] = []
+    for m in RESERVED_ROW_RE.finditer(text):
+        rows.append((m.group(1), m.group(3)))
+    if not rows:
+        return ["reserved identity table not found in ExternalPluginAdmission.cpp"]
+
+    init_lua = source_root / "Mod" / "plugins" / "init.lua"
+    init_text = init_lua.read_text(encoding="utf-8", errors="ignore") if init_lua.is_file() else ""
+    flat_faces = set(FLAT_LOAD_RE.findall(init_text))
+
+    errors: list[str] = []
+    seen_ids: set[str] = set()
+    seen_stems: set[str] = set()
+    covered_dirs: set[str] = set()
+    root = plugins_root(source_root)
+
+    for plugin_id, dir_stem in rows:
+        if plugin_id in seen_ids:
+            errors.append(f"reserved id duplicated: {plugin_id}")
+        seen_ids.add(plugin_id)
+        stem = dir_stem or re.sub(r"[^A-Za-z0-9_]", "_", plugin_id)
+        if stem in seen_stems:
+            errors.append(f"reserved stem duplicated: {stem} (id={plugin_id})")
+        seen_stems.add(stem)
+        if dir_stem is None:
+            if stem not in flat_faces:
+                errors.append(
+                    f"flat face {stem} (id={plugin_id}) is not load_flat()'d by Mod/plugins/init.lua"
+                )
+            if not (source_root / "Mod" / "plugins" / f"{stem}.lua").is_file():
+                errors.append(f"flat face {stem}: Mod/plugins/{stem}.lua missing")
+            continue
+
+        covered_dirs.add(dir_stem)
+        pkg = root / dir_stem
+        if not pkg.is_dir():
+            errors.append(f"reserved directory {dir_stem} does not exist under {root}")
+            continue
+        native = parse_native(pkg)
+        if native.plugin_id != plugin_id:
+            errors.append(
+                f"reserved row {plugin_id}/{dir_stem}: native man.id={native.plugin_id!r}"
+            )
+        modinfo = pkg / "modinfo.lua"
+        if modinfo.is_file():
+            mod = parse_modinfo(modinfo.read_text(encoding="utf-8", errors="ignore"))
+            if mod.plugin_id != plugin_id:
+                errors.append(
+                    f"reserved row {plugin_id}/{dir_stem}: modinfo plugin_id={mod.plugin_id!r}"
+                )
+
+    if root.is_dir():
+        for pkg in sorted(p for p in root.iterdir() if p.is_dir()):
+            if not find_cpp_present(pkg, pkg.name):
+                continue
+            native = parse_native(pkg)
+            if native.plugin_id and pkg.name not in covered_dirs:
+                errors.append(
+                    f"native plugin {pkg.name} (id={native.plugin_id}) is missing from the "
+                    f"reserved identity table"
+                )
+    return errors
+
+
 def run(source_root: Path, stems: list[str] | None = None) -> int:
     source_root = source_root.resolve()
     targets = stems if stems else list(DUAL_FACE)
@@ -277,6 +362,7 @@ def run(source_root: Path, stems: list[str] | None = None) -> int:
         else:
             checked += 1
             print(f"ok {stem}")
+    all_errors.extend(check_reserved_identities(source_root))
     if all_errors:
         print(
             f"identity gate FAILED: {len(all_errors)} issue(s); "
