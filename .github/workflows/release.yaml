@@ -555,6 +555,10 @@ jobs:
             TAG="${GITHUB_REF_NAME:-}"
           fi
           mkdir -p dist
+          # Package identity comes from each installed package's modinfo.lua through
+          # the Injector's own parser; CMake wrote the tool path for this config.
+          MANIFEST_TOOL=$(cat "builds/ninja-multi-vcpkg/$PLUGIN_BUILD_CONFIG/plugin_modinfo_tool_path.txt")
+          test -x "$MANIFEST_TOOL" || { echo "ERROR: manifest tool missing: $MANIFEST_TOOL"; exit 1; }
           python tools/gen_plugins_manifest.py \
             --plugins-dir "$PDIR" \
             --platform "$PLATFORM" \
@@ -562,10 +566,9 @@ jobs:
             --release-tag "$TAG" \
             --mod-version "$VERSION" \
             --build-config "$PLUGIN_BUILD_CONFIG" \
-            --source-root . \
+            --manifest-tool "$MANIFEST_TOOL" \
             --out-manifest "dist/plugins-manifest.${PLATFORM}.json" \
-            --out-zips-dir dist \
-            --write-meta
+            --out-zips-dir dist
 
       - name: Upload plugin zips and partial manifest
         uses: actions/upload-artifact@v4
@@ -646,15 +649,15 @@ jobs:
           python tools/gen_plugins_manifest.py --merge \
             "${PARTIALS[@]}" \
             "${EXTRA[@]}" \
-            --out plugins-manifest.json
-          echo "Merged plugins-manifest.json:"
-          python -c "import json; d=json.load(open('plugins-manifest.json',encoding='utf-8')); print('plugins', len(d.get('plugins',[])), 'bundle', list((d.get('bundle') or {}).keys()))"
+            --out plugin-assets.json
+          echo "Merged plugin-assets.json:"
+          python -c "import json; d=json.load(open('plugin-assets.json',encoding='utf-8')); print('schema', d.get('schema_version'), 'abi', d.get('abi_version'), 'plugins', len(d.get('plugins',[])), 'bundle', list((d.get('bundle') or {}).keys()))"
 
-      - name: Upload plugins-manifest
+      - name: Upload plugin-assets catalogue
         uses: actions/upload-artifact@v4
         with:
-          name: plugins-manifest
-          path: ${{ github.workspace }}/plugins-manifest.json
+          name: plugin-assets
+          path: ${{ github.workspace }}/plugin-assets.json
           if-no-files-found: error
 
   publish-release:
@@ -686,10 +689,10 @@ jobs:
           name: ${{ matrix.target }}-plugins
           path: ${{ github.workspace }}/plugin-assets
 
-      - name: Download plugins-manifest
+      - name: Download plugin-assets catalogue
         uses: actions/download-artifact@v4
         with:
-          name: plugins-manifest
+          name: plugin-assets
           path: ${{ github.workspace }}
 
       - name: Download debug symbols (windows)
@@ -704,7 +707,7 @@ jobs:
         with:
           artifacts: |
             ${{ github.workspace }}/${{ matrix.target }}_Mod.zip
-            ${{ github.workspace }}/plugins-manifest.json
+            ${{ github.workspace }}/plugin-assets.json
             ${{ github.workspace }}/plugin-assets/*.zip
             ${{ github.workspace }}/symbols-assets/*_symbols.zip
           allowUpdates: true
@@ -734,7 +737,7 @@ jobs:
         with:
           artifacts: |
             ${{ github.workspace }}/artifacts/*/*_Mod.zip
-            ${{ github.workspace }}/artifacts/plugins-manifest/plugins-manifest.json
+            ${{ github.workspace }}/artifacts/plugin-assets/plugin-assets.json
             ${{ github.workspace }}/artifacts/*-plugins/*.zip
             ${{ github.workspace }}/artifacts/*-symbols/*_symbols.zip
           allowUpdates: true
@@ -787,13 +790,13 @@ jobs:
           shopt -s nullglob
           for f in \
             artifacts/*/*_Mod.zip \
-            artifacts/plugins-manifest/plugins-manifest.json \
+            artifacts/plugin-assets/plugin-assets.json \
             artifacts/*-plugins/*.zip \
             artifacts/*-symbols/*_symbols.zip
           do
             cp -f "$f" release-assets/
           done
-          for req in windows_Mod.zip linux_Mod.zip plugins-manifest.json; do
+          for req in windows_Mod.zip linux_Mod.zip plugin-assets.json; do
             [ -f "release-assets/$req" ] || { echo "::error::missing expected PR preview asset: $req"; exit 1; }
           done
 
