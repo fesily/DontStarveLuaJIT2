@@ -20,6 +20,19 @@ local function get_api()
     local root = (type(env) == "table" and (rawget(env, "MODROOT") or env.MODROOT)) or _G.MODROOT
     local loadlua = (type(env) == "table" and (rawget(env, "kleiloadlua") or env.kleiloadlua)) or _G.kleiloadlua
     local modimport = (type(env) == "table" and (rawget(env, "modimport") or env.modimport)) or _G.modimport
+    -- Late-bind the engine's mod hooks (so host tests can stub them after requiring init) and
+    -- keep the thin chunk env as the only source: they live there, never on GLOBAL.
+    local function deferred_hook(name)
+        return function(fn)
+            local f = type(env) == "table" and (rawget(env, name) or env[name])
+                or rawget(_G, name)
+            if type(f) == "function" then
+                return f(fn)
+            end
+            -- Immediate run only as last resort (no host deferred registry).
+            return fn()
+        end
+    end
     return {
         MODROOT = root,
         kleiloadlua = loadlua,
@@ -29,16 +42,10 @@ local function get_api()
         config_modname = (type(env) == "table" and (rawget(env, "modname") or env.modname))
             or _G.modname
             or "DontStarveLuaJit2",
-        -- Late-bind so host tests can stub _G.AddGamePostInit after requiring init.
-        AddGamePostInit = function(fn)
-            local f = (type(env) == "table" and (rawget(env, "AddGamePostInit") or env.AddGamePostInit))
-                or _G.AddGamePostInit
-            if type(f) == "function" then
-                return f(fn)
-            end
-            -- Immediate run only as last resort (no host deferred registry).
-            return fn()
-        end,
+        AddGamePostInit = deferred_hook("AddGamePostInit"),
+        AddSimPostInit = deferred_hook("AddSimPostInit"),
+        AddPlayerPostInit = deferred_hook("AddPlayerPostInit"),
+        AddPrefabPostInit = deferred_hook("AddPrefabPostInit"),
         print = print,
         package_modimport = function(package_root, rel, package_env)
             -- Prefer loading package-local file with kleiloadlua + package env.

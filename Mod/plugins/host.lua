@@ -311,15 +311,17 @@ function PluginHost:loaded_order(phase)
     return out
 end
 
--- External packages never observe this plugin's injector/controller/mod env: the
--- same stripped view is used for when()/can_load() and for load().
+-- External packages keep the host-granted injector tables but never observe this plugin's
+-- controller/mod env: the same stripped view is used for when()/can_load() and for load().
+-- The injector comes from the host gate ctx (modmain sets it from this mod's env binding);
+-- external packs never inherit the mod env itself.
 local function external_ctx(plugin, ctx)
     if not plugin or plugin.external ~= true or type(ctx) ~= "table" then
         return ctx
     end
     local stripped = {}
     for key, value in pairs(ctx) do
-        if key ~= "injector" and key ~= "mod_env" and key ~= "controller" then
+        if key ~= "mod_env" and key ~= "controller" then
             stripped[key] = value
         end
     end

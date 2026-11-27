@@ -73,9 +73,13 @@ end
 
 local function test_loads_lua_face_with_expected_identity()
     local captured
-    local owner_env = { owner = true }
+    local owner_env = { owner = true, GameInjector = { leaked = true } }
+    local host_injector = { marker = "host" }
+    local host_framework = { marker = "framework" }
     local api = base_api({
         modnames = { "pack_mod" },
+        injector = host_injector,
+        game_lua_injector = host_framework,
         pack_root = function(name)
             assert_true(name == "pack_mod", "wrong modname")
             return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
@@ -103,9 +107,44 @@ local function test_loads_lua_face_with_expected_identity()
     assert_true(captured.api.expected_plugin_id == "vendor.feature", "expected id missing")
     assert_true(captured.api.config_modname == "pack_mod", "config_modname must be the mod folder")
     assert_true(captured.api.parent_env == owner_env, "owner env not used")
+    assert_true(captured.api.injector == host_injector, "host injector not forwarded")
+    assert_true(captured.api.injector ~= owner_env.GameInjector,
+        "owner env injector fabricated the grant")
+    assert_true(captured.api.game_lua_injector == host_framework,
+        "host GameLuaInjector not forwarded")
     assert_true(captured.api.readfile("plugin_main.lua") == "source of pack_mod:plugin_main.lua",
         "readfile not delegated to pack_readfile")
     print("PASS: loads_lua_face_with_expected_identity")
+end
+
+local function test_no_grant_is_forwarded_as_nil()
+    -- The host grant is the only source: an owner env carrying leaked injector fields must not
+    -- become the pack grant when the host forwards nothing.
+    local captured
+    local owner_env = {
+        owner = true,
+        GameInjector = { leaked = true },
+        GameLuaInjector = { leaked = true },
+    }
+    local api = base_api({
+        modnames = { "pack_mod" },
+        pack_root = function()
+            return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
+        end,
+        pack_readfile = function() return "x" end,
+        external_env_for = function() return owner_env end,
+        package_load = {
+            load_package_from_root = function(root, stem, pack_api)
+                captured = pack_api
+                return { id = "vendor.feature" }
+            end,
+        },
+    })
+    discover.run(api)
+    assert_true(captured.injector == nil, "owner env fabricated the injector grant")
+    assert_true(captured.game_lua_injector == nil,
+        "owner env fabricated the GameLuaInjector grant")
+    print("PASS: no_grant_is_forwarded_as_nil")
 end
 
 local function test_owner_env_fallback_is_engine_global()
@@ -164,6 +203,7 @@ end
 test_skips_when_not_admitted()
 test_skips_native_only()
 test_loads_lua_face_with_expected_identity()
+test_no_grant_is_forwarded_as_nil()
 test_owner_env_fallback_is_engine_global()
 test_skips_this_mod()
 test_bad_identity_skips()

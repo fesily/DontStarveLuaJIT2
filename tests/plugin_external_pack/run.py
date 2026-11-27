@@ -64,7 +64,12 @@ TOKEN_NATIVE = "EP_NATIVE_ONCE"
 TOKEN_DSTMOD = "EP_DSTMOD_ONCE"
 TOKEN_PLUGIN = "EP_PLUGIN_ONCE"
 TOKEN_IMPORT = "EP_IMPORT_ONCE"
-TOKENS = (TOKEN_NATIVE, TOKEN_DSTMOD, TOKEN_PLUGIN, TOKEN_IMPORT)
+TOKEN_INJECTOR = "EP_INJECTOR"
+TOKEN_GAMELUA = "EP_GAMELUA"
+TOKENS = (TOKEN_NATIVE, TOKEN_DSTMOD, TOKEN_PLUGIN, TOKEN_IMPORT, TOKEN_INJECTOR, TOKEN_GAMELUA)
+# Tokens that must be followed by a Lua table rendering ("table: 0x..."): the host-granted
+# GameInjector/GameLuaInjector objects, not a placeholder value.
+TABLE_TOKENS = (TOKEN_INJECTOR, TOKEN_GAMELUA)
 
 MODINFO_TEMPLATE = """\
 name = "External Pack Probe"
@@ -84,7 +89,8 @@ luajit_plugin_pack = true
 plugin_id = "{plugin_id}"
 
 when = function(ctx)
-    return ctx ~= nil
+    -- Host grant: both injector tables reach when()/can_load() for external packs.
+    return ctx ~= nil and ctx.injector ~= nil and ctx.game_lua_injector ~= nil
 end
 """
 
@@ -94,8 +100,12 @@ print("[external_pack_probe] TOKEN EP_DSTMOD_ONCE modmain")
 """
 
 PLUGIN_MAIN_BODY = """\
--- Lua face (Lua PluginHost): exactly once.
+-- Lua face (Lua PluginHost): exactly once. The host-granted injector tables are raw globals
+-- in this env; print() renders a table as "table: 0x..." so the harness can pin the type
+-- without needing type()/tostring() in the pack env.
 print("[external_pack_probe] TOKEN EP_PLUGIN_ONCE plugin_main")
+print("[external_pack_probe] TOKEN EP_INJECTOR", GameInjector)
+print("[external_pack_probe] TOKEN EP_GAMELUA", GameLuaInjector)
 modimport("scripts/extra")
 """
 
@@ -158,7 +168,8 @@ def count_tokens(lines: list[str]) -> dict[str, int]:
     counts = {name: 0 for name in TOKENS}
     for line in lines:
         for name in TOKENS:
-            if name in line:
+            needle = name + "\ttable:" if name in TABLE_TOKENS else name
+            if needle in line:
                 counts[name] += 1
     return counts
 
@@ -191,6 +202,11 @@ def assert_counts(counts: dict[str, int], with_native: bool, stage: str) -> bool
         print(f"[ep] FAIL: {stage}: Lua face must run once per modmain state "
               f"({fmt_counts(counts)})", file=sys.stderr)
         ok = False
+    for token in TABLE_TOKENS:
+        if counts[token] != counts[TOKEN_PLUGIN]:
+            print(f"[ep] FAIL: {stage}: {token} was not a game table once per Lua face "
+                  f"({fmt_counts(counts)})", file=sys.stderr)
+            ok = False
     return ok
 
 

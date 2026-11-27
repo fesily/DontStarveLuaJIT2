@@ -1728,9 +1728,9 @@ test_jit_tailcall_enable_matrix()
 test_jit_runtime_enable_matrix()
 
 
--- External packages never observe this plugin's injector/controller/mod env, in
--- when()/can_load() and in load(); ordinary fields stay visible.
-local function test_external_ctx_stripped()
+-- External packages keep the host-granted injector tables in when()/can_load() and in
+-- load(), but never observe this plugin's controller/mod env; ordinary fields stay visible.
+local function test_external_ctx_keeps_injector()
     local seen = {}
     local plugin = {
         id = "vendor.external",
@@ -1747,8 +1747,11 @@ local function test_external_ctx_stripped()
     }
     local host = PluginHost.new()
     host:register(plugin)
+    local injector = { marker = "host" }
+    local game_lua_injector = { marker = "host-framework" }
     host:resolve({}, {
-        injector = { leaked = true },
+        injector = injector,
+        game_lua_injector = game_lua_injector,
         mod_env = { leaked = true },
         controller = { leaked = true },
         has_luajit = true,
@@ -1757,12 +1760,75 @@ local function test_external_ctx_stripped()
     for _, stage in ipairs({ "when", "load" }) do
         local ctx = seen[stage]
         assert_true(ctx ~= nil, stage .. " never ran")
-        assert_true(ctx.injector == nil, stage .. " saw the injector")
+        assert_true(ctx.injector == injector, stage .. " lost the host injector")
+        assert_true(ctx.game_lua_injector == game_lua_injector,
+            stage .. " lost the host GameLuaInjector")
         assert_true(ctx.mod_env == nil, stage .. " saw the mod env")
         assert_true(ctx.controller == nil, stage .. " saw the controller")
         assert_true(ctx.has_luajit == true, stage .. " lost ordinary fields")
     end
-    print("PASS: external_ctx_stripped")
+    print("PASS: external_ctx_keeps_injector")
+
+    -- can_load is a separate gate callback with the same external ctx, and false disables.
+    local can_seen = {}
+    local can_plugin = {
+        id = "vendor.canload",
+        phases = "AfterModMain",
+        external = true,
+        can_load = function(ctx)
+            can_seen.ctx = ctx
+            return false
+        end,
+        when = function() return true end,
+        load = function() error("must not load") end,
+    }
+    local can_host = PluginHost.new()
+    can_host:register(can_plugin)
+    can_host:resolve({}, {
+        injector = injector,
+        game_lua_injector = game_lua_injector,
+        mod_env = { leaked = true },
+        controller = { leaked = true },
+    })
+    local can_loaded = can_host:load_phase(PHASE.AfterModMain)
+    assert_true(#can_loaded.loaded_order == 0, "can_load=false external plugin loaded")
+    assert_eq(can_host:status("vendor.canload"), STATUS.Disabled, "can_load must disable")
+    assert_true(can_seen.ctx ~= nil, "can_load never ran")
+    assert_true(can_seen.ctx.injector == injector, "can_load lost the host injector")
+    assert_true(can_seen.ctx.mod_env == nil, "can_load saw the mod env")
+    print("PASS: external_can_load_keeps_injector")
+
+    -- The strip is external-only: an internal plugin keeps the host's mod env/controller.
+    local internal_seen = {}
+    local internal_plugin = {
+        id = "vendor.internal",
+        phases = "AfterModMain",
+        when = function(ctx)
+            internal_seen.when = ctx
+            return true
+        end,
+        load = function(ctx)
+            internal_seen.load = ctx
+            return true
+        end,
+    }
+    local internal_host = PluginHost.new()
+    internal_host:register(internal_plugin)
+    local mod_env = { marker = "installer" }
+    local controller = { marker = "controller" }
+    internal_host:resolve({}, {
+        injector = injector,
+        mod_env = mod_env,
+        controller = controller,
+    })
+    internal_host:load_phase(PHASE.AfterModMain)
+    for _, stage in ipairs({ "when", "load" }) do
+        local ctx = internal_seen[stage]
+        assert_true(ctx ~= nil, stage .. " internal never ran")
+        assert_true(ctx.mod_env == mod_env, stage .. " internal lost the mod env")
+        assert_true(ctx.controller == controller, stage .. " internal lost the controller")
+    end
+    print("PASS: internal_ctx_keeps_host_fields")
 
     -- Host gate off (when false): the external face executes zero times while the
     -- mod remains enabled for DST.
@@ -1782,5 +1848,5 @@ local function test_external_ctx_stripped()
     print("PASS: external_when_false_runs_zero")
 end
 
-test_external_ctx_stripped()
+test_external_ctx_keeps_injector()
 print("plugin_host_lua_spec: all tests passed")

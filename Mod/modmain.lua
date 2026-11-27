@@ -67,7 +67,13 @@ local function main()
 	local jit = env and env.jit or nil
 	local hasluajit = _G.type(jit) == "table"
 	local os_is_windows = _G.IsWin32()
-	local GameInjector = LoadGameInjector()
+	-- The surface's capability descriptor is the one source for the injector tables (it reads
+	-- them from the private root where the native hand-off stored them); the env binding stays
+	-- as the fallback for a state whose surface is absent.
+	local capability = manager and manager:capabilities() or nil
+	local GameInjector = capability and capability.injector or LoadGameInjector()
+	local GameLuaInjector = capability and capability.game_lua_injector
+		or (env and env.GameLuaInjector or nil)
 
 	-- Release the source text the VM keeps for PUC 5.1 string.dump conversions:
 	-- every text compile saves its own bytes for the whole prototype tree so a
@@ -833,8 +839,14 @@ local function main()
 						package_load = package_load,
 						pack_root = pack_root,
 						pack_readfile = pack_readfile,
+						-- Explicit host grant for external pack faces: they never inherit this
+						-- mod's env, so the injector tables travel as api fields and are handed
+						-- to when()/can_load()/load() plus the chunk env as raw globals.
+						injector = GameInjector,
+						game_lua_injector = GameLuaInjector,
 						-- The owning mod's authorised local env: an external package never
-						-- inherits this mod's env (or its injector tables).
+						-- inherits this mod's env (its injector tables are the explicit grant
+						-- above, not this env).
 						external_env_for = function(m)
 							if runtime and runtime.manager then
 								return runtime.manager:mod_env(m)
@@ -858,6 +870,7 @@ local function main()
 			host:register_all(registry)
 			local gate_ctx = {
 				injector = GameInjector,
+				game_lua_injector = GameLuaInjector,
 				has_luajit = hasluajit,
 				is_client = not TheNet:IsDedicated(),
 				is_windows = os_is_windows,

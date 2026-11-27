@@ -178,17 +178,18 @@ local function build_plugin_table(env, package_root, stem, api)
         luajit_plugin_pack = rawget(env, "luajit_plugin_pack") and true or false,
         priority = rawget(env, "priority") or 100,
         when = rawget(env, "when"),  -- rawget: parent may be strict.lua (no bare when)
+        can_load = rawget(env, "can_load"),
         -- External package marker: host.lua strips this plugin's context for it.
         external = external,
         entry_file = entry_file,
         load = function(ctx)
             local modmain_path = package_root .. entry_file
-            -- External (other mod's) packages get neither this plugin's context nor its
-            -- injector: only the owning mod's authorised env and generic config lookups.
+            -- External (other mod's) packages keep the host-granted injector tables but never
+            -- this plugin's mod env or controller; generic config lookups stay available.
             if external and type(ctx) == "table" then
                 local stripped = {}
                 for key, value in pairs(ctx) do
-                    if key ~= "injector" and key ~= "mod_env" and key ~= "controller" then
+                    if key ~= "mod_env" and key ~= "controller" then
                         stripped[key] = value
                     end
                 end
@@ -225,10 +226,16 @@ local function build_plugin_table(env, package_root, stem, api)
                 error("modimport not available in package load")
             end
             -- Host gate_ctx supplies injector/config for this mod's own packages. An external
-            -- package gets no injector at all: GameInjector/GameLuaInjector are this mod's.
-            local injector = nil
-            if not external then
+            -- package gets only the explicit host grant carried on the discovery api
+            -- (api.injector / api.game_lua_injector): never ctx, never its parent env.
+            local injector, game_lua_injector
+            if external then
+                injector = api.injector
+                game_lua_injector = api.game_lua_injector
+            else
                 injector = (ctx and ctx.injector) or rawget(_G, "GameInjector")
+                game_lua_injector = (ctx and ctx.game_lua_injector)
+                    or rawget(_G, "GameLuaInjector")
             end
             local get_config = config_lookup or api.GetModConfigData
             if type(get_config) ~= "function" and ctx and type(ctx.config) == "function" then
@@ -249,8 +256,18 @@ local function build_plugin_table(env, package_root, stem, api)
             if injector ~= nil then
                 env_fields.GameInjector = injector
             end
-            -- The owning mod may carry its own bound injector tables; an external package must
-            -- not reach them through its parent env (that is how they used to leak).
+            if game_lua_injector ~= nil then
+                env_fields.GameLuaInjector = game_lua_injector
+            end
+            if not external then
+                -- The host's thin chunk env owns the mod hooks; packages get them through the
+                -- discovery api (the face no longer carries them, so GLOBAL stays clean).
+                env_fields.AddSimPostInit = api.AddSimPostInit
+                env_fields.AddPlayerPostInit = api.AddPlayerPostInit
+                env_fields.AddPrefabPostInit = api.AddPrefabPostInit
+            end
+            -- The owning mod may carry its own bound injector tables; the parent env still
+            -- may not answer these names (an external package only sees the host grant).
             local function parent_lookup(_, key)
                 if external and (key == "GameInjector" or key == "GameLuaInjector") then
                     return nil

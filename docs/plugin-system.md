@@ -349,13 +349,28 @@ or `require("plugins." .. name)` under unit tests.
 
 `modmain` loads `plugins/host.lua`, registers `init.lua`, resolves via `GetModConfigData`, then `load_phase(AfterModMain)`. Do not re-hard-wire `modimport` of feature scripts in `_M:Main`.
 
+`scripts/luajit_surface.lua` owns the capability template: `Surface:capabilities()` is built
+once at the end of `prepare_shared` (modules + package overlay + real registry + the
+private-root `GameInjector`/`GameLuaInjector`), and `grant(env, layer)` instantiates one of
+three masks — `declared` (LuaJIT surface only), `installer` (same surface + real registry +
+injector tables, in the mod-env shape), `plugin` (the same grants in the face shape). A mod env
+keeps its own fields and attaches one `GLOBAL` proxy; a plugin face **is** that proxy
+(`face.GLOBAL == face`, resolved through `__index`, never a raw field), so a plugin chunk
+reaches the engine table through a single forwarding layer. `Add*PostInit` stay in the host's
+thin chunk env (internal packages receive them through the discovery api) instead of leaking
+onto `GLOBAL`. The injector slice is VM-independent: on a stock PUC state installer/plugin get
+only that slice, and no `GLOBAL` proxy exists. Ordinary mods take `scrub_env` (stock base), and external packs still receive
+the injector only through the explicit discovery-api grant (their parent env is the owning
+mod's, by design).
+
 ### 4.4 `ctx` fields used by existing plugins
 
 | Field | Meaning |
 |---|---|
 | `has_luajit` | LuaJIT VM active |
 | `is_client` / `is_mastersim` / `is_windows` | role / platform gates |
-| `injector` | `GameInjector` / `DS_LUAJIT_*` surface |
+| `injector` | `GameInjector` / `DS_LUAJIT_*` surface (external packs get it from the host grant) |
+| `game_lua_injector` | `GameLuaInjector` framework table (same grant) |
 | `config` | function or table of option values |
 | `encrypted_mod_manager` / `frostxx_mods` | filled by `jit.tailcall` for `jit.runtime` |
 
@@ -1045,7 +1060,11 @@ record above.
   `collectgarbage`/`string.dump`). `pack_readfile("modinfo.lua")` returns the bytes that
   were reviewed, never a re-execution of a changed file.
 - Lua face isolation: `external = true`, `config_modname = modname`; `when`/`can_load`
-  and `load` all receive a context without `injector`/`mod_env`/`controller`.
+  and `load` all receive a context without `mod_env`/`controller`. The host grants
+  `injector`/`game_lua_injector` explicitly on the discovery api (forwarded to every pack):
+  pack faces see them as `ctx.injector`/`ctx.game_lua_injector` (the gate ctx carries the
+  same host grant for `when`/`can_load`) and as the chunk env's raw globals
+  `GameInjector`/`GameLuaInjector`; the owning mod's env never supplies them.
 
 ### Author checklist
 

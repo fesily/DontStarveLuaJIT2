@@ -21,6 +21,10 @@ local function try_load_package(api, modname, packaging)
     -- (DST runs that one), exact declared identity, files read through C.
     pack_api.external = true
     pack_api.entry_file = "plugin_main.lua"
+    -- Host grant (explicit): the injector tables a pack face may use. They never come from
+    -- the owning mod's env, this runtime's view or the gate ctx.
+    pack_api.injector = api.injector
+    pack_api.game_lua_injector = api.game_lua_injector
     pack_api.expected_plugin_id = packaging.plugin_id
     pack_api.readfile = function(rel)
         return api.pack_readfile(modname, rel)
@@ -47,6 +51,7 @@ end
 --- api fields:
 ---   this_modname, modnames (the game's actual selection), pack_root(modname),
 ---   pack_readfile(modname, relpath), package_load, parent_env, engine_global,
+---   injector, game_lua_injector (host grant; forwarded to every pack),
 ---   config_for_mod?, GetModConfigData?, external_env_for(modname)?
 --- pack_root returns root, plugin_id, stem, has_lua_face; on refusal nil, reason.
 function M.run(api)

@@ -66,9 +66,10 @@ plugin_id = "vendor.feature"   -- 插件唯一身份，见 §5 字符集
 ```lua
 -- 由 Lua PluginHost 在本 mod 的隔离环境里执行；每个 modmain 状态执行一次。
 -- 这里只返回/定义插件体；when / phases / depends / configuration_options 全部来自
--- 根 modinfo.lua（host 字段），不要在这个文件里定义。print 等引擎函数可用，但
--- injector / mod_env / controller 被剥离；根 modinfo.lua 才进受限沙箱（无 print/io/os）。
--- 不要在这里做 DST 的 AddGamePostInit（那是 modmain 的职责）。
+-- 根 modinfo.lua（host 字段），不要在这个文件里定义。print 等引擎函数可用；
+-- GameInjector / GameLuaInjector 由宿主显式授予（本 env 的 raw 全局，且 when/can_load
+-- 的 ctx 也有），但本运行时的 mod_env / controller 被剥离；根 modinfo.lua 才进受限沙箱
+-- （无 print/io/os）。不要在这里做 DST 的 AddGamePostInit（那是 modmain 的职责）。
 modimport("scripts/extra")   -- 相对于**本包根**解析
 ```
 
@@ -153,9 +154,13 @@ option schema / service / GameInjector export / signature provider 无键冲突�
 - `plugin_main.lua` **不会**被 DST 执行；`modmain.lua` **不会**被 PluginHost 执行。
   两个入口可以并存，各自执行一次。
 - `worldgen` 状态不跑 `modmain.lua`，也不会建立准入表；在那里调用读取 API 一律被拒绝。
-- Lua 面在隔离环境中执行：`external = true`，`when`/`can_load`/`load` 三个阶段都拿不到
-  `injector`、`mod_env`、`controller`。`GLOBAL` 只来自**拥有该 mod 的**本地环境；
-  拥有环境不可用时只提供引擎 `GLOBAL` 的共享视图，绝不继承本运行时自己的授权视图。
+- Lua 面在隔离环境中执行：`external = true`。`when`/`can_load`/`load` 三个阶段都能拿到
+  宿主**显式授予**的 `injector`/`game_lua_injector`（`plugin_main.lua` 的 env 里是
+  `GameInjector`/`GameLuaInjector` raw 全局），但拿不到本运行时的 `mod_env`/`controller`。
+  `GLOBAL` 只来自**拥有该 mod 的**本地环境；拥有环境不可用时只提供引擎 `GLOBAL` 的共享
+  视图，绝不继承本运行时自己的授权视图。
+- 授予是整张原生桥（`GameInjector` 含 `DS_LUAJIT_readfile_abs`、VM 切换等）：外部包等同于
+  被信任的第三方代码，启用前请自行确认作者与内容。
 - 包内相对文件请用 `modimport("scripts/xxx")`（自动去掉 `.lua`、相对包根）。
   不要拼 `MODROOT` 做文件 IO：`MODROOT` 只是包根的显示字符串，读取必须走运行时 API。
 
@@ -225,7 +230,10 @@ option schema / service / GameInjector export / signature provider 无键冲突�
 
 ## 6. 读取 API（Lua 侧）
 
-只有本 mod 的脚本能拿到它们（`GameInjector` 表上的函数）：
+本 mod 的脚本与**外部包的 Lua 面**都能拿到它们（`GameInjector` 表上的函数；外部包的
+`GameInjector` 由宿主显式授予，见 §3 的隔离说明）。安装完成后共享表里的
+`InitializeModEnvironment`/`GetFunctionEnvironment` 会被移除（安装者在自己的 mod env 里留私有
+副本），因此外部包拿不到返回私有 root/真实 registry 的入口：
 
 ```lua
 local root, plugin_id, stem, has_lua_face = GameInjector.DS_LUAJIT_external_pack_root(modname)

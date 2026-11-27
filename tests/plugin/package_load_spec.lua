@@ -240,26 +240,30 @@ end
 
 local function test_external_package_isolation()
     local dir = tmp_dir("ds_pkg_external")
-    -- External packs need only the marker + plugin id: the old DS/RoG/role
+    -- External packs need only the marker + plugin ids: the old DS/RoG/role
     -- compatibility fields are not required from a third-party root manifest.
     write_fixture(dir, "modinfo.lua", [[
 name = "Pack"
 luajit_plugin_pack = true
 plugin_id = "pack.external"
 ]])
+    -- Marker printed per source: the host grant wins; a parent/ctx leak cannot.
     write_fixture(dir, "plugin_main.lua", [[
-print("injector", tostring(GameInjector))
+local function probe(name, value)
+    print(name, tostring(value ~= nil), value ~= nil and tostring(value.marker) or "nil")
+end
+probe("injector", GameInjector)
+probe("gamelua", GameLuaInjector)
 print("luajit", tostring(luajit ~= nil))
 print("jitcopy", tostring(GLOBAL.jit ~= nil))
 ]])
     local function run(api, ctx)
         local printed = {}
         api.print = function(...)
-            printed[#printed + 1] = table.concat({ ... }, "\t")
+            printed[#printed + 1] = table.concat({ ... }, "	")
         end
         local plugin = PL.load_package_from_root(dir, "plugin_external", api)
-        local load_ctx = ctx
-        plugin.load(load_ctx)
+        plugin.load(ctx)
         return table.concat(printed, "\n")
     end
     local base = {
@@ -271,33 +275,55 @@ print("jitcopy", tostring(GLOBAL.jit ~= nil))
         config_modname = "workshop-owner",
     }
 
-    -- External + a compatible owner env: capability reaches the package through parent_env,
-    -- the injector tables do not (neither from GLOBAL nor from the stripped ctx).
+    -- External + host grant: capability reaches the package through parent_env, the injector
+    -- tables come from the explicit api grant only (parent env and ctx leaks are ignored).
     local compat_env = {
         GLOBAL = { jit = { fake = true } },
         luajit = { jit = { fake = true } },
         GameInjector = { leaked = true },
+        GameLuaInjector = { leaked = true },
     }
     setmetatable(compat_env, { __index = _G })
     local external_api = {}
     for k, v in pairs(base) do external_api[k] = v end
     external_api.parent_env = compat_env
-    local out = run(external_api, { injector = { leaked = true }, mod_env = compat_env, controller = {} })
-    assert_true(out:find("injector\tnil", 1, true) ~= nil, "external package saw an injector: " .. out)
+    external_api.injector = { marker = "host" }
+    external_api.game_lua_injector = { marker = "framework" }
+    local out = run(external_api, {
+        injector = { leaked = true },
+        game_lua_injector = { leaked = true },
+        mod_env = compat_env, controller = {},
+    })
+    assert_true(out:find("injector\ttrue\thost", 1, true) ~= nil,
+        "external package did not get the host injector: " .. out)
+    assert_true(out:find("gamelua\ttrue\tframework", 1, true) ~= nil,
+        "external package did not get the host GameLuaInjector: " .. out)
     assert_true(out:find("luajit\ttrue", 1, true) ~= nil, "external package lost its capability: " .. out)
     assert_true(out:find("jitcopy\ttrue", 1, true) ~= nil, "external package lost GLOBAL.jit: " .. out)
 
-    -- External + an undeclared owner env: no capability at all.
-    local plain_env = { GLOBAL = {}, GameInjector = { leaked = true } }
+    -- External without a host grant: a parent env or the gate ctx must not supply one, and
+    -- an undeclared owner env still carries no capability.
+    local plain_env = {
+        GLOBAL = {},
+        GameInjector = { leaked = true },
+        GameLuaInjector = { leaked = true },
+    }
     setmetatable(plain_env, { __index = _G })
     local plain_api = {}
     for k, v in pairs(base) do plain_api[k] = v end
     plain_api.parent_env = plain_env
-    out = run(plain_api, { injector = { leaked = true }, mod_env = plain_env })
-    assert_true(out:find("injector\tnil", 1, true) ~= nil, "plain external package saw an injector")
+    out = run(plain_api, {
+        injector = { leaked = true },
+        game_lua_injector = { leaked = true },
+        mod_env = plain_env,
+    })
+    assert_true(out:find("injector\tfalse\tnil", 1, true) ~= nil,
+        "plain external package saw a leaked injector: " .. out)
+    assert_true(out:find("gamelua\tfalse\tnil", 1, true) ~= nil,
+        "plain external package saw a leaked GameLuaInjector: " .. out)
     assert_true(out:find("luajit\tfalse", 1, true) ~= nil, "plain external package gained luajit")
 
-    -- Internal package: the host context still supplies the injector. Built-in
+    -- Internal package: the host context still supplies both injector tables. Built-in
     -- manifests keep the strict engine-field validation and modmain.lua entry.
     local internal_dir = tmp_dir("ds_pkg_external_internal")
     write_fixture(internal_dir, "modinfo.lua", [[
@@ -315,27 +341,71 @@ all_clients_require_mod = false
 plugin_id = "pack.internal"
 ]])
     write_fixture(internal_dir, "modmain.lua", [[
-print("injector", tostring(GameInjector))
+local function probe(name, value)
+    print(name, tostring(value ~= nil), value ~= nil and tostring(value.marker) or "nil")
+end
+probe("injector", GameInjector)
+probe("gamelua", GameLuaInjector)
+print("simhook", tostring(type(AddSimPostInit) == "function"))
+print("playerhook", tostring(type(AddPlayerPostInit) == "function"))
 ]])
     local internal_api = {
         MODROOT = internal_dir .. "/",
         kleiloadlua = function(p) return loadfile(p) end,
         config_modname = "workshop-owner",
         parent_env = setmetatable({ GLOBAL = {} }, { __index = _G }),
+        AddSimPostInit = function(fn) return fn end,
+        AddPlayerPostInit = function(fn) return fn end,
     }
     local printed = {}
     internal_api.print = function(...) printed[#printed + 1] = table.concat({ ... }, "\t") end
     local internal_plugin = PL.load_package_from_root(internal_dir, "plugin_internal", internal_api)
-    internal_plugin.load({ injector = { leaked = true } })
+    internal_plugin.load({
+        injector = { marker = "internal" },
+        game_lua_injector = { marker = "internal-framework" },
+    })
     out = table.concat(printed, "\n")
-    assert_true(out:find("injector\ttable", 1, true) ~= nil,
+    assert_true(out:find("injector\ttrue\tinternal", 1, true) ~= nil,
         "internal package lost its injector: " .. out)
+    assert_true(out:find("gamelua\ttrue\tinternal-framework", 1, true) ~= nil,
+        "internal package lost its GameLuaInjector: " .. out)
+    assert_true(out:find("simhook\ttrue", 1, true) ~= nil,
+        "internal package lost AddSimPostInit: " .. out)
+    assert_true(out:find("playerhook\ttrue", 1, true) ~= nil,
+        "internal package lost AddPlayerPostInit: " .. out)
     print("PASS: external_package_isolation")
+end
+
+-- The manifest's can_load gate must reach the host descriptor (host checks it before when).
+local function test_can_load_forwarded()
+    local dir = tmp_dir("ds_pkg_can_load")
+    write_fixture(dir, "modinfo.lua", [[
+name = "Gate"
+luajit_plugin_pack = true
+plugin_id = "pack.gate"
+can_load = function(ctx) return false end
+when = function(ctx) return true end
+]])
+    write_fixture(dir, "plugin_main.lua", "-- empty")
+    local api = {
+        MODROOT = dir .. "/",
+        readfile = readfile_from(dir),
+        external = true,
+        expected_plugin_id = "pack.gate",
+        entry_file = "plugin_main.lua",
+        config_modname = "workshop-owner",
+    }
+    local plugin = PL.load_package_from_root(dir, "plugin_gate", api)
+    assert_true(type(plugin.can_load) == "function", "can_load was not forwarded")
+    assert_true(plugin.can_load({}) == false, "can_load result not preserved")
+    assert_true(plugin.when({}) == true, "when result not preserved")
+    print("PASS: can_load_forwarded")
 end
 
 test_missing_api_version_fails()
 test_host_marker_true()
 test_external_package_isolation()
+test_can_load_forwarded()
 test_engine_safe_without_marker()
 test_modimport_rebind_on_load()
 test_when_sees_thenet_from_g()

@@ -15,8 +15,9 @@ all_clients_require_mod = false
 luajit_plugin_pack = true
 plugin_id = "example.external"
 
--- Host gate field (read from the root manifest, like built-in packages); the host
--- strips injector/mod_env/controller before calling it.
+-- Host gate field (read from the root manifest, like built-in packages). External packs
+-- keep the host-granted injector tables (ctx.injector / ctx.game_lua_injector) but never
+-- see this runtime's mod env or controller.
 when = function(ctx)
-    return ctx ~= nil
+    return ctx ~= nil and ctx.injector ~= nil and ctx.game_lua_injector ~= nil
 end

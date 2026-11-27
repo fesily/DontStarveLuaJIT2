@@ -130,12 +130,22 @@ local function make_global(opts)
     return global, install_strict(global, declared)
 end
 
+-- The private root carries the two injector tables (the native hand-off stores them there;
+-- the surface reads them once and the capability layers decide who gets them).
+local INJECTOR = { marker = "injector" }
+local FRAMEWORK = { marker = "framework" }
+
 local function new_surface(global, modname)
+    -- `new_surface(make_global())` would otherwise pass make_global()'s metatable as the
+    -- second argument (a trailing multi-return expands into the call).
+    if type(modname) ~= "string" then
+        modname = "spec_installer"
+    end
     local surface = surface_lib.new(api, {
         global = global,
-        modname = modname or "spec_installer",
+        modname = modname,
         modenv = {},
-        private_root = {},
+        private_root = { GameInjector = INJECTOR, GameLuaInjector = FRAMEWORK },
         real_registry = {},
     })
     surface:capture()
@@ -377,6 +387,82 @@ local function test_raw_access_on_other_tables_is_stock()
     assert_eq(returned, true, "rawset did not return its table")
 end
 
+-- One capability descriptor, three layers: declared = LuaJIT surface only; installer adds the
+-- real registry and the injector tables; the plugin view gets the superset. The injector slice
+-- is VM-independent, so a stock PUC state still installs it (only without the proxy surface).
+local function test_capability_layers()
+    local surface = new_surface(make_global())
+    assert_eq(surface.injector, INJECTOR, "surface did not read the private-root injector")
+    assert_eq(surface.game_lua_injector, FRAMEWORK, "surface did not read GameLuaInjector")
+
+    local declared = grant_env(surface, "spec_declared")
+    assert_eq(rawget(declared, "GameInjector"), nil, "declared mod env got the injector")
+    assert_eq(rawget(declared, "GameLuaInjector"), nil,
+        "declared mod env got GameLuaInjector")
+    assert_eq(rawget(declared, "luajit").registry, nil,
+        "declared mod env got the real registry")
+    local declared_proxy = rawget(declared, "GLOBAL")
+    assert_eq(declared_proxy.GameInjector, nil,
+        "declared GLOBAL proxy leaked the injector")
+
+    local installer = { modinfo = {} }
+    assert_eq(surface:register_env("spec_installer", installer), true,
+        "installer env registration failed")
+    assert_eq(rawget(installer, "GameInjector"), INJECTOR, "installer env lost the injector")
+    assert_eq(rawget(installer, "GameLuaInjector"), FRAMEWORK,
+        "installer env lost GameLuaInjector")
+    assert_eq(rawget(installer, "luajit").registry, surface.registry,
+        "installer env lost the real registry")
+    local installer_proxy = rawget(installer, "GLOBAL")
+    assert_eq(rawget(installer_proxy, "GameInjector"), nil,
+        "the injector polluted the proxy's raw contents")
+    assert_eq(installer_proxy.GameInjector, INJECTOR,
+        "GLOBAL proxy did not resolve the injector")
+    local raw_ok, raw_value = run(installer, 'return rawget(GLOBAL, "GameInjector")')
+    assert_eq(raw_ok, true, "rawget(GLOBAL, 'GameInjector') failed: " .. tostring(raw_value))
+    assert_eq(raw_value, INJECTOR, "rawget(GLOBAL, 'GameInjector') did not resolve")
+
+    local view = surface:grant_plugin_view()
+    -- The face is the proxy: GLOBAL resolves to the same table, one forwarding layer, and
+    -- nothing extra is stored raw (so pairs(GLOBAL) stays the view's own data).
+    assert_eq(view.GLOBAL, view, "the face is not its own GLOBAL proxy")
+    assert_eq(rawget(view, "GLOBAL"), nil, "the face stored GLOBAL as a raw field")
+    assert_eq(view.GameInjector, INJECTOR, "plugin view lost the injector")
+    assert_eq(view.GameLuaInjector, FRAMEWORK, "plugin view lost GameLuaInjector")
+    assert_eq(rawget(view, "AddGamePostInit"), nil,
+        "Add*PostInit leaked onto GLOBAL")
+    assert_eq(rawget(view, "GameInjector"), nil,
+        "the injector became raw data on the face")
+    local raw_ok, raw_grant = run(view, 'return rawget(GLOBAL, "GameInjector")')
+    assert_eq(raw_ok, true, "wrapped raw read of GameInjector failed: " .. tostring(raw_grant))
+    assert_eq(raw_grant, INJECTOR, "wrapped raw read did not resolve the injector")
+    -- Replacing an accessor through the wrapped rawset must move the plain read too (one
+    -- storage location for view-owned names).
+    local repl_ok = run(view, [[
+        rawset(GLOBAL, "rawget", function() return "replaced" end)
+    ]])
+    assert_eq(repl_ok, true, "replacing a view accessor failed")
+    local plain_ok, plain_value = run(view, 'return GLOBAL.rawget()')
+    assert_eq(plain_ok, true, "reading the replaced accessor failed: " .. tostring(plain_value))
+    assert_eq(plain_value, "replaced", "plain read still used the old accessor")
+
+    -- Stock PUC: no LuaJIT surface, injector slice still installed.
+    local puc = new_surface(make_global({ jit = false }))
+    local puc_installer = {}
+    assert_eq(puc:register_env("spec_installer", puc_installer), true,
+        "PUC installer registration failed")
+    assert_eq(rawget(puc_installer, "GameInjector"), INJECTOR,
+        "PUC installer env lost the injector")
+    assert_eq(rawget(puc_installer, "GLOBAL"), nil, "PUC installer env got a GLOBAL proxy")
+    local puc_view = puc:grant_plugin_view()
+    assert_eq(puc_view.GameInjector, INJECTOR, "PUC plugin view lost the injector")
+    assert_eq(rawget(puc_view, "GLOBAL"), nil, "PUC view got a GLOBAL proxy")
+    -- The PUC face keeps the engine fallthrough of the old view (declared names only; a plain
+    -- read of an undeclared name is strict's business, so use a declared engine field).
+    assert_eq(puc_view.table, table, "PUC face lost the engine fallthrough")
+    assert_eq(rawget(puc_view, "require"), nil, "PUC face gained a LuaJIT require wrapper")
+end
+
 -- A stock PUC state has no `jit` global at all; strict must not turn that probe into an error.
 local function test_strict_state_without_jit_constructs()
     local global = make_global({ jit = false })
@@ -418,6 +504,7 @@ test_rawget_penetrates_to_real_global()
 test_rawset_penetrates_to_real_global()
 test_global_raw_functions_resolve_to_wrappers()
 test_raw_access_on_other_tables_is_stock()
+test_capability_layers()
 test_strict_state_without_jit_constructs()
 test_undeclared_jit_is_not_read_through_strict()
 
