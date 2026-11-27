@@ -13,17 +13,9 @@ namespace {
 
 using namespace ds::plugin;
 
+// The pack's modinfo.lua declares the identity and the native face (id ep.probe,
+// EarlyNative, AlwaysOn); the module only commits the plugin object.
 struct ExternalPackProbe final : IPlugin {
-    PluginManifest man{};
-    ExternalPackProbe() {
-        man.id = "ep.probe";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 10;
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &) const override { return true; }
     void load(PluginContext &) override {
         std::fprintf(stderr, "[external_pack_probe] TOKEN EP_NATIVE_ONCE native\n");

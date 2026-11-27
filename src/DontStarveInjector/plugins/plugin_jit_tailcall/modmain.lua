@@ -1,4 +1,4 @@
--- jit.tailcall — encrypted-mod detection.
+-- jit.tailcall — encrypted-mod detection (lifecycle script).
 -- compat.frostxx encrypt detect is folded here (thin merge per §7.3 / inventory).
 -- Priority 10: runs before debug.profiler (20) and jit.runtime (70).
 --
@@ -199,36 +199,16 @@ end
 -- EnableFrostxxMods is a compile-time switch in former modmain (default false).
 local EnableFrostxxMods = false
 
-return {
-    id = "jit.tailcall",
-    version = "1.0.0",
-    depends = {},
-    soft_depends = {},
-    conflicts = {},
-    phases = "AfterModMain",
-    -- AlwaysOn when has_luajit: encrypted-mod detection feeds jit.runtime's encrypted hook.
-    options = { always = true },
-    support_reload = false,
-    priority = 10,
-    when = function(ctx)
-        if not ctx or not ctx.has_luajit then
-            return false
-        end
-        return true
-    end,
-    load = function(ctx)
-        local EncryptedModManager = GetEncryptedModManager(ctx)
-        if ctx then
-            ctx.encrypted_mod_manager = EncryptedModManager
-            -- frostxx decrypt path only when compile-time flag is on
-            if EnableFrostxxMods then
-                ctx.frostxx_mods = EncryptedModManager.frostxxMods or {}
-            else
-                ctx.frostxx_mods = {}
-            end
-        end
-    end,
-    unload = function(ctx)
-        -- Sticky by default.
-    end,
-}
+-- Run with the package loader's context; the host shared the results onwards
+-- through ctx.encrypted_mod_manager / ctx.frostxx_mods.
+local ctx = ...
+local EncryptedModManager = GetEncryptedModManager(ctx)
+if ctx then
+    ctx.encrypted_mod_manager = EncryptedModManager
+    -- frostxx decrypt path only when the compile-time flag is on
+    if EnableFrostxxMods then
+        ctx.frostxx_mods = EncryptedModManager.frostxxMods or {}
+    else
+        ctx.frostxx_mods = {}
+    end
+end

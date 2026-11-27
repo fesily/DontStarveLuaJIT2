@@ -53,7 +53,35 @@ local function tmp_dir(name)
 end
 
 local function test_missing_api_version_fails()
+    -- A built-in package is a plugin package: the shared identity is what it must
+    -- declare. The DST engine fields are only required where DST itself reads the
+    -- manifest (an external pack), see external_requires_engine_fields below.
     local dir = tmp_dir("ds_pkg_miss_api")
+    write_fixture(dir, "modinfo.lua", [[
+plugin_id = "x.test"
+version = "1.0.0"
+]])
+    write_fixture(dir, "modmain.lua", "print('hi')\n")
+    local plugin = PL.load_package_from_root(dir, "plugin_x", { config_modname = "luajit2" })
+    assert_true(plugin.id == "x.test", "built-in id")
+    assert_true(plugin.version == "1.0.0", "built-in version")
+
+    -- Missing version is the one thing every package may not omit.
+    local no_version = tmp_dir("ds_pkg_miss_version")
+    write_fixture(no_version, "modinfo.lua", 'plugin_id = "x.noversion"\n')
+    write_fixture(no_version, "modmain.lua", "--\n")
+    local ok, err = pcall(function()
+        return PL.load_package_from_root(no_version, "plugin_x", { config_modname = "luajit2" })
+    end)
+    assert_true(not ok, "expected fail without version")
+    assert_true(tostring(err):find("version", 1, true), tostring(err))
+    print("PASS: missing_api_version_fails")
+end
+
+local function external_requires_engine_fields()
+    -- An external pack's root modinfo is also the manifest DST reads, so the engine
+    -- fields are validated there — and only there.
+    local dir = tmp_dir("ds_pkg_ext_engine")
     write_fixture(dir, "modinfo.lua", [[
 name = "X"
 description = "d"
@@ -66,15 +94,21 @@ reign_of_giants_compatible = false
 client_only_mod = false
 server_only_mod = true
 all_clients_require_mod = false
-plugin_id = "x.test"
+luajit_plugin_pack = true
+plugin_id = "ext.test"
 ]])
-    write_fixture(dir, "modmain.lua", "print('hi')\n")
+    write_fixture(dir, "plugin_main.lua", "--\n")
     local ok, err = pcall(function()
-        return PL.load_package_from_root(dir, "plugin_x", { config_modname = "luajit2" })
+        return PL.load_package_from_root(dir, "plugin_ext", {
+            config_modname = "workshop-owner",
+            external = true,
+            expected_plugin_id = "ext.test",
+            entry_file = "plugin_main.lua",
+        })
     end)
     assert_true(not ok, "expected fail without api_version")
     assert_true(tostring(err):find("api_version", 1, true), tostring(err))
-    print("PASS: missing_api_version_fails")
+    print("PASS: external_requires_engine_fields")
 end
 
 local function test_host_marker_true()
@@ -232,6 +266,16 @@ local function test_external_package_isolation()
     -- compatibility fields are not required from a third-party root manifest.
     write_fixture(dir, "modinfo.lua", [[
 name = "Pack"
+description = "d"
+author = "a"
+version = "1.0.0"
+api_version = 10
+dst_compatible = true
+dont_starve_compatible = false
+reign_of_giants_compatible = false
+client_only_mod = false
+server_only_mod = true
+all_clients_require_mod = false
 luajit_plugin_pack = true
 plugin_id = "pack.external"
 ]])
@@ -369,6 +413,16 @@ local function test_can_load_forwarded()
     local dir = tmp_dir("ds_pkg_can_load")
     write_fixture(dir, "modinfo.lua", [[
 name = "Gate"
+description = "d"
+author = "a"
+version = "1.0.0"
+api_version = 10
+dst_compatible = true
+dont_starve_compatible = false
+reign_of_giants_compatible = false
+client_only_mod = false
+server_only_mod = true
+all_clients_require_mod = false
 luajit_plugin_pack = true
 plugin_id = "pack.gate"
 can_load = function(ctx) return false end
@@ -391,6 +445,7 @@ when = function(ctx) return true end
 end
 
 test_missing_api_version_fails()
+external_requires_engine_fields()
 test_host_marker_true()
 test_external_package_isolation()
 test_can_load_forwarded()

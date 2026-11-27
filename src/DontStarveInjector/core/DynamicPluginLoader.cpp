@@ -4,6 +4,7 @@
 #include "PluginPath.hpp"
 #include "PluginPendingUpdates.hpp"
 #include "ExternalPluginDiscovery.hpp"
+#include "PluginModinfo.hpp"
 #include "PluginPath.hpp"
 #include "util/PathText.hpp"
 
@@ -26,7 +27,6 @@
 namespace ds::plugin {
 namespace {
 
-using AbiVersionFn = const char *(*)();
 using ModuleInitFn = bool (*)(PluginHost *);
 
 // Counters and helpers that only need the stem live here so every entry point
@@ -260,9 +260,9 @@ DynamicLoadReport DynamicPluginLoader::load_all(PluginHost &host, bool is_client
     auto ext = discover_and_load_external_plugins(
         host, is_client, this_mod_root,
         [this, &host](const std::filesystem::path &module_path, std::string_view stem,
-                      std::string_view expected_plugin_id, std::string *skip_reason) {
-            return this->load_module_path(host, module_path, skip_reason, stem,
-                                          expected_plugin_id);
+                      PluginManifest manifest, std::string *skip_reason) {
+            return this->load_module_path(host, module_path, stem, std::move(manifest), true,
+                                          skip_reason);
         });
     report.loaded_modules.insert(report.loaded_modules.end(), ext.loaded_modules.begin(),
                                  ext.loaded_modules.end());
@@ -272,34 +272,20 @@ DynamicLoadReport DynamicPluginLoader::load_all(PluginHost &host, bool is_client
 
 
 bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesystem::path &module_path,
-                                           std::string *skip_reason,
-                                           std::string_view stem_override,
-                                           std::string_view expected_plugin_id) {
+                                           std::string_view stem_view, PluginManifest manifest,
+                                           bool external, std::string *skip_reason) {
     std::error_code path_ec;
     const auto abs = std::filesystem::weakly_canonical(module_path, path_ec);
     const auto path = path_ec ? module_path : abs;
     const auto path_str = util::path_to_utf8(path);
-
-    const bool external = !stem_override.empty();
-    const std::string stem =
-        external ? std::string{stem_override} : stem_from_module_path(path);
+    const std::string stem{stem_view};
 
     // One copy per plugin stem: external enabled packs can carry a package whose
     // stem the built-in root already initialized, and initializing the second copy
     // re-registers its services (host rejects init, the module is then unloaded
-    // while the first copy's registrations stay live).
-    if (!external) {
-        if (!mark_stem_handled(handled_stems_, stem)) {
-            if (skip_reason) {
-                *skip_reason = "duplicate_stem";
-            }
-            std::fprintf(stderr,
-                         "[DynamicPluginLoader] skipped duplicate module (stem already handled "
-                         "from an earlier root): %s\n",
-                         path_str.c_str());
-            return false;
-        }
-    } else {
+    // while the first copy's registrations stay live). Built-in callers reserve the
+    // stem before they read the manifest (first root wins).
+    if (external) {
         for (const auto &done : handled_stems_) {
             if (done == stem) {
                 if (skip_reason) {
@@ -335,16 +321,15 @@ bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesyst
         return false;
     }
 
-    if (auto *abi = reinterpret_cast<AbiVersionFn>(lookup_symbol(handle, "ds_plugin_module_abi_version"))) {
-        const char *ver = abi();
-        if (ver == nullptr || std::strcmp(ver, DS_PLUGIN_ABI_VERSION) != 0) {
-            close_library(handle);
-            if (skip_reason) {
-                *skip_reason = "abi_mismatch";
-            }
-            std::fprintf(stderr, "[DynamicPluginLoader] abi_mismatch: %s\n", path_str.c_str());
-            return false;
+    // Requirements before the module's init may run: the ABI string is mandatory and
+    // must match, and the projection id must still be free.
+    if (!module_abi_matches(handle)) {
+        close_library(handle);
+        if (skip_reason) {
+            *skip_reason = "abi_mismatch";
         }
+        std::fprintf(stderr, "[DynamicPluginLoader] abi_mismatch: %s\n", path_str.c_str());
+        return false;
     }
 
     auto *init = reinterpret_cast<ModuleInitFn>(lookup_symbol(handle, "ds_plugin_module_init"));
@@ -357,20 +342,29 @@ bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesyst
         return false;
     }
 
+    // The manifest projection is the module's only identity; an id already
+    // registered closes the window and the module's init never runs.
+    if (!host.begin_module_registration(std::move(manifest), external)) {
+        close_library(handle);
+        if (skip_reason) {
+            *skip_reason = "registration_rejected";
+        }
+        std::fprintf(stderr, "[DynamicPluginLoader] registration_rejected: %s\n",
+                     path_str.c_str());
+        return false;
+    }
+
     bool ok = false;
-    const char *required_id = external ? expected_plugin_id.data() : nullptr;
     try {
-        host.begin_module_registration(required_id);
         ok = init(&host);
-        host.end_module_registration();
     } catch (...) {
-        host.end_module_registration();
         ok = false;
     }
+    host.end_module_registration();
     // Providers/entries become visible only for a module that finished init and
-    // (external) committed exactly the declared plugin. Once `init` ran, the
-    // handle stays mapped even on rejection: static constructors may already have
-    // registered destructors and objects the host still points at.
+    // committed exactly the projected plugin. Once `init` ran, the handle stays
+    // mapped even on rejection: static constructors may already have registered
+    // destructors and objects the host still points at.
     const bool published = ok ? host.publish_module_registration() : (host.discard_module_registration(), false);
     handles_.push_back(handle);
     if (!published) {
@@ -400,10 +394,8 @@ DynamicLoadReport DynamicPluginLoader::load_directory(PluginHost &host, const st
     // Test seam / per-root: register this plugins root (and deps/) for USER_DIRS.
     (void)configure_plugin_dll_search({dir});
 
-    // Apply manager/manual drops from update_pending/ before any LoadLibrary, then drop
-    // unsupported flat leftovers whose package dir already supersedes them.
+    // Apply manager/manual drops from update_pending/ before any LoadLibrary.
     (void)apply_pending_plugin_updates(dir);
-    (void)consolidate_flat_plugin_layout(dir);
 
     // Workshop layout: when the item stops shipping a package member, the canonical file
     // this runtime materialized from "<module>.pkg" is the only thing that would still
@@ -428,85 +420,46 @@ DynamicLoadReport DynamicPluginLoader::load_directory(PluginHost &host, const st
             continue;
         }
 
-        // Package modules may ship private deps beside the DLL; register the
-        // package dir in addition to the plugins root already configured above.
-        (void)configure_plugin_dll_search({module_path.parent_path()});
-
-        // Do not reuse `ec` from the iterator — a failed weakly_canonical
-        // must not abort the rest of the directory scan.
-        std::error_code path_ec;
-        const auto abs = std::filesystem::weakly_canonical(module_path, path_ec);
-        const auto path = path_ec ? module_path : abs;
-        const auto path_str = util::path_to_utf8(path);
-
-        // First root wins per plugin stem (see handled_stems_): scanning a second
-        // root must never re-initialize a plugin this process already registered.
-        if (!mark_stem_handled(handled_stems_, util::path_to_utf8(entry.path().filename()))) {
-            report.skipped.push_back(skip_reason(path, "duplicate_stem"));
+        const std::string stem = util::path_to_utf8(entry.path().filename());
+        // First root wins per plugin stem (see handled_stems_): reserve before the
+        // manifest is even read, so scanning a second root can never re-initialize a
+        // plugin this process already claimed.
+        if (!mark_stem_handled(handled_stems_, stem)) {
+            report.skipped.push_back(skip_reason(module_path, "duplicate_stem"));
             std::fprintf(stderr,
                          "[DynamicPluginLoader] skipped duplicate module (stem already handled "
                          "from an earlier root): %s\n",
-                         path_str.c_str());
+                         util::path_to_utf8(module_path).c_str());
             continue;
         }
 
-#if defined(_WIN32)
-        DWORD load_err = 0;
-        void *handle = load_library(path, &load_err);
-#else
-        void *handle = load_library(path);
-        unsigned long load_err = 0;
-#endif
-        if (!handle) {
-            char reason[64];
-            std::snprintf(reason, sizeof(reason), "load_failed(err=%lu)", static_cast<unsigned long>(load_err));
-            report.skipped.push_back(skip_reason(path, reason));
-            std::fprintf(stderr, "[DynamicPluginLoader] load_failed: %s err=%lu\n", path_str.c_str(),
-                         static_cast<unsigned long>(load_err));
+        // The native projection comes from the package's own manifest; a package
+        // without a valid native face is never mapped or initialized.
+        const auto info = parse_plugin_modinfo(entry.path() / "modinfo.lua");
+        if (!info.ok) {
+            report.skipped.push_back(skip_reason(module_path,
+                                                ("modinfo:" + info.parse_error).c_str()));
+            std::fprintf(stderr, "[DynamicPluginLoader] modinfo:%s: %s\n",
+                         info.parse_error.c_str(), util::path_to_utf8(module_path).c_str());
+            continue;
+        }
+        if (!info.native.has_value()) {
+            report.skipped.push_back(skip_reason(module_path, "modinfo:missing_native"));
+            std::fprintf(stderr, "[DynamicPluginLoader] modinfo:missing_native: %s\n",
+                         util::path_to_utf8(module_path).c_str());
             continue;
         }
 
-        if (auto *abi = reinterpret_cast<AbiVersionFn>(lookup_symbol(handle, "ds_plugin_module_abi_version"))) {
-            const char *ver = abi();
-            if (ver == nullptr || std::strcmp(ver, DS_PLUGIN_ABI_VERSION) != 0) {
-                close_library(handle);
-                report.skipped.push_back(skip_reason(path, "abi_mismatch"));
-                std::fprintf(stderr, "[DynamicPluginLoader] abi_mismatch: %s\n", path_str.c_str());
-                continue;
-            }
-        }
-
-        auto *init = reinterpret_cast<ModuleInitFn>(lookup_symbol(handle, "ds_plugin_module_init"));
-        if (!init) {
-            close_library(handle);
-            report.skipped.push_back(skip_reason(path, "missing_init"));
-            std::fprintf(stderr, "[DynamicPluginLoader] missing_init: %s\n", path_str.c_str());
+        std::string reason;
+        if (!load_module_path(host, module_path, stem, *info.native, false, &reason)) {
+            report.skipped.push_back(skip_reason(module_path,
+                                                reason.empty() ? "load_failed" : reason.c_str()));
             continue;
         }
-
-        bool ok = false;
-        try {
-            host.begin_module_registration();
-            ok = init(&host);
-            host.end_module_registration();
-        } catch (...) {
-            host.end_module_registration();
-            ok = false;
-        }
-        // Same rule as load_module_path: once init ran, the handle stays mapped.
-        // Static constructors/destructors and host pointers make unload UB.
-        const bool published =
-            ok ? host.publish_module_registration() : (host.discard_module_registration(), false);
-        handles_.push_back(handle);
-        if (!published) {
-            report.skipped.push_back(skip_reason(path, ok ? "registration_rejected" : "init_failed"));
-            std::fprintf(stderr, "[DynamicPluginLoader] %s: %s\n",
-                         ok ? "registration_rejected" : "init_failed", path_str.c_str());
-            continue;
-        }
-
-        report.loaded_modules.push_back(path_str);
-        std::fprintf(stderr, "[DynamicPluginLoader] loaded: %s\n", path_str.c_str());
+        std::error_code canon_ec;
+        const auto loaded_abs = std::filesystem::weakly_canonical(module_path, canon_ec);
+        report.loaded_modules.push_back(
+            util::path_to_utf8(canon_ec ? module_path : loaded_abs));
     }
 
     return report;

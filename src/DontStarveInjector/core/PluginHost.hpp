@@ -42,7 +42,15 @@ struct LoadResult {
 
 class PluginHost {
 public:
-    DS_PLUGIN_HOST_API void register_plugin(IPlugin *plugin); // non-owning; caller keeps lifetime
+    // The module's single plugin object (non-owning; caller keeps lifetime). Only
+    // valid inside a registration window opened by the loader: the window carries
+    // the manifest projection read from the package's modinfo.lua.
+    DS_PLUGIN_HOST_API void register_plugin(IPlugin *plugin);
+#if defined(DS_PLUGIN_HOST_STATIC)
+    // Test seam: the pure-logic unit tests have no module window, so they register
+    // an entry with its manifest projection directly.
+    DS_PLUGIN_HOST_API void register_test_plugin(IPlugin *plugin, PluginManifest manifest);
+#endif
     DS_PLUGIN_HOST_API bool register_option_schema(OptionSchemaEntry e);
     // Service registration — only while registration window is open (module_init).
     DS_PLUGIN_HOST_API bool register_service(const char *name, const ds::plugin::GiType *types, size_t ntypes, void *fn);
@@ -81,11 +89,16 @@ public:
     DS_PLUGIN_HOST_API size_t signature_provider_count() const;
     DS_PLUGIN_HOST_API const ds::sig::ProviderV1 *signature_provider(size_t index) const;
 
-    // expected_plugin_id == nullptr: built-in module window (registrations apply
-    // immediately, as before). Non-null: external window, where plugin entries,
-    // option schemas, services, exports and providers are staged and published
-    // only if the module commits exactly one IPlugin whose manifest id matches.
-    DS_PLUGIN_HOST_API void begin_module_registration(const char *expected_plugin_id = nullptr);
+    // Opens the registration window for one module. `manifest` is the native
+    // projection parsed from that package's modinfo.lua; the module itself carries
+    // no identity. Returns false (window stays closed) when the projection id is
+    // already registered, so the loader can refuse to run the module's init.
+    //
+    // `external` selects the staging policy: an external window stages schemas,
+    // services, exports and providers and publishes them atomically once the module
+    // committed exactly one plugin object. A built-in window registers those
+    // immediately (visible during init) and rolls back only what it actually added.
+    DS_PLUGIN_HOST_API bool begin_module_registration(PluginManifest manifest, bool external);
     DS_PLUGIN_HOST_API void end_module_registration();
     DS_PLUGIN_HOST_API ConfigSchemaRegistry &option_schema();
     DS_PLUGIN_HOST_API const ConfigSchemaRegistry &option_schema() const;
@@ -105,6 +118,7 @@ public:
 private:
     struct Entry {
         IPlugin *plugin = nullptr;
+        PluginManifest manifest;
         PluginStatus status = PluginStatus::Registered;
         PluginFailReason reason = PluginFailReason::None;
         std::string fail_detail;
@@ -136,12 +150,15 @@ private:
     };
     struct StagedModule {
         bool external = false;
-        std::string expected_id;
-        std::vector<IPlugin *> plugins;
+        PluginManifest manifest;
+        IPlugin *plugin = nullptr;
         std::vector<StagedService> services;
         std::vector<StagedExport> exports;
         std::vector<OptionSchemaEntry> schemas;
-        std::vector<std::string> schema_keys; // built-in window rollback
+        // Built-in window rollback: only the keys/names this window actually added.
+        std::vector<std::string> service_keys;
+        std::vector<std::string> export_keys;
+        std::vector<std::string> schema_keys;
         size_t conflicts = 0;
     };
     void rollback_staged(StagedModule &staged);

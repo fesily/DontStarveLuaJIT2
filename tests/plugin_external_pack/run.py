@@ -96,6 +96,14 @@ priority = 100
 luajit_plugin_pack = true
 plugin_id = "{plugin_id}"
 
+-- Native face of the same package (the module carries behavior only). The Lua
+-- priority above stays 100: the two faces are independent.
+native = {{
+    phases = "EarlyNative",
+    priority = 10,
+    support_reload = false,
+}}
+
 when = function(ctx)
     -- Host grant: both injector tables reach when()/can_load() for external packs.
     return ctx ~= nil and ctx.injector ~= nil and ctx.game_lua_injector ~= nil

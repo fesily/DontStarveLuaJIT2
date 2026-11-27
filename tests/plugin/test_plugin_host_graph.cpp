@@ -18,7 +18,6 @@ struct FakePlugin : IPlugin {
     bool throw_on_load = false;
     std::string throw_msg = "boom";
 
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &) const override { return allow; }
     void load(PluginContext &) override {
         if (throw_on_load) {
@@ -82,8 +81,8 @@ TEST_CASE("test_plugin_host_graph/topo_linear") {
     a.man.options = always();
 
     PluginHost host;
-    host.register_plugin(&b);
-    host.register_plugin(&a);
+    host.register_test_plugin(&b, b.man);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     host.resolve(ConfigView{}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -119,10 +118,10 @@ TEST_CASE("test_plugin_host_graph/topo_diamond") {
     a.man.priority = 4;
 
     PluginHost host;
-    host.register_plugin(&a);
-    host.register_plugin(&b);
-    host.register_plugin(&c);
-    host.register_plugin(&d);
+    host.register_test_plugin(&a, a.man);
+    host.register_test_plugin(&b, b.man);
+    host.register_test_plugin(&c, c.man);
+    host.register_test_plugin(&d, d.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -145,7 +144,7 @@ TEST_CASE("test_plugin_host_graph/soft_dep_missing") {
     a.man.options = always();
     a.man.soft_depends = {"Z"};
     PluginHost host;
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -166,8 +165,8 @@ TEST_CASE("test_plugin_host_graph/soft_dep_present") {
     a.man.soft_depends = {"Z"};
     a.man.priority = 10;
     PluginHost host;
-    host.register_plugin(&a);
-    host.register_plugin(&z);
+    host.register_test_plugin(&a, a.man);
+    host.register_test_plugin(&z, z.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -183,7 +182,7 @@ TEST_CASE("test_plugin_host_graph/hard_dep_missing") {
     a.man.options = always();
     a.man.depends = {"Z"};
     PluginHost host;
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -203,8 +202,8 @@ TEST_CASE("test_plugin_host_graph/conflict_both_enabled") {
     b.man.options = always();
     b.man.conflicts = {"A"};
     PluginHost host;
-    host.register_plugin(&a);
-    host.register_plugin(&b);
+    host.register_test_plugin(&a, a.man);
+    host.register_test_plugin(&b, b.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     host.load_phase(PluginPhase::AfterModMain);
@@ -227,8 +226,8 @@ TEST_CASE("test_plugin_host_graph/conflict_one_enabled") {
     b.man.options = opt_all({"enB"});
     b.man.conflicts = {"A"};
     PluginHost host;
-    host.register_plugin(&a);
-    host.register_plugin(&b);
+    host.register_test_plugin(&a, a.man);
+    host.register_test_plugin(&b, b.man);
     PluginContext ctx;
     ConfigView cfg;
     cfg["enA"] = ConfigValue::boolean(true);
@@ -256,9 +255,9 @@ TEST_CASE("test_plugin_host_graph/cycle_three") {
     c.man.options = always();
     c.man.depends = {"A"};
     PluginHost host;
-    host.register_plugin(&a);
-    host.register_plugin(&b);
-    host.register_plugin(&c);
+    host.register_test_plugin(&a, a.man);
+    host.register_test_plugin(&b, b.man);
+    host.register_test_plugin(&c, c.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     host.load_phase(PluginPhase::AfterModMain);
@@ -281,8 +280,8 @@ TEST_CASE("test_plugin_host_graph/phase_barrier") {
     y.man.options = always();
     y.man.depends = {"X"};
     PluginHost host;
-    host.register_plugin(&x);
-    host.register_plugin(&y);
+    host.register_test_plugin(&x, x.man);
+    host.register_test_plugin(&y, y.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto early = host.load_phase(PluginPhase::EarlyNative);
@@ -301,7 +300,7 @@ TEST_CASE("test_plugin_host_graph/phase_skip_disabled") {
     a.man.phases = PluginPhase::AfterModMain;
     a.man.options = opt_all({"on"});
     PluginHost host;
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
     cfg["on"] = ConfigValue::boolean(false);
@@ -329,9 +328,9 @@ TEST_CASE("test_plugin_host_graph/load_throw_fails_dependents") {
     c.man.depends = {"A"};
     c.man.priority = 3;
     PluginHost host;
-    host.register_plugin(&b);
-    host.register_plugin(&a);
-    host.register_plugin(&c);
+    host.register_test_plugin(&b, b.man);
+    host.register_test_plugin(&a, a.man);
+    host.register_test_plugin(&c, c.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     host.load_phase(PluginPhase::AfterModMain);
@@ -356,8 +355,8 @@ TEST_CASE("test_plugin_host_graph/priority_tiebreak") {
     b.man.options = always();
     b.man.priority = 20;
     PluginHost host;
-    host.register_plugin(&b);
-    host.register_plugin(&a);
+    host.register_test_plugin(&b, b.man);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -377,8 +376,8 @@ TEST_CASE("test_plugin_host_graph/profiler_before_hide") {
     jit.man.options = always();
     jit.man.priority = 70;
     PluginHost host;
-    host.register_plugin(&jit);
-    host.register_plugin(&profiler);
+    host.register_test_plugin(&jit, jit.man);
+    host.register_test_plugin(&profiler, profiler.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     auto lr = host.load_phase(PluginPhase::AfterModMain);
@@ -394,7 +393,7 @@ TEST_CASE("test_plugin_host_graph/sticky_no_unload") {
     a.man.options = always();
     a.man.support_reload = false;
     PluginHost host;
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     host.load_phase(PluginPhase::AfterModMain);
@@ -410,7 +409,7 @@ TEST_CASE("test_plugin_host_graph/reload_unload") {
     a.man.options = always();
     a.man.support_reload = true;
     PluginHost host;
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     host.resolve({}, ctx);
     host.load_phase(PluginPhase::AfterModMain);
@@ -428,7 +427,7 @@ TEST_CASE("test_plugin_host_graph/network_rpc_option_matrix") {
 
     {
         PluginHost host;
-        host.register_plugin(&rpc);
+        host.register_test_plugin(&rpc, rpc.man);
         PluginContext ctx;
         ConfigView cfg = cfg_true({"NetworkOpt"});
         host.resolve(cfg, ctx);
@@ -442,7 +441,7 @@ TEST_CASE("test_plugin_host_graph/network_rpc_option_matrix") {
     rpc.load_count = 0;
     {
         PluginHost host;
-        host.register_plugin(&rpc);
+        host.register_test_plugin(&rpc, rpc.man);
         PluginContext ctx;
         ConfigView cfg;
         cfg["NetworkOpt"] = ConfigValue::boolean(false);
@@ -466,7 +465,7 @@ TEST_CASE("test_plugin_host_graph/network_sim_option_matrix") {
     // EnableNetSim false → disabled (no load)
     {
         PluginHost host;
-        host.register_plugin(&sim);
+        host.register_test_plugin(&sim, sim.man);
         PluginContext ctx;
         ConfigView cfg;
         cfg["EnableNetSim"] = ConfigValue::boolean(false);
@@ -482,7 +481,7 @@ TEST_CASE("test_plugin_host_graph/network_sim_option_matrix") {
     // EnableNetSim true → enabled + load
     {
         PluginHost host;
-        host.register_plugin(&sim);
+        host.register_test_plugin(&sim, sim.man);
         PluginContext ctx;
         ConfigView cfg = cfg_true({"EnableNetSim"});
         auto rr = host.resolve(cfg, ctx);
@@ -513,8 +512,8 @@ TEST_CASE("test_plugin_host_graph/network_entity_hard_dep_on_rpc") {
     // Row: entity on, rpc off → entity Failed MissingHardDep
     {
         PluginHost host;
-        host.register_plugin(&rpc);
-        host.register_plugin(&entity);
+        host.register_test_plugin(&rpc, rpc.man);
+        host.register_test_plugin(&entity, entity.man);
         PluginContext ctx;
         ConfigView cfg;
         cfg["NetworkOpt"] = ConfigValue::boolean(false);
@@ -535,8 +534,8 @@ TEST_CASE("test_plugin_host_graph/network_entity_hard_dep_on_rpc") {
     entity.load_count = 0;
     {
         PluginHost host;
-        host.register_plugin(&rpc);
-        host.register_plugin(&entity);
+        host.register_test_plugin(&rpc, rpc.man);
+        host.register_test_plugin(&entity, entity.man);
         PluginContext ctx;
         ConfigView cfg = cfg_true({"NetworkOpt", "NetworkOptEntity"});
         auto rr = host.resolve(cfg, ctx);
@@ -569,8 +568,8 @@ TEST_CASE("test_plugin_host_graph/network_entity_hard_dep_on_rpc") {
     entity.load_count = 0;
     {
         PluginHost host;
-        host.register_plugin(&rpc);
-        host.register_plugin(&entity);
+        host.register_test_plugin(&rpc, rpc.man);
+        host.register_test_plugin(&entity, entity.man);
         PluginContext ctx;
         ConfigView cfg;
         cfg["NetworkOpt"] = ConfigValue::boolean(true);
@@ -596,7 +595,7 @@ TEST_CASE("test_plugin_host_graph/render_vbpool_option_matrix") {
     // Row: EnableVBPool true + client → Loaded
     {
         PluginHost host;
-        host.register_plugin(&vb);
+        host.register_test_plugin(&vb, vb.man);
         PluginContext ctx;
         ctx.is_client = true;
         ConfigView cfg;
@@ -616,7 +615,7 @@ TEST_CASE("test_plugin_host_graph/render_vbpool_option_matrix") {
     vb.load_count = 0;
     {
         PluginHost host;
-        host.register_plugin(&vb);
+        host.register_test_plugin(&vb, vb.man);
         PluginContext ctx;
         ctx.is_client = true;
         ConfigView cfg;
@@ -635,7 +634,7 @@ TEST_CASE("test_plugin_host_graph/render_vbpool_option_matrix") {
     vb.allow = false; // mirrors can_load(is_client==false)
     {
         PluginHost host;
-        host.register_plugin(&vb);
+        host.register_test_plugin(&vb, vb.man);
         PluginContext ctx;
         ctx.is_client = false;
         ConfigView cfg;
@@ -666,8 +665,7 @@ TEST_CASE("test_plugin_host_graph/render_angle_backend_parameter_matrix") {
             man.options.kind = OptionRuleKind::AlwaysOn;
         }
 
-        const PluginManifest &manifest() const override { return man; }
-        bool can_load(const PluginContext &) const override { return allow; }
+            bool can_load(const PluginContext &) const override { return allow; }
         void load(PluginContext &ctx) override {
             ++load_count;
             if (ctx.config) {
@@ -684,7 +682,7 @@ TEST_CASE("test_plugin_host_graph/render_angle_backend_parameter_matrix") {
     for (const char *backend : backends) {
         AngleStandIn angle;
         PluginHost host;
-        host.register_plugin(&angle);
+        host.register_test_plugin(&angle, angle.man);
         PluginContext ctx;
         ctx.is_client = true;
         ConfigView cfg;
@@ -706,7 +704,7 @@ TEST_CASE("test_plugin_host_graph/render_angle_backend_parameter_matrix") {
         AngleStandIn angle;
         angle.allow = false;
         PluginHost host;
-        host.register_plugin(&angle);
+        host.register_test_plugin(&angle, angle.man);
         PluginContext ctx;
         ctx.is_client = false;
         ConfigView cfg;
@@ -728,7 +726,7 @@ TEST_CASE("test_plugin_host_graph/requires_services_missing_fails") {
     a.man.phases = PluginPhase::EarlyNative;
     a.man.options = always();
     a.man.requires_services = {"svc.missing.xyz"};
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
     auto r = host.resolve(cfg, ctx);
@@ -751,7 +749,7 @@ TEST_CASE("test_plugin_host_graph/requires_services_present_injects") {
     a.man.phases = PluginPhase::EarlyNative;
     a.man.options = always();
     a.man.requires_services = {"svc.dummy"};
-    host.register_plugin(&a);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
     auto r = host.resolve(cfg, ctx);
@@ -776,8 +774,8 @@ TEST_CASE("test_plugin_host_graph/failed_provider_poisons_dependents") {
     a.man.phases = PluginPhase::EarlyNative;
     a.man.options = always();
     a.man.depends = {"B"};
-    host.register_plugin(&b);
-    host.register_plugin(&a);
+    host.register_test_plugin(&b, b.man);
+    host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
     auto r = host.resolve(cfg, ctx);

@@ -115,19 +115,6 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
 }
 
 struct CoreVmPlugin final : IPlugin {
-    PluginManifest man{};
-
-    CoreVmPlugin() {
-        man.id = "core.vm";
-        man.version = "0.2.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        // High priority (low number): native VM face before feature plugins.
-        man.priority = 10;
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &) const override { return true; }
 

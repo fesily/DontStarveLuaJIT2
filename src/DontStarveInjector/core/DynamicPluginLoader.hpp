@@ -30,17 +30,15 @@ public:
     // Test seam: scan a single directory (built-in roots only).
     DynamicLoadReport load_directory(PluginHost &host, const std::filesystem::path &dir);
 
-    // Load one module path (package or flat).
-    // Built-in callers pass no stem: the package directory name is the stem and
-    // it is pre-reserved before the load (first root wins).
-    // External callers pass the C-computed stem and the declared plugin_id:
-    // identity is reserved only after the registration transaction published,
-    // and the module must commit exactly that one plugin.
+    // Load one module path. `manifest` is the native projection the caller read
+    // from that package's modinfo.lua — the module itself carries no identity.
+    // Built-in callers pass the package directory name as `stem` and reserve it
+    // before the load (first root wins). External callers pass the C-computed stem
+    // and reserve it only after the registration transaction published.
     // On failure returns false and sets skip_reason when non-null.
     bool load_module_path(PluginHost &host, const std::filesystem::path &path,
-                          std::string *skip_reason = nullptr,
-                          std::string_view stem_override = {},
-                          std::string_view expected_plugin_id = {});
+                          std::string_view stem, PluginManifest manifest, bool external,
+                          std::string *skip_reason = nullptr);
 
     static std::vector<std::filesystem::path> default_search_dirs();
 

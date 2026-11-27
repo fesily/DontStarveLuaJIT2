@@ -180,7 +180,10 @@ add_subdirectory("3rd/luajit")
 # script successfully. Do not prefer arenagc as a build-time interpreter.
 set(LUAJIT_HOST_EXECUTABLE_TARGET ${LUAJIT_EXECUTABLE_TARGET})
 
-file(GLOB DS_PLUGIN_MODINFO_LUA
+# Source manifests of the built-in packages (external/workshop packages are never
+# part of this glob). CONFIGURE_DEPENDS: adding or removing a manifest re-runs the
+# configure step so the bake + the reserved identity list stay in sync.
+file(GLOB DS_PLUGIN_MODINFO_LUA CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_*/modinfo.lua")
 
 add_custom_command(OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/src/modinfo.hpp
@@ -439,6 +442,49 @@ set(DONTSTARVEINJECTOR_UTIL_DIR ${DONTSTARVEINJECTOR_ROOT}/util)
 add_subdirectory("3rd/fast_assert")
 
 add_subdirectory("3rd/lua51original")
+
+# --- Package manifest tool + generated built-in identity list ------------------
+# One parser for every consumer: tools/plugin_modinfo.cpp compiles the Injector's
+# own core/PluginModinfo.cpp, so the release generator, the identity reservation
+# below and the plugin manager all read the exact same contract.
+find_package(nlohmann_json CONFIG REQUIRED)
+
+add_executable(ds_plugin_modinfo_tool
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/plugin_modinfo.cpp"
+    "${DONTSTARVEINJECTOR_ROOT}/core/PluginModinfo.cpp"
+    "${DONTSTARVEINJECTOR_ROOT}/core/PluginModuleAbi.cpp")
+target_include_directories(ds_plugin_modinfo_tool PRIVATE
+    "${DONTSTARVEINJECTOR_ROOT}"
+    "${PROJECT_SOURCE_DIR}/3rd/lua51original/src"
+    "${CMAKE_BINARY_DIR}/3rd/lua51original")
+target_compile_features(ds_plugin_modinfo_tool PRIVATE cxx_std_23)
+target_link_libraries(ds_plugin_modinfo_tool PRIVATE liblua_static nlohmann_json::nlohmann_json)
+
+# Built-in plugin identities, generated from the packages' own manifests. The
+# external admission reserves these ids/stems so a workshop pack can never take a
+# built-in identity — even for a package this platform does not build.
+set(DS_BUILTIN_PLUGIN_IDENTITIES_INC
+    "${CMAKE_BINARY_DIR}/generated/BuiltinPluginIdentities.inc")
+set(DS_PLUGIN_MODINFO_LUA_REL "")
+foreach(_ds_manifest IN LISTS DS_PLUGIN_MODINFO_LUA)
+    file(RELATIVE_PATH _ds_manifest_rel "${CMAKE_CURRENT_SOURCE_DIR}" "${_ds_manifest}")
+    list(APPEND DS_PLUGIN_MODINFO_LUA_REL "${_ds_manifest_rel}")
+endforeach()
+add_custom_command(
+    OUTPUT "${DS_BUILTIN_PLUGIN_IDENTITIES_INC}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/generated"
+    COMMAND $<TARGET_FILE:ds_plugin_modinfo_tool> reserve
+        "${DS_BUILTIN_PLUGIN_IDENTITIES_INC}" ${DS_PLUGIN_MODINFO_LUA_REL}
+    DEPENDS ds_plugin_modinfo_tool ${DS_PLUGIN_MODINFO_LUA}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VERBATIM)
+add_custom_target(create_builtin_plugin_identities
+    DEPENDS "${DS_BUILTIN_PLUGIN_IDENTITIES_INC}")
+
+# The release workflow reads this file instead of guessing the tool's location.
+file(GENERATE
+    OUTPUT "${CMAKE_BINARY_DIR}/$<CONFIG>/plugin_modinfo_tool_path.txt"
+    CONTENT "$<TARGET_FILE:ds_plugin_modinfo_tool>\n")
 
 add_subdirectory("src/FunctionRelocation")
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)

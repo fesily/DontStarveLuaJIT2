@@ -14,16 +14,6 @@ namespace {
 using namespace ds::plugin;
 
 struct NetworkTickPlugin final : IPlugin {
-    PluginManifest man{};
-    NetworkTickPlugin() {
-        man.id = "network.tick";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 45;
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &ctx) const override {
 #ifdef _WIN32
         (void)ctx;

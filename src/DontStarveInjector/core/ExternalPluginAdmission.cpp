@@ -39,7 +39,7 @@ bool matches_current_platform_extension(const std::filesystem::path &path) {
 struct ReviewedManifest {
     bool valid = false;
     std::shared_ptr<const std::string> bytes;
-    ExternalPluginModinfo info;
+    PluginModinfo info;
 };
 
 struct StateEntry {
@@ -63,7 +63,7 @@ std::string root_key(const std::filesystem::path &root) {
 
 // Requires g_mu. Reads (and therefore jails) the manifest once; a cache hit with
 // identical on-disk bytes reuses the earlier sandbox result and byte snapshot.
-ExternalPluginModinfo review_locked(const std::filesystem::path &root,
+PluginModinfo review_locked(const std::filesystem::path &root,
                                     const PackRootIdentity *expected,
                                     std::shared_ptr<const std::string> *snapshot_out) {
     if (snapshot_out != nullptr) {
@@ -71,7 +71,7 @@ ExternalPluginModinfo review_locked(const std::filesystem::path &root,
     }
     ReviewedManifest &entry = g_review_cache[root_key(root)];
     const auto read =
-        external_pack_read_file(root, "modinfo.lua", kExternalModinfoMaxBytes, expected);
+        external_pack_read_file(root, "modinfo.lua", kPluginModinfoMaxBytes, expected);
     if (read.status != PackFileStatus::Ok) {
         entry = ReviewedManifest{};
         entry.info.parse_error = read.status == PackFileStatus::NotFound
@@ -84,7 +84,7 @@ ExternalPluginModinfo review_locked(const std::filesystem::path &root,
     if (!entry.valid || entry.bytes == nullptr || *entry.bytes != read.bytes) {
         entry.valid = true;
         entry.bytes = std::make_shared<const std::string>(read.bytes);
-        entry.info = parse_external_plugin_modinfo_bytes(
+        entry.info = parse_plugin_modinfo_bytes(
             *entry.bytes, util::path_to_utf8(root.filename()));
     }
     if (snapshot_out != nullptr) {
@@ -108,28 +108,11 @@ bool has_lua_face_with_identity(const std::filesystem::path &root,
 } // namespace
 
 const std::vector<BuiltinPluginIdentity> &builtin_plugin_identities() {
-    // Single in-process declaration of the built-in identity reservation
-    // (checked against Mod/plugins/init.lua + native manifests by
-    // tools/check_plugin_package_identity.py).
+    // Every built-in package's identity, generated from the packages' own
+    // modinfo.lua files (ds_plugin_modinfo_tool reserve, see CMakeLists.txt).
+    // An external candidate may not take an id or a stem from this list.
     static const std::vector<BuiltinPluginIdentity> kIdentities = {
-        {"core.vm", "plugin_core_vm"},
-        {"debug.profiler", "plugin_debug_profiler"},
-        {"debug.dummy", "plugin_dummy"},
-        {"fps.render", "plugin_fps_render"},
-        {"plugin.manager", "plugin_manager"},
-        {"network.rpc", "plugin_network_rpc"},
-        {"network.sim", "plugin_network_sim"},
-        {"network.stats", "plugin_network_stats"},
-        {"network.tick", "plugin_network_tick"},
-        {"render.angle", "plugin_render_angle"},
-        {"render.shadow", "plugin_render_shadow"},
-        {"render.vbpool", "plugin_render_vbpool"},
-        {"save.fork", "plugin_save_fork"},
-        {"sim.lagcomp", "plugin_sim_lagcomp"},
-        // Flat Lua faces owned by Mod/plugins/init.lua (no package directory).
-        {"jit.tailcall", nullptr},
-        {"network.entity", nullptr},
-        {"jit.runtime", nullptr},
+#include "generated/BuiltinPluginIdentities.inc"
     };
     return kIdentities;
 }
@@ -211,7 +194,7 @@ void record_external_startup_admission(ExternalStartupAdmission record) {
     g_startup.push_back(std::move(record));
 }
 
-ExternalPluginModinfo review_external_pack_modinfo(const std::filesystem::path &root,
+PluginModinfo review_external_pack_modinfo(const std::filesystem::path &root,
                                                    std::string *reviewed_bytes) {
     std::lock_guard lock(g_mu);
     const auto root_id = external_pack_root_identity(root);
@@ -276,7 +259,7 @@ ExternalBindReport bind_external_pack_state(ExternalPackStateToken token,
         }
         std::shared_ptr<const std::string> snapshot;
         const auto info = review_locked(root, &root_id, &snapshot);
-        if (!external_plugin_trust_ok(info)) {
+        if (!plugin_pack_trust_ok(info)) {
             const std::string why = !info.ok
                                          ? ("modinfo:" + info.parse_error)
                                          : (!info.luajit_plugin_pack ? "no_luajit_plugin_pack"
@@ -309,6 +292,12 @@ ExternalBindReport bind_external_pack_state(ExternalPackStateToken token,
         bool native_admitted = false;
         std::string native_module;
         if (scan.count == ExternalModuleCount::One) {
+            // A native candidate whose own manifest declares no native face cannot be
+            // initialized; the pack must not fall back to its Lua face either.
+            if (!info.native.has_value()) {
+                report.skipped.push_back(name + ": no_native_manifest");
+                continue;
+            }
             const auto module_text = util::path_to_utf8_generic(scan.modules.front());
             if (own_admission == nullptr ||
                 !same_native_admission(*own_admission, name, root_text, info.plugin_id,
@@ -446,7 +435,7 @@ PackFileRead external_pack_state_read(ExternalPackStateToken token, std::string_
         return out;
     }
     return external_pack_read_file(util::path_from_utf8(entry->view.root), relpath,
-                                   kExternalModinfoMaxBytes, &entry->root_id);
+                                   kPluginModinfoMaxBytes, &entry->root_id);
 }
 
 void clear_external_admission_state_for_test() {

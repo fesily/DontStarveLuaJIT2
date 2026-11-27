@@ -27,6 +27,18 @@ static void write_text(const fs::path &p, const std::string &body) {
     REQUIRE(out);
 }
 
+// A local package's manifest: the only identity source for the inventory.
+static std::string manifest_for(const char *plugin_id, const char *version,
+                                const char *stamp = nullptr) {
+    std::string text = std::string("plugin_id = \"") + plugin_id + "\"\n";
+    text += std::string("version = \"") + version + "\"\n";
+    text += "native = { phases = \"EarlyNative\", priority = 10 }\n";
+    if (stamp != nullptr) {
+        text += std::string("plugin_build_config = \"") + stamp + "\"\n";
+    }
+    return text;
+}
+
 static void set_env(const char *k, const char *v) {
 #if defined(_WIN32)
     _putenv_s(k, v ? v : "");
@@ -72,41 +84,55 @@ static void write_pkg_text(const fs::path &plugins_dir, const char *stem, const 
     write_text(p, body);
 }
 
-TEST_CASE("test_plugin_local_inventory/scan_meta_and_module") {
+TEST_CASE("test_plugin_local_inventory/scan_manifest_and_module") {
     auto dir = temp_dir("ds_plugin_inv_meta");
-    write_pkg_text(dir, "plugin_dummy", "plugin_dummy.meta.json",
-               R"({
-  "id": "debug.dummy",
-  "version": "1.2.3",
-  "sha256": "abc123",
-  "module": "plugin_dummy.dll"
-}
-)");
+    write_pkg_text(dir, "plugin_dummy", "modinfo.lua",
+                   manifest_for("debug.dummy", "1.2.3", "Release"));
     // Fake module binary (content irrelevant for inventory).
     write_pkg_text(dir, "plugin_dummy", "plugin_dummy.dll", "MZ-fake");
 
     auto inv = scan_local_inventory(dir);
     REQUIRE_EQ(inv.size(), 1);
     REQUIRE_EQ(inv[0].id, "debug.dummy");
-    REQUIRE(inv[0].version.has_value());
-    REQUIRE_EQ(*inv[0].version, "1.2.3");
-    REQUIRE(inv[0].sha256.has_value());
-    REQUIRE_EQ(*inv[0].sha256, "abc123");
+    REQUIRE_EQ(inv[0].version, "1.2.3");
     REQUIRE_EQ(inv[0].module, "plugin_dummy.dll");
-    REQUIRE(inv[0].has_meta);
     REQUIRE(inv[0].has_module);
+    REQUIRE(inv[0].build_config.has_value());
+    REQUIRE_EQ(*inv[0].build_config, "Release");
 }
 
-TEST_CASE("test_plugin_local_inventory/module_without_meta_version_unknown") {
+TEST_CASE("test_plugin_local_inventory/package_without_manifest_not_updatable") {
     auto dir = temp_dir("ds_plugin_inv_nometa");
     write_pkg_text(dir, "plugin_core_vm", "plugin_core_vm.dll", "MZ-fake");
 
+    // No manifest: the package exists but nothing identifies it, so the manager
+    // must not offer it as an update target.
+    REQUIRE(scan_local_inventory(dir).empty());
+
+    // Unreadable/incomplete manifest: same answer.
+    write_pkg_text(dir, "plugin_core_vm", "modinfo.lua", "plugin_id = \"core.vm\"\n");
+    REQUIRE(scan_local_inventory(dir).empty());
+
+    // A Lua-only package (manifest, no native face) is never an update target.
+    auto lua_only = temp_dir("ds_plugin_inv_luaonly");
+    write_pkg_text(lua_only, "plugin_jit_runtime", "modinfo.lua",
+                   "plugin_id = \"jit.runtime\"\nversion = \"1.0.0\"\n");
+    write_pkg_text(lua_only, "plugin_jit_runtime", "plugin_jit_runtime.so", "MZ");
+    REQUIRE(scan_local_inventory(lua_only).empty());
+}
+
+TEST_CASE("test_plugin_local_inventory/duplicate_id_excludes_both") {
+    auto dir = temp_dir("ds_plugin_inv_dup_id");
+    write_pkg_text(dir, "plugin_a", "modinfo.lua", manifest_for("vendor.same", "1.0.0"));
+    write_pkg_text(dir, "plugin_a", "plugin_a.dll", "MZ");
+    write_pkg_text(dir, "plugin_b", "modinfo.lua", manifest_for("vendor.same", "1.0.0"));
+    write_pkg_text(dir, "plugin_b", "plugin_b.dll", "MZ");
+    write_pkg_text(dir, "plugin_c", "modinfo.lua", manifest_for("vendor.other", "1.0.0"));
+    write_pkg_text(dir, "plugin_c", "plugin_c.dll", "MZ");
+
     auto inv = scan_local_inventory(dir);
     REQUIRE_EQ(inv.size(), 1);
-    REQUIRE_EQ(inv[0].id, "core.vm"); // mapped stem
-    REQUIRE_FALSE(inv[0].version.has_value());
-    REQUIRE(inv[0].has_module);
-    REQUIRE_FALSE(inv[0].has_meta);
+    REQUIRE_EQ(inv[0].id, "vendor.other");
 }
 
 TEST_CASE("test_plugin_local_inventory/missing_dir_empty") {
@@ -116,8 +142,8 @@ TEST_CASE("test_plugin_local_inventory/missing_dir_empty") {
 
 TEST_CASE("test_plugin_local_inventory/status_override_update_available") {
     auto dir = temp_dir("ds_plugin_inv_status");
-    write_pkg_text(dir, "plugin_dummy", "plugin_dummy.meta.json",
-               R"({"id":"debug.dummy","version":"1.0.0","sha256":"x","module":"plugin_dummy.dll"})");
+    write_pkg_text(dir, "plugin_dummy", "modinfo.lua",
+                   manifest_for("debug.dummy", "1.0.0"));
     write_pkg_text(dir, "plugin_dummy", "plugin_dummy.dll", "MZ");
 
     PluginPinConfig cfg = defaults();
@@ -139,8 +165,8 @@ TEST_CASE("test_plugin_local_inventory/status_override_update_available") {
 
 TEST_CASE("test_plugin_local_inventory/status_local_only_ok") {
     auto dir = temp_dir("ds_plugin_inv_ok");
-    write_pkg_text(dir, "plugin_dummy", "plugin_dummy.meta.json",
-               R"({"id":"debug.dummy","version":"1.0.0","module":"plugin_dummy.dll"})");
+    write_pkg_text(dir, "plugin_dummy", "modinfo.lua",
+                   manifest_for("debug.dummy", "1.0.0"));
     write_pkg_text(dir, "plugin_dummy", "plugin_dummy.dll", "MZ");
 
     PluginPinConfig cfg = defaults();
@@ -153,8 +179,8 @@ TEST_CASE("test_plugin_local_inventory/status_local_only_ok") {
 
 TEST_CASE("test_plugin_local_inventory/plan_mismatch_and_prefer_present") {
     auto dir = temp_dir("ds_plugin_inv_plan");
-    write_pkg_text(dir, "plugin_dummy", "plugin_dummy.meta.json",
-               R"({"id":"debug.dummy","version":"1.0.0","module":"plugin_dummy.dll"})");
+    write_pkg_text(dir, "plugin_dummy", "modinfo.lua",
+                   manifest_for("debug.dummy", "1.0.0"));
     write_pkg_text(dir, "plugin_dummy", "plugin_dummy.dll", "MZ");
 
     PluginPinConfig cfg = defaults();
@@ -198,7 +224,6 @@ TEST_CASE("test_plugin_local_inventory/status_with_channel_cache") {
     e.id = "core.vm";
     e.version = "0.1.0";
     e.module = "plugin_core_vm.dll";
-    e.has_meta = true;
     e.has_module = true;
 
     PluginPinConfig cfg = defaults();
@@ -265,8 +290,8 @@ TEST_CASE("test_plugin_local_inventory/cross_tag_pin_unavailable") {
     // Spec: an override pin must exist on the CURRENT channel tag; otherwise the row is
     // pin_unavailable (and apply refuses with "switch channel/tag first").
     auto dir = temp_dir("ds_inv_pin_offtag");
-    write_pkg_text(dir, "plugin_dummy", "plugin_dummy.meta.json",
-                   R"({"id":"debug.dummy","version":"1.0.0"})");
+    write_pkg_text(dir, "plugin_dummy", "modinfo.lua",
+                   manifest_for("debug.dummy", "1.0.0"));
     write_pkg_text(dir, "plugin_dummy", "plugin_dummy.dll", "MZ");
 
     PluginPinConfig cfg = defaults();
@@ -302,15 +327,13 @@ TEST_CASE("test_plugin_local_inventory/flat_module_ignored") {
     write_file(dir / "plugin_dummy.dll", "FLAT");
     write_file(dir / "plugin_dummy.meta.json", R"({"id":"debug.dummy","version":"1.0.0"})");
     write_file(dir / "plugin_dummy" / "plugin_dummy.dll", "PKG");
-    write_file(dir / "plugin_dummy" / "plugin_dummy.meta.json",
-               R"({"id":"debug.dummy","version":"2.0.0"})");
+    write_file(dir / "plugin_dummy" / "modinfo.lua", manifest_for("debug.dummy", "2.0.0"));
 
     const auto inv = scan_local_inventory(dir);
     REQUIRE_EQ(inv.size(), 1);
     REQUIRE_EQ(inv[0].id, "debug.dummy");
     REQUIRE_EQ(inv[0].path, dir / "plugin_dummy" / "plugin_dummy.dll");
-    REQUIRE(inv[0].version.has_value());
-    REQUIRE_EQ(*inv[0].version, "2.0.0");
+    REQUIRE_EQ(inv[0].version, "2.0.0");
 
     // Flat-only tree: no plugins at all.
     auto flat_only = temp_dir("ds_inv_flat_only");

@@ -12,19 +12,19 @@
 
 namespace ds::plugin {
 
-// On-disk plugin discovered via sidecar meta and/or module file.
+// On-disk plugin, identified by the package's own modinfo.lua.
 struct LocalPluginEntry {
-    std::string id;                              // logical id (e.g. "debug.dummy")
-    std::optional<std::string> version;          // nullopt when meta missing / unparsed
-    std::optional<std::string> sha256;
-    std::string module;                          // filename (e.g. plugin_dummy.dll)
-    std::optional<std::string> build_config;     // meta stamp ("Release"…); absent = unstamped
-    std::filesystem::path path;                  // plugins dir entry path (module or meta)
-    bool has_meta = false;
+    std::string id;                           // plugin_id from modinfo.lua
+    std::string version;                      // package version ("X.Y.Z" when released)
+    std::string module;                       // filename (e.g. plugin_dummy.dll)
+    std::optional<std::string> build_config;  // plugin_build_config stamp; absent = unstamped
+    std::filesystem::path path;               // the package's module file
     bool has_module = false;
 };
 
-// Scan plugins_dir for plugin_*.meta.json and plugin_* modules (.dll/.so/.dylib).
+// Scan plugins_dir for packages carrying a current-platform module plus a valid
+// modinfo.lua with a native face. A package whose manifest is missing/unreadable,
+// or whose id another package also declares, is not offered as updatable.
 // Pure filesystem — takes an explicit path so unit tests can use a temp dir.
 std::vector<LocalPluginEntry> scan_local_inventory(const std::filesystem::path &plugins_dir);
 
@@ -46,8 +46,7 @@ struct PluginStatusEntry {
     std::optional<std::string> pin_source; // "override" | "channel"
     std::string state;                     // ok | missing | update_available | unknown
     std::string module;
-    std::optional<std::string> sha256;
-    std::optional<std::string> build_config;      // local module's stamp from meta
+    std::optional<std::string> build_config;      // local package's modinfo stamp
     bool build_mismatch = false;                  // local stamp differs from this build
 };
 
@@ -70,8 +69,5 @@ std::vector<PlanAction> build_plan_actions(
     const PluginPinConfig &cfg,
     const std::vector<LocalPluginEntry> &inventory,
     const ChannelVersionCache &channel_cache = {});
-
-// Known module stem → logical id (mirrors tools/gen_plugins_manifest.py MODULE_TO_ID).
-std::optional<std::string> logical_id_for_module_stem(std::string_view stem);
 
 } // namespace ds::plugin

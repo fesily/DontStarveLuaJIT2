@@ -155,17 +155,20 @@ struct LoadCall {
     std::string plugin_id;
 };
 
-const char *kClientOnlyMarker =
-    "luajit_plugin_pack = true\n"
-    "plugin_id = \"%s\"\n"
-    "client_only_mod = true\n"
-    "name = \"x\"\n";
-
-const char *kServerMarker =
-    "luajit_plugin_pack = true\n"
-    "plugin_id = \"%s\"\n"
-    "client_only_mod = false\n"
-    "name = \"x\"\n";
+// A complete external pack manifest. Every package carries the shared identity
+// (plugin_id + version); a pack that ships a module also declares its native face,
+// because the manifest is the module's only identity.
+std::string pack_manifest(const char *plugin_id, bool client_only, bool with_native = true) {
+    std::string text = "luajit_plugin_pack = true\n";
+    text += "plugin_id = \"" + std::string(plugin_id) + "\"\n";
+    text += "version = \"1.0.0\"\n";
+    text += std::string("client_only_mod = ") + (client_only ? "true" : "false") + "\n";
+    text += "name = \"x\"\n";
+    if (with_native) {
+        text += "native = { phases = \"EarlyNative\", priority = 10 }\n";
+    }
+    return text;
+}
 
 } // namespace
 
@@ -182,7 +185,7 @@ TEST_CASE("test_external_discover_gate/unmarked_never_loads") {
     PluginHost host;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -196,7 +199,7 @@ TEST_CASE("test_external_discover_gate/marked_single_root_module_loads_with_c_st
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_marked");
     auto id = std::string("vendor.feature");
-    auto mod = make_mod(box, "good_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.feature\"\nclient_only_mod = true\n");
+    auto mod = make_mod(box, "good_mod", pack_manifest("vendor.feature", true));
     // Module file name deliberately differs from the stem.
     auto module = mod / (std::string("plugin_whatever") + kExt);
     write_file(module, "x");
@@ -206,8 +209,8 @@ TEST_CASE("test_external_discover_gate/marked_single_root_module_loads_with_c_st
     PluginHost host;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &p, std::string_view stem, std::string_view plugin_id, std::string *) {
-            calls.push_back(LoadCall{p, std::string{stem}, std::string{plugin_id}});
+        [&](const fs::path &p, std::string_view stem, const PluginManifest &manifest, std::string *) {
+            calls.push_back(LoadCall{p, std::string{stem}, manifest.id});
             return true;
         });
     REQUIRE_EQ(rep.plugins_accepted, 1);
@@ -229,10 +232,10 @@ TEST_CASE("test_external_discover_gate/missing_or_unsafe_plugin_id_skips") {
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_noid");
 
-    auto missing = make_mod(box, "noid_mod", "luajit_plugin_pack = true\nclient_only_mod = true\n");
+    auto missing = make_mod(box, "noid_mod", "luajit_plugin_pack = true\nversion = \"1.0.0\"\nclient_only_mod = true\n");
     write_file(missing / (std::string("plugin_x") + kExt), "x");
     auto unsafe = make_mod(box, "unsafe_mod",
-                           "luajit_plugin_pack = true\nplugin_id = \"a/b\"\nclient_only_mod = true\n");
+                           "luajit_plugin_pack = true\nplugin_id = \"a/b\"\nversion = \"1.0.0\"\nclient_only_mod = true\n");
     write_file(unsafe / (std::string("plugin_x") + kExt), "x");
 
     const auto profile = box.persist / "DoNotStarveTogether" / "123" / "client_save" / "modindex";
@@ -246,7 +249,7 @@ TEST_CASE("test_external_discover_gate/missing_or_unsafe_plugin_id_skips") {
     PluginHost host;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -259,7 +262,7 @@ TEST_CASE("test_external_discover_gate/client_requires_client_only_mod") {
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_clientonly");
-    auto mod = make_mod(box, "shared_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.shared\"\n");
+    auto mod = make_mod(box, "shared_mod", pack_manifest("vendor.shared", false, true));
     write_file(mod / (std::string("plugin_x") + kExt), "x");
     enable_client_mod(box, "shared_mod");
 
@@ -267,7 +270,7 @@ TEST_CASE("test_external_discover_gate/client_requires_client_only_mod") {
     int loads = 0;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -280,7 +283,7 @@ TEST_CASE("test_external_discover_gate/server_modoverrides_grants_native") {
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_server");
-    auto mod = make_mod(box, "srv_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.server\"\nclient_only_mod = false\n");
+    auto mod = make_mod(box, "srv_mod", pack_manifest("vendor.server", false));
     write_file(mod / (std::string("plugin_srv") + kExt), "x");
     enable_server_mod(box, "srv_mod");
 
@@ -288,7 +291,7 @@ TEST_CASE("test_external_discover_gate/server_modoverrides_grants_native") {
     int loads = 0;
     auto rep = discover_and_load_external_plugins(
         host, false, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -296,12 +299,38 @@ TEST_CASE("test_external_discover_gate/server_modoverrides_grants_native") {
     REQUIRE_EQ(rep.plugins_accepted, 1);
 }
 
+// A pack that ships a module but declares no native face cannot be initialized, and
+// must not silently degrade to its Lua face.
+TEST_CASE("test_external_discover_gate/native_candidate_without_native_face_rejected") {
+    auto guard = guard_seams();
+    clear_seams();
+    clear_external_admission_state_for_test();
+    auto box = make_sandbox("ds_ext_gate_no_native_face");
+    auto mod = make_mod(box, "bare_mod", pack_manifest("vendor.bare", true, false));
+    write_file(mod / (std::string("plugin_bare") + kExt), "x");
+    write_file(mod / "plugin_main.lua", "-- lua face\n");
+    enable_client_mod(box, "bare_mod");
+
+    PluginHost host;
+    int loads = 0;
+    auto rep = discover_and_load_external_plugins(
+        host, true, {},
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
+            ++loads;
+            return true;
+        });
+    REQUIRE_EQ(loads, 0);
+    REQUIRE_EQ(rep.plugins_accepted, 0);
+    REQUIRE_EQ(rep.skipped.size(), 1);
+    REQUIRE(rep.skipped.front().find("no_native_manifest") != std::string::npos);
+}
+
 TEST_CASE("test_external_discover_gate/ambiguous_module_rejected") {
     auto guard = guard_seams();
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_amb");
-    auto mod = make_mod(box, "amb_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.amb\"\nclient_only_mod = true\n");
+    auto mod = make_mod(box, "amb_mod", pack_manifest("vendor.amb", true));
     write_file(mod / (std::string("plugin_a") + kExt), "x");
     write_file(mod / (std::string("plugin_b") + kExt), "x");
     enable_client_mod(box, "amb_mod");
@@ -310,7 +339,7 @@ TEST_CASE("test_external_discover_gate/ambiguous_module_rejected") {
     int loads = 0;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -325,7 +354,7 @@ TEST_CASE("test_external_discover_gate/rejected_candidate_rejects_pack") {
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_rejected_module");
     auto mod = make_mod(box, "link_mod",
-                        "luajit_plugin_pack = true\nplugin_id = \"vendor.link\"\nclient_only_mod = true\n");
+                        pack_manifest("vendor.link", true));
     write_file(mod / "plugin_main.lua", "return {}\n");
     auto real = mod / (std::string("real_module") + kExt);
     write_file(real, "x");
@@ -338,7 +367,7 @@ TEST_CASE("test_external_discover_gate/rejected_candidate_rejects_pack") {
     int loads = 0;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -357,7 +386,7 @@ TEST_CASE("test_external_discover_gate/macos_dylib_and_so_rejected") {
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_mac");
-    auto mod = make_mod(box, "mac_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.mac\"\nclient_only_mod = true\n");
+    auto mod = make_mod(box, "mac_mod", pack_manifest("vendor.mac", true));
     write_file(mod / "plugin_a.dylib", "x");
     write_file(mod / "plugin_a.so", "x");
     enable_client_mod(box, "mac_mod");
@@ -365,7 +394,7 @@ TEST_CASE("test_external_discover_gate/macos_dylib_and_so_rejected") {
     int loads = 0;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -378,7 +407,7 @@ TEST_CASE("test_external_discover_gate/legacy_container_ignored_root_entry_loade
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_legacy");
-    auto mod = make_mod(box, "legacy_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.legacy\"\nclient_only_mod = true\n");
+    auto mod = make_mod(box, "legacy_mod", pack_manifest("vendor.legacy", true));
     write_file(mod / (std::string("plugin_root") + kExt), "x");
     write_file(mod / "plugins" / "plugin_nested" / (std::string("plugin_nested") + kExt), "x");
     enable_client_mod(box, "legacy_mod");
@@ -387,8 +416,8 @@ TEST_CASE("test_external_discover_gate/legacy_container_ignored_root_entry_loade
     std::vector<LoadCall> calls;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &p, std::string_view stem, std::string_view id, std::string *) {
-            calls.push_back(LoadCall{p, std::string{stem}, std::string{id}});
+        [&](const fs::path &p, std::string_view stem, const PluginManifest &manifest, std::string *) {
+            calls.push_back(LoadCall{p, std::string{stem}, manifest.id});
             return true;
         });
     REQUIRE_EQ(calls.size(), 1);
@@ -401,7 +430,7 @@ TEST_CASE("test_external_discover_gate/builtin_identity_wins") {
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_builtin");
-    auto mod = make_mod(box, "dummy_mod", "luajit_plugin_pack = true\nplugin_id = \"debug.dummy\"\nclient_only_mod = true\n");
+    auto mod = make_mod(box, "dummy_mod", pack_manifest("debug.dummy", true));
     write_file(mod / (std::string("plugin_x") + kExt), "x");
     enable_client_mod(box, "dummy_mod");
 
@@ -409,7 +438,7 @@ TEST_CASE("test_external_discover_gate/builtin_identity_wins") {
     int loads = 0;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *) {
             ++loads;
             return true;
         });
@@ -422,14 +451,14 @@ TEST_CASE("test_external_discover_gate/load_failure_not_admitted") {
     clear_seams();
     clear_external_admission_state_for_test();
     auto box = make_sandbox("ds_ext_gate_loadfail");
-    auto mod = make_mod(box, "fail_mod", "luajit_plugin_pack = true\nplugin_id = \"vendor.fail\"\nclient_only_mod = true\n");
+    auto mod = make_mod(box, "fail_mod", pack_manifest("vendor.fail", true));
     write_file(mod / (std::string("plugin_f") + kExt), "x");
     enable_client_mod(box, "fail_mod");
 
     PluginHost host;
     auto rep = discover_and_load_external_plugins(
         host, true, {},
-        [&](const fs::path &, std::string_view, std::string_view, std::string *skip) {
+        [&](const fs::path &, std::string_view, const PluginManifest &, std::string *skip) {
             *skip = "load_failed(err=1)";
             return false;
         });

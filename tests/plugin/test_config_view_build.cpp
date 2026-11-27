@@ -197,7 +197,6 @@ struct NetworkRpcStandIn final : IPlugin {
         man.options.kind = OptionRuleKind::AllOf;
         man.options.keys = {"NetworkOpt"};
     }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &) const override { return true; }
     void load(PluginContext &) override { ++load_count; }
     void unload(PluginContext &) override {}
@@ -214,7 +213,6 @@ struct NetworkSimStandIn final : IPlugin {
         man.options.kind = OptionRuleKind::AllOf;
         man.options.keys = {"EnableNetSim"};
     }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &) const override { return true; }
     void load(PluginContext &) override { ++load_count; }
     void unload(PluginContext &) override {}
@@ -232,7 +230,6 @@ struct RenderVbpoolStandIn final : IPlugin {
         man.options.kind = OptionRuleKind::AllOf;
         man.options.keys = {"EnableVBPool"};
     }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &ctx) const override {
         return !client_only || ctx.is_client;
     }
@@ -252,7 +249,6 @@ struct RenderAngleStandIn final : IPlugin {
         man.priority = 30;
         man.options.kind = OptionRuleKind::AlwaysOn;
     }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &ctx) const override {
         return !client_only || ctx.is_client;
     }
@@ -298,7 +294,7 @@ TEST_CASE("test_config_view_build/network_rpc_standin_from_bridge_default") {
 
     NetworkRpcStandIn standin;
     PluginHost host;
-    host.register_plugin(&standin);
+    host.register_test_plugin(&standin, standin.man);
     PluginContext ctx;
     ctx.is_client = true;
     auto rr = host.resolve(view, ctx);
@@ -316,7 +312,7 @@ TEST_CASE("test_config_view_build/network_rpc_standin_from_bridge_default") {
 TEST_CASE("test_config_view_build/network_rpc_standin_disabled_when_off") {
     NetworkRpcStandIn standin;
     PluginHost host;
-    host.register_plugin(&standin);
+    host.register_test_plugin(&standin, standin.man);
 
     ConfigView view;
     view["NetworkOpt"] = ConfigValue::boolean(false);
@@ -340,7 +336,7 @@ TEST_CASE("test_config_view_build/network_sim_enable_matrix") {
 
         NetworkSimStandIn standin;
         PluginHost host;
-        host.register_plugin(&standin);
+        host.register_test_plugin(&standin, standin.man);
         PluginContext ctx;
         auto rr = host.resolve(view, ctx);
         REQUIRE_NE(std::find(rr.disabled.begin(), rr.disabled.end(), "network.sim"), rr.disabled.end());
@@ -361,7 +357,7 @@ TEST_CASE("test_config_view_build/network_sim_enable_matrix") {
 
         NetworkSimStandIn standin;
         PluginHost host;
-        host.register_plugin(&standin);
+        host.register_test_plugin(&standin, standin.man);
         PluginContext ctx;
         auto rr = host.resolve(view, ctx);
         REQUIRE_NE(std::find(rr.enabled.begin(), rr.enabled.end(), "network.sim"), rr.enabled.end());
@@ -384,8 +380,8 @@ TEST_CASE("test_config_view_build/network_sim_enable_matrix") {
         NetworkRpcStandIn rpc;
         NetworkSimStandIn sim;
         PluginHost host;
-        host.register_plugin(&rpc);
-        host.register_plugin(&sim);
+        host.register_test_plugin(&rpc, rpc.man);
+        host.register_test_plugin(&sim, sim.man);
         PluginContext ctx;
         auto rr = host.resolve(view, ctx);
         REQUIRE_NE(std::find(rr.disabled.begin(), rr.disabled.end(), "network.rpc"), rr.disabled.end());
@@ -408,7 +404,7 @@ TEST_CASE("test_config_view_build/render_vbpool_from_bridge_enable_matrix") {
 
         RenderVbpoolStandIn standin;
         PluginHost host;
-        host.register_plugin(&standin);
+        host.register_test_plugin(&standin, standin.man);
         PluginContext ctx;
         ctx.is_client = true;
         auto rr = host.resolve(view, ctx);
@@ -429,7 +425,7 @@ TEST_CASE("test_config_view_build/render_vbpool_from_bridge_enable_matrix") {
 
         RenderVbpoolStandIn standin;
         PluginHost host;
-        host.register_plugin(&standin);
+        host.register_test_plugin(&standin, standin.man);
         PluginContext ctx;
         ctx.is_client = true;
         auto rr = host.resolve(view, ctx);
@@ -453,7 +449,7 @@ TEST_CASE("test_config_view_build/render_angle_backend_reaches_plugin") {
 
         RenderAngleStandIn standin;
         PluginHost host;
-        host.register_plugin(&standin);
+        host.register_test_plugin(&standin, standin.man);
         PluginContext ctx;
         ctx.is_client = true;
         auto rr = host.resolve(view, ctx);
@@ -472,7 +468,7 @@ TEST_CASE("test_config_view_build/render_angle_backend_reaches_plugin") {
         ConfigView view = BuildConfigView(make_production_schema(), resolved);
         RenderAngleStandIn standin;
         PluginHost host;
-        host.register_plugin(&standin);
+        host.register_test_plugin(&standin, standin.man);
         PluginContext ctx;
         ctx.is_client = false;
         auto rr = host.resolve(view, ctx);

@@ -16,19 +16,6 @@ namespace {
 using namespace ds::plugin;
 
 struct PluginManagerPlugin final : IPlugin {
-    PluginManifest man{};
-
-    PluginManagerPlugin() {
-        man.id = "plugin.manager";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        // Non-critical; inventory/UI only. No other plugin depends on us.
-        man.priority = 50;
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &) const override {
         // Cross-platform skeleton (HTTP later Task 8).

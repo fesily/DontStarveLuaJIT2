@@ -9,7 +9,7 @@
 --   10 jit.tailcall | 20 debug.profiler | 40 network.*
 --   50 fps.render | 60 sim/save | 70 jit.runtime
 --
--- Dual-face packages use load_package; Lua-only faces remain load_flat.
+-- Every package carries modinfo.lua + modmain.lua; one package == one plugin.
 
 local function get_api()
     local env = getfenv(1)
@@ -153,32 +153,6 @@ local function package_api()
     return p
 end
 
-local function load_flat(name)
-    -- Flat faces live under the same native root; prefer reading them there.
-    local env = getfenv(1)
-    if native_root and abs_load then
-        local path = native_root:gsub("\\", "/") .. "/" .. name .. ".lua"
-        local chunk = abs_load(path)
-        if type(chunk) == "function" then
-            setfenv(chunk, env)
-            return chunk()
-        end
-        error("failed to load plugin " .. path .. ": " .. tostring(chunk))
-    end
-    local root = api.MODROOT
-    local loadlua = api.kleiloadlua
-    if root and loadlua then
-        local path = root .. "plugins/" .. name .. ".lua"
-        local chunk = loadlua(path)
-        if type(chunk) == "function" then
-            setfenv(chunk, env)
-            return chunk()
-        end
-        error("failed to load plugin " .. path .. ": " .. tostring(chunk))
-    end
-    return require("plugins." .. name)
-end
-
 local function load_package(stem)
     -- Native root first: the same tree the native loader initializes.
     if native_root and abs_load then
@@ -188,23 +162,26 @@ local function load_package(stem)
         end
         return R.load_package_from_root(root .. stem .. "/", stem, package_api())
     end
-    -- Test path (require plugins.*): no MODROOT; resolve package under package.path root.
+    -- Test path (bare Lua run, no MODROOT): the real package directories live in
+    -- the injector source tree, so the specs exercise the actual manifests.
     if not api.MODROOT then
         local root = (os.getenv("REPO_ROOT") or "."):gsub("\\", "/")
         if root:sub(-1) ~= "/" then
             root = root .. "/"
         end
-        return R.load_package_from_root(root .. "Mod/plugins/" .. stem .. "/", stem, api)
+        return R.load_package_from_root(
+            root .. "src/DontStarveInjector/plugins/" .. stem .. "/", stem, api)
     end
     return R.load_package(stem, api)
 end
 
 -- Package discovery. The DST Lua sandbox has no directory listing, so the
 -- registry asks the injector (core.vm) which package dirs under plugins/ carry
--- modinfo.lua — the same filesystem the native loader scans. The registry is
--- therefore exactly the installed set: a package that is not installed (e.g.
--- the Windows-only plugin_render_shadow on Linux/macOS) is never referenced,
--- which used to raise inside load_package and drop every plugin.
+-- both modinfo.lua and modmain.lua — the same filesystem the native loader
+-- scans, minus native-only packages. The registry is therefore exactly the
+-- installed Lua set: a package that is not installed (e.g. the Windows-only
+-- plugin_render_shadow on Linux/macOS) is never referenced, which used to raise
+-- inside load_package and drop every plugin.
 
 -- No GameInjector means no Lua bridge (core.vm absent / not injected / unit-test
 -- run): every Lua face would be inert, so the plugin system stays off entirely.
@@ -225,23 +202,12 @@ if not ok_list or type(discovered) ~= "table" then
     return plugin_system_disabled("package discovery failed: " .. tostring(discovered))
 end
 
-local registry = {
-    load_flat("jit_tailcall"),
-    load_flat("network_entity"),
-    load_flat("jit_runtime"),
-}
+local registry = {}
 
 -- One bad package must not hide the rest (the native loader behaves the same).
 local function add_package(stem)
     local ok, pkg = pcall(load_package, stem)
     if ok and pkg then
-        if pkg.luajit_plugin_pack then
-            -- The marker only says "this package is a plugin" and carries no
-            -- identity. Built-in fixture usage: plugin_dummy ships it so this
-            -- registry leaves the smoke package to external discovery.
-            print("[luajit][plugin] package " .. tostring(stem) .. " is a plugin package; skipped")
-            return false
-        end
         registry[#registry + 1] = pkg
         return true
     end

@@ -3,7 +3,7 @@
 #include "EnabledDstMods.hpp"
 #include "ExternalPackFs.hpp"
 #include "ExternalPluginAdmission.hpp"
-#include "ExternalPluginModinfo.hpp"
+#include "PluginModinfo.hpp"
 #include "util/PathText.hpp"
 
 #include <cstdio>
@@ -144,7 +144,7 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
         }
 
         const auto info = review_external_pack_modinfo(mod_canon);
-        if (!external_plugin_trust_ok(info)) {
+        if (!plugin_pack_trust_ok(info)) {
             std::string reason = !info.ok ? ("modinfo:" + info.parse_error)
                                           : (!info.luajit_plugin_pack ? "no_luajit_plugin_pack"
                                                                       : "unsafe_plugin_id");
@@ -196,10 +196,21 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
             continue;
         }
 
+        // A native candidate without a native face in its own manifest cannot be
+        // initialized: the manifest is the module's only identity.
+        if (!info.native.has_value()) {
+            report.skipped.push_back(mod.name + ": no_native_manifest");
+            std::fprintf(stderr,
+                         "[plugin-discover] skip mod=%s reason=no_native_manifest (root "
+                         "modinfo.lua declares no native table)\n",
+                         mod.name.c_str());
+            continue;
+        }
+
         std::string skip;
         bool loaded = false;
         if (load_fn) {
-            loaded = load_fn(module_path, stem, info.plugin_id, &skip);
+            loaded = load_fn(module_path, stem, *info.native, &skip);
         } else {
             skip = "no_load_fn";
         }

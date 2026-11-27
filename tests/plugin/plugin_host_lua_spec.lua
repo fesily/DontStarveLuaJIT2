@@ -28,9 +28,14 @@ package.path = ROOT .. "/Mod/?.lua;" .. ROOT .. "/Mod/?/init.lua;" .. package.pa
 if rawget(_G, "GameInjector") == nil then
     rawset(_G, "GameInjector", {
         DS_LUAJIT_list_plugin_packages = function()
+            -- Every package with a Lua face (modinfo.lua + modmain.lua) that this
+            -- platform builds; native-only packages are absent by design.
             return {
                 "plugin_debug_profiler",
                 "plugin_fps_render",
+                "plugin_jit_runtime",
+                "plugin_jit_tailcall",
+                "plugin_network_entity",
                 "plugin_network_rpc",
                 "plugin_network_sim",
                 "plugin_network_stats",
@@ -441,7 +446,6 @@ local function test_save_fork_enable_matrix()
     package.loaded["plugins.sim_lagcomp"] = nil
     package.loaded["plugins.network_sim"] = nil
     package.loaded["plugins.network_rpc"] = nil
-    package.loaded["plugins.network_entity"] = nil
     local registry = require("plugins.init")
     assert_eq(type(registry), "table", "init returns table")
     assert_true(#registry >= 1, "init has plugins")
@@ -539,7 +543,6 @@ local function test_sim_lagcomp_enable_matrix()
     package.loaded["plugins.sim_lagcomp"] = nil
     package.loaded["plugins.network_sim"] = nil
     package.loaded["plugins.network_rpc"] = nil
-    package.loaded["plugins.network_entity"] = nil
     local registry = require("plugins.init")
     local plugin = plugin_by_id(registry, "sim.lagcomp")
     assert_true(plugin ~= nil, "sim.lagcomp registered")
@@ -634,7 +637,6 @@ local function test_network_sim_enable_matrix()
     package.loaded["plugins.sim_lagcomp"] = nil
     package.loaded["plugins.network_sim"] = nil
     package.loaded["plugins.network_rpc"] = nil
-    package.loaded["plugins.network_entity"] = nil
     local registry = require("plugins.init")
     local plugin = plugin_by_id(registry, "network.sim")
     assert_true(plugin ~= nil, "network.sim registered")
@@ -728,12 +730,9 @@ local function clear_plugin_modules()
     package.loaded["plugins.sim_lagcomp"] = nil
     package.loaded["plugins.network_sim"] = nil
     package.loaded["plugins.network_rpc"] = nil
-    package.loaded["plugins.network_entity"] = nil
-    package.loaded["plugins.jit_tailcall"] = nil
     package.loaded["plugins.debug_profiler"] = nil
     package.loaded["plugins.gc_policy"] = nil
     package.loaded["plugins.fps_render"] = nil
-    package.loaded["plugins.jit_runtime"] = nil
 end
 
 local function make_bit_stub()

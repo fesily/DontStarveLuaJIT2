@@ -29,23 +29,6 @@ namespace {
 // pending files stay, so nothing is lost.
 constexpr int kPendingMoveLockTimeoutMs = 5000;
 
-// Stem of a legacy flat pending module/meta name at the pending root, else "".
-std::string flat_pending_stem(const std::string &name) {
-    if (!name.starts_with("plugin_")) {
-        return {};
-    }
-    const char *exts[] = {".dll", ".so", ".dylib", ".meta.json"};
-    for (const char *ext : exts) {
-        if (name.ends_with(ext)) {
-            const std::string stem = name.substr(0, name.size() - std::strlen(ext));
-            // plugin_x.meta.json -> stem from the module form
-            return stem.ends_with(".meta") ? stem.substr(0, stem.size() - std::strlen(".meta"))
-                                           : stem;
-        }
-    }
-    return {};
-}
-
 std::filesystem::path sibling_temp_path(const std::filesystem::path &dest) {
     const auto parent = dest.parent_path().empty() ? std::filesystem::path(".") : dest.parent_path();
 #if defined(_WIN32)
@@ -108,92 +91,6 @@ bool apply_one(const std::filesystem::path &from, const std::filesystem::path &t
 
 } // namespace
 
-size_t consolidate_flat_plugin_layout(const std::filesystem::path &plugins_dir) {
-    std::error_code ec;
-    if (plugins_dir.empty() || !std::filesystem::is_directory(plugins_dir, ec)) {
-        return 0;
-    }
-
-    PluginProcessLock tree_lock;
-    std::string lock_err;
-    std::string holder;
-    const auto lock_state =
-        tree_lock.acquire(plugins_dir, kPendingMoveLockTimeoutMs, &lock_err, &holder);
-    if (lock_state == LockResult::Busy) {
-        return 0; // another process is mutating the tree; next boot cleans up
-    }
-
-    // Collect first, remove after: deleting entries while iterating a directory can
-    // skip the following entry (Windows FindNextFile).
-    std::vector<std::filesystem::path> doomed;
-#if defined(_WIN32)
-    const char *module_exts[] = {".dll", ".so", ".dylib"};
-#else
-    const char *module_exts[] = {".so", ".dylib", ".dll"};
-#endif
-    // NOTE: per-entry error_code — never reuse the iterator's (a missing candidate path
-    // sets it and would abort the walk).
-    for (std::filesystem::directory_iterator it(plugins_dir, ec), end; it != end;
-         it.increment(ec)) {
-        if (ec) {
-            break;
-        }
-        std::error_code probe_ec;
-        if (!it->is_regular_file(probe_ec)) {
-            continue;
-        }
-        const std::string name = util::path_to_utf8(it->path().filename());
-        if (!name.starts_with("plugin_")) {
-            continue;
-        }
-        // Stem + suffix pairs that belong to a flat install.
-        std::string stem;
-        for (const char *ext : module_exts) {
-            if (name.ends_with(ext)) {
-                stem = name.substr(0, name.size() - std::strlen(ext));
-                break;
-            }
-        }
-        if (stem.empty() && name.ends_with(".meta.json")) {
-            stem = name.substr(0, name.size() - std::strlen(".meta.json"));
-        }
-        if (stem.empty()) {
-            continue;
-        }
-        // Flat modules are unsupported now: a matching package dir makes the flat copy a
-        // stale leftover (safe to delete); without one, keep the file but warn once.
-        bool packaged = false;
-        for (const char *ext : module_exts) {
-            std::error_code cand_ec;
-            if (std::filesystem::is_regular_file(plugins_dir / stem / (stem + ext), cand_ec)) {
-                packaged = true;
-                break;
-            }
-        }
-        if (!packaged) {
-            std::fprintf(stderr,
-                         "[PluginPendingUpdates] unsupported flat %s: plugins must live in "
-                         "plugins/<stem>/<stem>%s\n",
-                         util::path_to_utf8(it->path()).c_str(), module_exts[0]);
-            continue;
-        }
-        doomed.push_back(it->path());
-    }
-
-    size_t removed = 0;
-    for (const auto &path : doomed) {
-        std::error_code rm_ec;
-        std::filesystem::remove(path, rm_ec);
-        if (rm_ec) {
-            continue; // loaded/locked module: the loader preference covers this boot
-        }
-        ++removed;
-        std::fprintf(stderr, "[PluginPendingUpdates] removed shadowed flat %s\n",
-                     util::path_to_utf8(path).c_str());
-    }
-    return removed;
-}
-
 size_t apply_pending_plugin_updates(const std::filesystem::path &plugins_dir) {
     const auto pending_dir = plugins_dir / "update_pending";
     std::error_code ec;
@@ -227,7 +124,8 @@ size_t apply_pending_plugin_updates(const std::filesystem::path &plugins_dir) {
 
     // Pending mirrors the install layout: package members under
     // update_pending/<package>/. Walk recursively and rebuild the same relative path
-    // inside plugins_dir (legacy flat members are routed into their package dir below).
+    // inside plugins_dir. A leftover root-level member from the old flat installer
+    // has no package to belong to and is never applied.
     std::vector<std::filesystem::path> pending_files;
     for (std::filesystem::recursive_directory_iterator it(pending_dir, ec), end;
          it != end && !ec; it.increment(ec)) {
@@ -249,21 +147,16 @@ size_t apply_pending_plugin_updates(const std::filesystem::path &plugins_dir) {
         if (rel_ec || rel.empty() || util::path_to_utf8_generic(rel).starts_with("..")) {
             continue; // outside the pending root (should not happen)
         }
-        // Legacy flat pending member (written by an old flat install): route it into the
-        // package dir, which is the only supported layout now.
-        auto dest_rel = rel;
+        // Root-level member: the old flat installer's layout. Plugins live in
+        // plugins/<package>/, so there is no target for it — leave it alone.
         if (rel.parent_path().empty()) {
-            const std::string stem = flat_pending_stem(util::path_to_utf8(rel.filename()));
-            if (stem.empty()) {
-                std::fprintf(stderr,
-                             "[PluginPendingUpdates] ignoring unsupported flat pending member %s "
-                             "(plugins must live in plugins/<stem>/)\n",
-                             util::path_to_utf8(rel).c_str());
-                continue;
-            }
-            dest_rel = std::filesystem::path(stem) / rel.filename();
+            std::fprintf(stderr,
+                         "[PluginPendingUpdates] ignoring flat pending member %s "
+                         "(plugins must live in plugins/<package>/)\n",
+                         util::path_to_utf8(rel).c_str());
+            continue;
         }
-        const auto to = plugins_dir / dest_rel;
+        const auto to = plugins_dir / rel;
         if (apply_one(from, to)) {
             ++applied;
             std::fprintf(stderr, "[PluginPendingUpdates] applied: %s\n",

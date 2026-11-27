@@ -92,9 +92,9 @@ TEST_CASE("test_plugin_pending_updates/ignores_staging_temps") {
     // Staging leftover may remain; only the real pending should apply.
 }
 
+// A flat pending member written by the old flat installer has no package to belong
+// to, so it is left where it is (never moved, never deleted).
 TEST_CASE("test_plugin_pending_updates/translates_legacy_flat_pending") {
-    // A flat pending member written by the old flat installer is routed into the package
-    // dir; unattributable flat members are ignored (never moved, never deleted).
     auto plugins = temp_dir("ds_plugin_pending_flat_translate");
     TempDirGuard guard{plugins};
     const std::string mod = std::string("plugin_legacy") + kModExt;
@@ -103,11 +103,12 @@ TEST_CASE("test_plugin_pending_updates/translates_legacy_flat_pending") {
     write_file(plugins / "update_pending" / "modinfo.lua", "ORPHAN");
 
     const size_t n = apply_pending_plugin_updates(plugins);
-    REQUIRE_EQ(n, 2); // module + meta translated; modinfo.lua ignored
-    REQUIRE_EQ(read_all(plugins / "plugin_legacy" / mod), "LEGACY-MOD");
-    REQUIRE_EQ(read_all(plugins / "plugin_legacy" / "plugin_legacy.meta.json"), "LEGACY-META");
-    REQUIRE_FALSE(fs::exists(plugins / mod)); // never flat
-    REQUIRE(fs::exists(plugins / "update_pending" / "modinfo.lua")); // left for the user
+    REQUIRE_EQ(n, 0);
+    REQUIRE(fs::exists(plugins / "update_pending" / mod));
+    REQUIRE(fs::exists(plugins / "update_pending" / "plugin_legacy.meta.json"));
+    REQUIRE(fs::exists(plugins / "update_pending" / "modinfo.lua"));
+    REQUIRE_FALSE(fs::exists(plugins / "plugin_legacy"));
+    REQUIRE_FALSE(fs::exists(plugins / mod));
 }
 
 TEST_CASE("test_plugin_pending_updates/defers_while_another_holder_runs") {
@@ -151,20 +152,22 @@ TEST_CASE("test_plugin_pending_updates/moves_package_members") {
     REQUIRE_FALSE(fs::exists(plugins / "plugin_pkg.dll")); // never flattened
 }
 
-TEST_CASE("test_plugin_pending_updates/consolidates_shadowed_flat_modules") {
-    auto plugins = temp_dir("ds_plugin_pending_consolidate");
+// The old flat installer's pending layout (root-level `plugin_x.dll` /
+// `plugin_x.meta.json`) has no package to belong to, so it is never applied: the
+// files stay where they are and nothing lands in the plugins tree.
+TEST_CASE("test_plugin_pending_updates/root_level_pending_is_not_applied") {
+    auto plugins = temp_dir("ds_plugin_pending_flat_root");
     TempDirGuard guard{plugins};
-    // Shadowed: flat + package for the same stem.
-    write_file(plugins / (std::string("plugin_shadow") + kModExt), "FLAT");
-    write_file(plugins / "plugin_shadow.meta.json", "{}");
-    write_file(plugins / "plugin_shadow" / (std::string("plugin_shadow") + kModExt), "PKG");
-    // Flat-only (manual drop): must survive.
-    write_file(plugins / (std::string("plugin_manual") + kModExt), "MANUAL");
+    write_file(plugins / "update_pending" / (std::string("plugin_flat") + kModExt), "FLAT");
+    write_file(plugins / "update_pending" / "plugin_flat.meta.json", "{}");
+    // A package member next to them is still applied.
+    write_file(plugins / "update_pending" / "plugin_flat" / "modinfo.lua", "MANIFEST");
 
-    const size_t removed = consolidate_flat_plugin_layout(plugins);
-    REQUIRE_EQ(removed, 2);
-    REQUIRE_FALSE(fs::exists(plugins / (std::string("plugin_shadow") + kModExt)));
-    REQUIRE_FALSE(fs::exists(plugins / "plugin_shadow.meta.json"));
-    REQUIRE(fs::exists(plugins / "plugin_shadow" / (std::string("plugin_shadow") + kModExt)));
-    REQUIRE(fs::exists(plugins / (std::string("plugin_manual") + kModExt)));
+    const size_t applied = apply_pending_plugin_updates(plugins);
+    REQUIRE_EQ(applied, 1);
+    REQUIRE(fs::exists(plugins / "update_pending" / (std::string("plugin_flat") + kModExt)));
+    REQUIRE(fs::exists(plugins / "update_pending" / "plugin_flat.meta.json"));
+    REQUIRE_FALSE(fs::exists(plugins / (std::string("plugin_flat") + kModExt)));
+    REQUIRE_FALSE(fs::exists(plugins / "plugin_flat.meta.json"));
+    REQUIRE_EQ(read_all(plugins / "plugin_flat" / "modinfo.lua"), "MANIFEST");
 }

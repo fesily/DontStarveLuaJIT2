@@ -22,19 +22,6 @@ namespace {
 using namespace ds::plugin;
 
 struct NetworkStatsPlugin final : IPlugin {
-    PluginManifest man{};
-
-    NetworkStatsPlugin() {
-        man.id = "network.stats";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 42;
-        man.options.kind = OptionRuleKind::AllOf;
-        man.options.keys = {std::string{ds::config::keys::kEnableClientPing}};
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &) const override {
 #if defined(_M_X64) || defined(__x86_64__)

@@ -22,7 +22,7 @@ priority = 20
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "debug.profiler"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative + AlwaysOn
+phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
 depends = {}
 soft_depends = {}
 conflicts = {}
@@ -86,3 +86,14 @@ when = function(ctx)
     end
     return true
 end
+
+native = {
+    phases = "EarlyNative",
+    priority = 20,
+    support_reload = false,
+    soft_depends = { "core.vm" },
+    soft_requires_services = {
+        "ds_core_vm_get_game_lua_context",
+        "ds_register_lua_event_listener",
+    },
+}

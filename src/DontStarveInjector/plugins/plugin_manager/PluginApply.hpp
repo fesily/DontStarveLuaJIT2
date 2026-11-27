@@ -47,7 +47,7 @@ inline bool build_config_compatible(std::string_view asset_cfg, std::string_view
 #endif
 }
 
-// Runtime platform key used in plugins-manifest platforms{}: windows|linux|macos.
+// Runtime platform key used in the catalogue platforms{}: windows|linux|macos.
 std::string current_platform_key();
 
 // Resolve release tag: explicit arg > cfg.release_tag > GitHub /releases/latest when follow_latest.
@@ -55,7 +55,8 @@ std::string current_platform_key();
 std::optional<std::string> resolve_release_tag(const ds::plugin::PluginPinConfig &cfg,
                                                const char *release_tag_or_null, std::string *err);
 
-// GET plugins-manifest.json for tag; returns parsed JSON or nullopt.
+// GET plugin-assets.json for tag; returns parsed JSON or nullopt. The catalogue
+// must match this build's schema_version and module ABI.
 std::optional<nlohmann::json> fetch_plugins_manifest(const ds::plugin::PluginPinConfig &cfg,
                                                      std::string_view release_tag, std::string *err);
 

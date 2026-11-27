@@ -1,7 +1,7 @@
 #include "EnabledDstMods.hpp"
 
 #include "ExternalPackFs.hpp"
-#include "ExternalPluginModinfo.hpp"
+#include "PluginModinfo.hpp"
 #include "config/InjectorHostConfig.hpp"
 #include "config/path/ConfigPaths.hpp"
 #include "sdk/steam/Workshop.hpp"
@@ -321,7 +321,7 @@ std::vector<std::string> parse_modoverrides_enabled_names(const std::filesystem:
         }
         bytes.assign(std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{});
     }
-    if (bytes.size() > kExternalModinfoMaxBytes) {
+    if (bytes.size() > kPluginModinfoMaxBytes) {
         return {};
     }
     std::string error;

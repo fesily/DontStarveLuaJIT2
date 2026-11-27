@@ -42,7 +42,7 @@ target_compile_features(ds_test_doctest PRIVATE cxx_std_17)
 # tests compile the same files so admission/profile behaviour cannot drift.
 find_package(ZLIB REQUIRED)
 set(EXTERNAL_PACK_CORE_SOURCES
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginModinfo.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginAdmission.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginDiscovery.cpp
@@ -365,6 +365,7 @@ add_executable(test_dynamic_plugin_loader
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_dynamic_plugin_loader.cpp
     ${PLUGIN_HOST_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/DynamicPluginLoader.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModuleAbi.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPendingUpdates.cpp
     ${EXTERNAL_PACK_CORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginProcessLock.cpp)
@@ -378,7 +379,26 @@ if (TARGET liblua_static)
     target_link_libraries(test_dynamic_plugin_loader PRIVATE ${EXTERNAL_PACK_CORE_LIBS})
     add_dependencies(test_dynamic_plugin_loader liblua_static)
 endif()
-add_test(NAME plugin_dynamic_loader COMMAND test_dynamic_plugin_loader)
+# Manifest/ABI gate fixtures: self-contained modules (no Injector link, no host
+# calls) so the loader can be driven from a bare ctest, without the game process.
+foreach(_ds_loader_fixture IN ITEMS loader_abi1 loader_abi_current)
+    add_library(ds_${_ds_loader_fixture} MODULE
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugin_module_fixtures/${_ds_loader_fixture}.cpp)
+    target_include_directories(ds_${_ds_loader_fixture} PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector)
+    target_compile_features(ds_${_ds_loader_fixture} PRIVATE cxx_std_23)
+    set_target_properties(ds_${_ds_loader_fixture} PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "${_ds_loader_fixture}"
+        LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:test_dynamic_plugin_loader>/loader_fixtures"
+        RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:test_dynamic_plugin_loader>/loader_fixtures")
+    add_dependencies(test_dynamic_plugin_loader ds_${_ds_loader_fixture})
+endforeach()
+add_test(NAME plugin_dynamic_loader
+    COMMAND ${CMAKE_COMMAND} -E env
+        DS_LOADER_FIXTURE_ABI1=$<TARGET_FILE:ds_loader_abi1>
+        DS_LOADER_FIXTURE_ABI2=$<TARGET_FILE:ds_loader_abi_current>
+        $<TARGET_FILE:test_dynamic_plugin_loader>)
 
 add_executable(test_plugin_path
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_plugin_path.cpp
@@ -478,14 +498,21 @@ add_executable(test_plugin_local_inventory
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_plugin_local_inventory.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginLocalInventory.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginPinConfig.cpp
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp)
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp
+    # Same parser as the Injector: the package's modinfo.lua is the identity.
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp)
 target_include_directories(test_plugin_local_inventory PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector)
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
+    ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_plugin_local_inventory PRIVATE cxx_std_23)
 # Compile PluginPath into the test image (not via Injector import lib).
 target_compile_definitions(test_plugin_local_inventory PRIVATE DS_PLUGIN_HOST_STATIC)
 find_package(nlohmann_json CONFIG REQUIRED)
-target_link_libraries(test_plugin_local_inventory PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(test_plugin_local_inventory PRIVATE
+    nlohmann_json::nlohmann_json
+    liblua_static)
+add_dependencies(test_plugin_local_inventory liblua_static)
 add_test(NAME plugin_local_inventory COMMAND test_plugin_local_inventory)
 
 add_executable(test_plugin_hash_zip
@@ -508,15 +535,23 @@ add_executable(test_plugin_apply_offline
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginHash.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginHttp.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginZipExtract.cpp
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginPinConfig.cpp)
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginPinConfig.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_manager/PluginLocalInventory.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp)
 target_include_directories(test_plugin_apply_offline PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector)
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
+    ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_plugin_apply_offline PRIVATE cxx_std_23)
+target_compile_definitions(test_plugin_apply_offline PRIVATE DS_PLUGIN_HOST_STATIC)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(libzip CONFIG REQUIRED)
 target_link_libraries(test_plugin_apply_offline PRIVATE
     nlohmann_json::nlohmann_json
-    libzip::zip)
+    libzip::zip
+    liblua_static)
+add_dependencies(test_plugin_apply_offline liblua_static)
 if (WIN32)
     target_link_libraries(test_plugin_apply_offline PRIVATE winhttp)
 endif()
@@ -569,7 +604,7 @@ add_test(NAME plugin_services COMMAND test_plugin_services)
 # External plugin manifest trust gate + restricted sandbox (PUC 5.1).
 add_executable(test_external_plugin_modinfo
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_external_plugin_modinfo.cpp
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginModinfo.cpp)
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp)
 target_include_directories(test_external_plugin_modinfo PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
     ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
@@ -802,18 +837,23 @@ add_test(
 set_tests_properties(plugin_option_bake_check PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+# Release catalogue generator + package-manifest parser together: identity comes
+# from each installed package's modinfo.lua through ds_plugin_modinfo_tool.
+add_test(
+    NAME plugin_release_catalog
+    COMMAND ${PYTHON_EXECUTABLE_NAME}
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_gen_plugins_manifest.py
+        --manifest-tool=$<TARGET_FILE:ds_plugin_modinfo_tool>)
+set_tests_properties(plugin_release_catalog PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    LABELS "plugin")
+
 add_test(
     NAME plugin_trunk_surface
     COMMAND ${PYTHON_EXECUTABLE_NAME}
         ${CMAKE_CURRENT_SOURCE_DIR}/plugin/check_trunk_surface.py
         ${CMAKE_SOURCE_DIR})
 set_tests_properties(plugin_trunk_surface PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-
-add_test(
-    NAME plugin_package_identity
-    COMMAND ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_plugin_package_identity.py)
-set_tests_properties(plugin_package_identity PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 # External pack real-game chain (S1-S4). The probe module is a real MODULE target:
@@ -1556,3 +1596,18 @@ if ("signatures_up_to_date" IN_LIST DS_REGISTERED_TESTS)
         endif()
     endforeach()
 endif()
+
+# Every target that compiles the external admission core (or the loader) reads
+# generated/BuiltinPluginIdentities.inc, produced from the packages' own
+# modinfo.lua files by ds_plugin_modinfo_tool (root CMakeLists.txt).
+foreach(_ds_identity_target IN ITEMS
+        test_dynamic_plugin_loader
+        test_external_pack_lua_io
+        test_external_plugin_discovery
+        test_enabled_dst_mods
+        test_external_discover_gate)
+    if (TARGET ${_ds_identity_target})
+        target_include_directories(${_ds_identity_target} PRIVATE ${CMAKE_BINARY_DIR})
+        add_dependencies(${_ds_identity_target} create_builtin_plugin_identities)
+    endif ()
+endforeach()

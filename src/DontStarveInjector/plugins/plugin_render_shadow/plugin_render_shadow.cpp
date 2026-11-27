@@ -32,26 +32,11 @@ extern "C" void DS_LUAJIT_shadow_set_length_boost(double boost);
 extern "C" void DS_LUAJIT_shadow_set_hemisphere(int northern);
 extern "C" void DS_LUAJIT_shadow_set_silhouette(int on);
 
-
-
-
 namespace {
 
 using namespace ds::plugin;
 
 struct RenderShadowPlugin final : IPlugin {
-    PluginManifest man{};
-
-    RenderShadowPlugin() {
-        man.id = "render.shadow";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 35;
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &ctx) const override {
 #ifdef _WIN32
@@ -87,7 +72,6 @@ extern "C" void DS_LUAJIT_shadow_set_ellipse(int on) {
     ds::shadow::SetEllipseEnabled(on != 0);
     std::fprintf(stderr, "[plugin_render_shadow] set_ellipse=%d\n", on != 0 ? 1 : 0);
 }
-
 
 extern "C" void DS_LUAJIT_shadow_set_world(int phase_id, int timeinphase_centi, int time_centi,
                                            int flags) {
@@ -130,8 +114,6 @@ extern "C" void DS_LUAJIT_shadow_set_hemisphere(int northern) {
     ds::shadow::SetNorthernHemisphere(northern != 0);
 }
 
-
-
 extern "C" void DS_LUAJIT_shadow_set_silhouette(int on) {
   ds::shadow::SetSilhouetteEnabled(on != 0);
   if (on != 0) {
@@ -154,8 +136,6 @@ extern "C" void DS_LUAJIT_shadow_set_silhouette(int on) {
                on != 0, ds::shadow::IsSilhouetteHealthy() ? 1 : 0,
                ds::shadow::IsHookInstalled() ? 1 : 0);
 }
-
-
 
 DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
     return DS_PLUGIN_ABI_VERSION;
@@ -240,16 +220,12 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
     (void) host->register_game_injector_export("DS_LUAJIT_shadow_set_silhouette",
                                                &DS_LUAJIT_shadow_set_silhouette);
 
-
-
 #if defined(DS_SIG_HAVE_RENDER_SHADOW)
     (void) ds::sig::register_provider_with_host(host, ds::shadow::signature_provider(),
                                                "plugin_render_shadow");
 #endif
     host->register_plugin(&g_render_shadow);
     std::fprintf(stderr, "[plugin_render_shadow] module init registered render.shadow dbg=sil-21\n");
-
-
 
     return true;
 }

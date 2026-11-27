@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Generate per-platform plugin manifests, meta sidecars, and per-plugin zips.
+"""Generate per-platform plugin asset catalogues, per-plugin zips and the merged catalogue.
 
-Also merges platform partials into a single plugins-manifest.json.
+The single source of truth for a plugin's identity is the `modinfo.lua` installed
+next to its module. Everything here reads it through `ds_plugin_modinfo_tool`
+(the Injector's own parser), never by scraping sources or a sidecar file:
 
-Discovers modules both flat under the plugins root and inside package
-subdirectories (plugins/plugin_<stem>/plugin_<stem>.{dll,so,dylib}). Package
-zips include package-relative Lua (modinfo.lua, modmain.lua, scripts/**).
+    plugins/plugin_<stem>/plugin_<stem>.<dll|so|dylib>   module
+    plugins/plugin_<stem>/modinfo.lua                    identity + native face
+                                                        (+ plugin_build_config stamp)
+    plugins/plugin_<stem>/modmain.lua, scripts/*.lua     optional Lua face
+
+A package is a release asset only when it ships a module. Lua-only packages ride in
+the whole-mod zip, not in the per-plugin catalogue.
 """
 
 from __future__ import annotations
@@ -14,46 +20,25 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-MODULE_TO_ID: dict[str, str] = {
-    "plugin_core_vm": "core.vm",
-    "plugin_dummy": "debug.dummy",
-    "plugin_network_rpc": "network.rpc",
-    "plugin_network_stats": "network.stats",
-    "plugin_network_sim": "network.sim",
-    "plugin_network_tick": "network.tick",
-    "plugin_render_vbpool": "render.vbpool",
-    "plugin_render_angle": "render.angle",
-    "plugin_render_shadow": "render.shadow",
-    "plugin_save_fork": "save.fork",
-    "plugin_sim_lagcomp": "sim.lagcomp",
-    "plugin_debug_profiler": "debug.profiler",
-    "plugin_fps_render": "fps.render",
-    "plugin_manager": "plugin.manager",
-}
+# Catalogue format. Version 2 moved identity into modinfo.lua and dropped the
+# `.meta.json` sidecars; a consumer refuses anything else.
+CATALOGUE_SCHEMA_VERSION = 2
 
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 MODULE_EXTS = {".dll", ".so", ".dylib"}
-VERSION_RE = re.compile(
-    r"""man\.version\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']"""
-)
-ABI_VERSION = "1"
-# Build-configuration stamp written into meta + manifest platform slots. Installs
-# refuse assets stamped with a configuration other than the running module's
-# (see PluginApply.hpp DS_PLUGIN_BUILD_CONFIG); "any" disables the check.
 BUILD_CONFIGS = ("Debug", "Release", "RelWithDebInfo", "MinSizeRel", "any")
-
-
-def infer_build_config(plugins_dir: Path) -> str:
-    """Best-effort: a build-tree path such as .../<Config>/plugins carries the config."""
-    for part in plugins_dir.parts:
-        if part in BUILD_CONFIGS:
-            return part
-    return "any"
+PLATFORM_MODULE_EXTS = {
+    "windows": (".dll",),
+    "linux": (".so",),
+    "macos": (".dylib", ".so"),
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -65,14 +50,9 @@ def sha256_file(path: Path) -> str:
 
 
 def module_stem(path: Path) -> str:
-    name = path.name
-    # Handle libfoo.so.1 style; our modules use PREFIX "" so stem is plugin_*.
-    if name.endswith(".dylib"):
-        return name[: -len(".dylib")]
-    if name.endswith(".dll"):
-        return name[: -len(".dll")]
-    if name.endswith(".so"):
-        return name[: -len(".so")]
+    for ext in (".dylib", ".dll", ".so"):
+        if path.name.endswith(ext):
+            return path.name[: -len(ext)]
     return path.stem
 
 
@@ -84,151 +64,163 @@ def is_plugin_module(path: Path) -> bool:
     return path.name.startswith("plugin_")
 
 
-def extract_version_from_source(source_root: Path, stem: str) -> str:
-    plugin_dir = source_root / "src" / "DontStarveInjector" / "plugins" / stem
-    candidates: list[Path] = []
-    if plugin_dir.is_dir():
-        candidates.extend(sorted(plugin_dir.rglob("*.cpp")))
-        candidates.extend(sorted(plugin_dir.rglob("*.hpp")))
-        candidates.extend(sorted(plugin_dir.rglob("*.h")))
-    # Fallback: scan all plugin sources for this stem filename.
-    if not candidates:
-        root = source_root / "src" / "DontStarveInjector" / "plugins"
-        if root.is_dir():
-            candidates = sorted(root.rglob(f"{stem}.*"))
-
-    for path in candidates:
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        m = VERSION_RE.search(text)
-        if m:
-            return m.group(1)
-
-    print(
-        f"warning: man.version not found for {stem}; using 0.0.0",
-        file=sys.stderr,
-    )
-    return "0.0.0"
-
-
-def logical_id_for_stem(stem: str) -> str | None:
-    if stem in MODULE_TO_ID:
-        return MODULE_TO_ID[stem]
-    print(f"warning: unknown plugin stem {stem!r}; skipping", file=sys.stderr)
-    return None
-
-
-def write_meta(path: Path, meta: dict[str, Any]) -> None:
-    path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def iter_plugin_modules(plugins_dir: Path) -> list[Path]:
-    """Discover plugin modules: flat under plugins_dir or package subdirs.
-
-    Package layout: plugins/plugin_<stem>/plugin_<stem>.{dll,so,dylib}
-    Flat (legacy / C-only staging): plugins/plugin_<stem>.{dll,so,dylib}
-    """
-    by_stem: dict[str, Path] = {}
-    if not plugins_dir.is_dir():
-        return found
-    for p in sorted(plugins_dir.iterdir()):
-        if is_plugin_module(p):
-            # Legacy/flat staging: keep it unless a package dir for the same stem exists
-            # (the loader prefers the package layout; manifests must not ship both).
-            by_stem.setdefault(module_stem(p), p)
-            continue
-        if p.is_dir() and p.name.startswith("plugin_"):
-            for ext in MODULE_EXTS:
-                cand = p / f"{p.name}{ext}"
-                if cand.is_file():
-                    by_stem[p.name] = cand
-                    break
-    return [by_stem[stem] for stem in sorted(by_stem)]
-
-
-def package_dir_for_module(module_path: Path) -> Path | None:
-    """Return package directory when module lives in plugins/plugin_<stem>/."""
-    stem = module_stem(module_path)
-    parent = module_path.parent
-    if parent.name == stem:
-        return parent
-    return None
-
-
 def collect_package_lua_files(pkg_dir: Path) -> list[Path]:
-    """Collect modinfo/modmain and scripts/**/*.lua under a package dir."""
+    """modmain.lua + scripts/**/*.lua of a package (the Lua face, if any)."""
     files: list[Path] = []
-    for name in ("modinfo.lua", "modmain.lua"):
-        cand = pkg_dir / name
-        if cand.is_file():
-            files.append(cand)
+    modmain = pkg_dir / "modmain.lua"
+    if modmain.is_file():
+        files.append(modmain)
     scripts = pkg_dir / "scripts"
     if scripts.is_dir():
         files.extend(sorted(p for p in scripts.rglob("*.lua") if p.is_file()))
     return files
 
 
-def make_plugin_zip(
-    zip_path: Path,
-    members: Iterable[tuple[Path, str]],
-) -> None:
+def make_plugin_zip(zip_path: Path, members: Iterable[tuple[Path, str]]) -> None:
     """Write zip with (source_path, arcname) members. Arcnames may be nested."""
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for src, arcname in members:
-            # Normalize zip entry separators to forward slash.
             zf.write(src, arcname=arcname.replace("\\", "/"))
+
+
+def inspect_manifest(tool: Path, manifest: Path) -> dict[str, Any]:
+    """Run `plugin_modinfo_tool inspect <manifest>` and decode its JSON line."""
+    try:
+        completed = subprocess.run(
+            [str(tool), "inspect", str(manifest)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(f"{manifest}: {detail or 'inspect failed'}") from exc
+    except OSError as exc:
+        raise RuntimeError(f"cannot run {tool}: {exc}") from exc
+    line = (completed.stdout or "").strip().splitlines()
+    if not line:
+        raise RuntimeError(f"{manifest}: inspect produced no output")
+    try:
+        data = json.loads(line[-1])
+    except ValueError as exc:
+        raise RuntimeError(f"{manifest}: inspect output is not JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{manifest}: inspect output is not an object")
+    return data
+
+
+def iter_packages(plugins_dir: Path, platform: str) -> list[Path]:
+    """plugins/<stem>/package dirs that carry a module for THIS platform."""
+    wanted = PLATFORM_MODULE_EXTS[platform]
+    packages: list[Path] = []
+    if not plugins_dir.is_dir():
+        return packages
+    for entry in sorted(plugins_dir.iterdir()):
+        if not entry.is_dir() or not entry.name.startswith("plugin_"):
+            continue
+        for ext in wanted:
+            if (entry / f"{entry.name}{ext}").is_file():
+                packages.append(entry)
+                break
+    return packages
 
 
 def generate_partial(args: argparse.Namespace) -> int:
     plugins_dir = Path(args.plugins_dir)
-    source_root = Path(args.source_root)
     out_manifest = Path(args.out_manifest)
     out_zips_dir = Path(args.out_zips_dir) if args.out_zips_dir else None
     platform = args.platform
+    tool = Path(args.manifest_tool)
 
     if not plugins_dir.is_dir():
         print(f"error: plugins dir missing: {plugins_dir}", file=sys.stderr)
         return 1
+    if not tool.is_file():
+        print(f"error: --manifest-tool not found: {tool}", file=sys.stderr)
+        return 1
 
-    modules = iter_plugin_modules(plugins_dir)
+    wanted = PLATFORM_MODULE_EXTS[platform]
     plugins: list[dict[str, Any]] = []
+    seen_ids: dict[str, str] = {}
+    seen_stems: dict[str, Path] = {}
+    abi_version: str | None = None
 
-    for module_path in modules:
-        stem = module_stem(module_path)
-        plugin_id = logical_id_for_stem(stem)
-        if plugin_id is None:
+    for pkg_dir in iter_packages(plugins_dir, platform):
+        stem = pkg_dir.name
+        modules = [pkg_dir / f"{stem}{ext}" for ext in wanted]
+        modules = [m for m in modules if m.is_file()]
+        if not modules:
             continue
-
-        version = extract_version_from_source(source_root, stem)
-        digest = sha256_file(module_path)
-        meta_name = f"{stem}.meta.json"
-        pkg_dir = package_dir_for_module(module_path)
-        # Meta lives next to the module (package subdir or flat plugins root).
-        meta_path = (pkg_dir / meta_name) if pkg_dir is not None else (plugins_dir / meta_name)
-        meta = {
-            "id": plugin_id,
-            "version": version,
-            "sha256": digest,
-            "module": module_path.name,
-            "build_config": args.build_config,
-        }
-        # Layout: plugins/<stem>/<stem>.<ext> is the only supported form. Staging may
-        # still be flat (dev trees); the slot then carries package=<stem> so installers
-        # put the files into the canonical package dir.
-        package = pkg_dir.name if pkg_dir is not None else stem
-        if pkg_dir is None:
+        if len(modules) > 1:
+            names = ", ".join(m.name for m in modules)
             print(
-                f"warning: {stem} staged flat; manifest packages it as plugins/{stem}/",
+                f"error: {stem}: more than one {platform} module in the package ({names})",
                 file=sys.stderr,
             )
-        if args.write_meta:
-            write_meta(meta_path, meta)
+            return 1
+        module_path = modules[0]
+        if stem in seen_stems:
+            print(
+                f"error: duplicate package stem {stem!r} ({seen_stems[stem]} and {pkg_dir})",
+                file=sys.stderr,
+            )
+            return 1
+        seen_stems[stem] = pkg_dir
 
+        manifest_path = pkg_dir / "modinfo.lua"
+        if not manifest_path.is_file():
+            print(f"error: {stem}: missing modinfo.lua next to the module", file=sys.stderr)
+            return 1
+        try:
+            info = inspect_manifest(tool, manifest_path)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+        plugin_id = str(info.get("id") or "")
+        version = str(info.get("version") or "")
+        if not plugin_id:
+            print(f"error: {stem}: modinfo.lua declares no plugin_id", file=sys.stderr)
+            return 1
+        if not info.get("native"):
+            print(f"error: {stem}: ships a module but no native table", file=sys.stderr)
+            return 1
+        if not VERSION_RE.match(version):
+            print(
+                f"error: {stem}: version {version!r} is not X.Y.Z (a released package "
+                f"needs a semantic version)",
+                file=sys.stderr,
+            )
+            return 1
+        stamp = info.get("build_config")
+        if stamp != args.build_config:
+            print(
+                f"error: {stem}: build stamp {stamp!r} does not match --build-config "
+                f"{args.build_config!r} (rebuild/reinstall the module for this config)",
+                file=sys.stderr,
+            )
+            return 1
+        entry_abi = str(info.get("abi_version") or "")
+        if abi_version is None:
+            abi_version = entry_abi
+        elif abi_version != entry_abi:
+            print(
+                f"error: {stem}: module ABI {entry_abi} differs from {abi_version}",
+                file=sys.stderr,
+            )
+            return 1
+        if plugin_id in seen_ids:
+            print(
+                f"error: duplicate plugin_id {plugin_id!r} ({seen_ids[plugin_id]} and {stem})",
+                file=sys.stderr,
+            )
+            return 1
+        seen_ids[plugin_id] = stem
+
+        digest = sha256_file(module_path)
         asset = f"{stem}-{version}-{platform}.zip"
-        # Members: (path, arcname). Prefer package-relative layout when packaged.
+
         members: list[tuple[Path, str]] = []
         files: list[str] = []
 
@@ -240,13 +232,9 @@ def generate_partial(args: argparse.Namespace) -> int:
             files.append(arc)
 
         add_member(module_path, module_path.name)
-        if meta_path.is_file():
-            add_member(meta_path, meta_name)
-
-        if pkg_dir is not None:
-            for lua_path in collect_package_lua_files(pkg_dir):
-                rel = lua_path.relative_to(pkg_dir).as_posix()
-                add_member(lua_path, rel)
+        add_member(manifest_path, "modinfo.lua")
+        for lua_path in collect_package_lua_files(pkg_dir):
+            add_member(lua_path, lua_path.relative_to(pkg_dir).as_posix())
 
         if out_zips_dir is not None:
             make_plugin_zip(out_zips_dir / asset, members)
@@ -263,7 +251,7 @@ def generate_partial(args: argparse.Namespace) -> int:
                         "module": module_path.name,
                         "files": files,
                         "build_config": args.build_config,
-                        "package": package,
+                        "package": stem,
                     }
                 },
             }
@@ -271,11 +259,11 @@ def generate_partial(args: argparse.Namespace) -> int:
 
     plugins.sort(key=lambda p: p["id"])
     partial: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": CATALOGUE_SCHEMA_VERSION,
         "repo": args.repo,
         "release_tag": args.release_tag,
         "mod_version": args.mod_version,
-        "abi_version": ABI_VERSION,
+        "abi_version": abi_version or "2",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platform": platform,
         "plugins": plugins,
@@ -301,21 +289,45 @@ def merge_manifests(args: argparse.Namespace) -> int:
 
     merged_plugins: dict[str, dict[str, Any]] = {}
     top: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": None,
         "repo": None,
         "release_tag": None,
         "mod_version": None,
-        "abi_version": ABI_VERSION,
+        "abi_version": None,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
     for path in partial_paths:
         data = json.loads(path.read_text(encoding="utf-8"))
-        for key in ("repo", "release_tag", "mod_version", "abi_version"):
+        # A catalogue a consumer cannot use must never be published: schema and
+        # module ABI are hard across every platform partial.
+        schema = data.get("schema_version")
+        if schema != CATALOGUE_SCHEMA_VERSION:
+            print(
+                f"error: {path}: schema_version {schema!r} is not "
+                f"{CATALOGUE_SCHEMA_VERSION}",
+                file=sys.stderr,
+            )
+            return 1
+        if top["schema_version"] is None:
+            top["schema_version"] = schema
+        abi = data.get("abi_version")
+        if abi is None:
+            print(f"error: {path}: missing abi_version", file=sys.stderr)
+            return 1
+        if top["abi_version"] is None:
+            top["abi_version"] = abi
+        elif top["abi_version"] != abi:
+            print(
+                f"error: {path}: abi_version {abi!r} differs from {top['abi_version']!r}",
+                file=sys.stderr,
+            )
+            return 1
+        for key in ("repo", "release_tag", "mod_version"):
             if data.get(key) is not None:
                 if top[key] is None:
                     top[key] = data[key]
-                elif top[key] != data[key] and key != "abi_version":
+                elif top[key] != data[key]:
                     print(
                         f"warning: conflicting {key}: {top[key]!r} vs {data[key]!r} ({path})",
                         file=sys.stderr,
@@ -326,32 +338,36 @@ def merge_manifests(args: argparse.Namespace) -> int:
                 pid,
                 {
                     "id": pid,
-                    "version": entry.get("version", "0.0.0"),
+                    "version": entry.get("version", ""),
                     "platforms": {},
                 },
             )
-            # Prefer non-empty version if later partial differs; keep first non-zero.
-            if entry.get("version") and (
-                slot["version"] in (None, "", "0.0.0")
-                or slot["version"] == entry["version"]
-            ):
-                slot["version"] = entry["version"]
-            elif entry.get("version") and slot["version"] != entry["version"]:
+            entry_version = entry.get("version", "")
+            if slot["version"] and entry_version and slot["version"] != entry_version:
                 print(
-                    f"warning: version mismatch for {pid}: "
-                    f"{slot['version']} vs {entry['version']}",
+                    f"error: {pid}: version differs across platforms "
+                    f"({slot['version']} vs {entry_version} in {path})",
                     file=sys.stderr,
                 )
+                return 1
+            if not slot["version"]:
+                slot["version"] = entry_version
             for plat, info in entry.get("platforms", {}).items():
+                if plat in slot["platforms"]:
+                    print(
+                        f"error: {pid}: platform {plat} appears twice ({path})",
+                        file=sys.stderr,
+                    )
+                    return 1
                 slot["platforms"][plat] = info
 
     plugins_list = sorted(merged_plugins.values(), key=lambda p: p["id"])
     result: dict[str, Any] = {
-        "schema_version": int(top["schema_version"] or 1),
+        "schema_version": int(top["schema_version"] or CATALOGUE_SCHEMA_VERSION),
         "repo": top["repo"] or "",
         "release_tag": top["release_tag"] or "",
         "mod_version": top["mod_version"] or "",
-        "abi_version": top["abi_version"] or ABI_VERSION,
+        "abi_version": top["abi_version"] or "",
         "generated_at": top["generated_at"],
         "plugins": plugins_list,
     }
@@ -392,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=None,
         metavar="PARTIAL",
-        help="Merge platform partial manifests into one plugins-manifest.json",
+        help="Merge platform partial catalogues into one plugin-assets.json",
     )
     p.add_argument(
         "--bundle-zips",
@@ -403,22 +419,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--out", default=None, help="Output path for --merge mode")
 
-    p.add_argument("--plugins-dir", default=None, help="Staged plugins directory")
+    p.add_argument("--plugins-dir", default=None, help="Installed plugins directory")
     p.add_argument(
         "--platform",
         default=None,
         choices=("windows", "linux", "macos"),
-        help="Platform key for partial manifest",
+        help="Platform key for the partial catalogue",
     )
     p.add_argument("--repo", default=None, help="GitHub owner/repo")
     p.add_argument("--release-tag", default=None, help="Release / preview tag")
     p.add_argument("--mod-version", default=None, help="Monorepo mod version")
     p.add_argument(
-        "--source-root",
-        default=".",
-        help="Repo root used to extract man.version from sources",
+        "--manifest-tool",
+        default=None,
+        help="ds_plugin_modinfo_tool executable (writes its path to "
+        "$<CONFIG>/plugin_modinfo_tool_path.txt at configure time)",
     )
-    p.add_argument("--out-manifest", default=None, help="Partial manifest output path")
+    p.add_argument("--out-manifest", default=None, help="Partial catalogue output path")
     p.add_argument(
         "--out-zips-dir",
         default=None,
@@ -426,25 +443,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--build-config",
+        required=False,
         default=None,
         choices=list(BUILD_CONFIGS),
-        help="Build configuration stamp for meta + manifest slots "
-        "(default: inferred from the plugins dir path, else 'any').",
-    )
-    p.add_argument(
-        "--write-meta",
-        action="store_true",
-        help="Write plugin_*.meta.json beside each module",
+        help="Build configuration the installed modules were built for; every "
+        "package's modinfo.lua stamp must match it.",
     )
     return p
-
-
-def resolve_build_config(args: argparse.Namespace, plugins_dir: Path | None) -> str:
-    if args.build_config:
-        return args.build_config
-    if plugins_dir is not None:
-        return infer_build_config(plugins_dir)
-    return "any"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -455,9 +460,8 @@ def main(argv: list[str] | None = None) -> int:
             print("error: --merge requires --out", file=sys.stderr)
             return 2
         # When invoked as `--merge a b --out x`, nargs='*' captures a b.
-        # If user passes only `--merge` with no files, error.
         if len(args.merge) == 0:
-            print("error: --merge requires partial manifest paths", file=sys.stderr)
+            print("error: --merge requires partial catalogue paths", file=sys.stderr)
             return 2
         return merge_manifests(args)
 
@@ -467,6 +471,8 @@ def main(argv: list[str] | None = None) -> int:
         "repo": args.repo,
         "release_tag": args.release_tag,
         "mod_version": args.mod_version,
+        "manifest_tool": args.manifest_tool,
+        "build_config": args.build_config,
         "out_manifest": args.out_manifest,
     }
     missing = [k for k, v in required.items() if not v]
@@ -477,7 +483,6 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    args.build_config = resolve_build_config(args, Path(args.plugins_dir))
     return generate_partial(args)
 
 

@@ -16,19 +16,6 @@ namespace {
 using namespace ds::plugin;
 
 struct RenderAnglePlugin final : IPlugin {
-    PluginManifest man{};
-
-    RenderAnglePlugin() {
-        man.id = "render.angle";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        // After vbpool in former LoadGameModConfig sequence.
-        man.priority = 30;
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &ctx) const override {
 #ifdef _WIN32

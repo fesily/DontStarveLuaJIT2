@@ -70,14 +70,35 @@ ProviderV1 make_fake(FakeProvider &fake) {
     return provider;
 }
 
+// Every module commits its plugin object plus whatever it registers; the window
+// carries the package manifest projection. Each window needs its own id: a
+// published id can never be registered again.
+struct ProviderModulePlugin final : IPlugin {
+    bool can_load(const PluginContext &) const override { return true; }
+    void load(PluginContext &) override {}
+    void unload(PluginContext &) override {}
+};
+
+ProviderModulePlugin g_provider_module_plugin;
+
+PluginManifest next_module_manifest() {
+    static int counter = 0;
+    PluginManifest man;
+    man.id = "provider.module." + std::to_string(++counter);
+    man.version = "1.0.0";
+    man.phases = PluginPhase::EarlyNative;
+    return man;
+}
+
 // Mirrors DynamicPluginLoader: open, run init, end, then publish/discard.
 bool run_module(PluginHost &host, const ProviderV1 &provider, bool init_result) {
     bool ok = false;
-    host.begin_module_registration();
+    host.begin_module_registration(next_module_manifest(), false);
     ok = init_result ? host.register_signature_provider(&provider) : false;
+    host.register_plugin(&g_provider_module_plugin);
     host.end_module_registration();
     if (ok && init_result) {
-        host.publish_module_registration();
+        ok = host.publish_module_registration();
     } else {
         host.discard_module_registration();
     }
@@ -92,7 +113,8 @@ TEST_CASE("test_signature_provider_registration/window_and_versions") {
     REQUIRE_FALSE(host.register_signature_provider(&provider));
     REQUIRE_EQ(host.signature_provider_count(), 0);
 
-    host.begin_module_registration();
+    REQUIRE(host.begin_module_registration(next_module_manifest(), false));
+    host.register_plugin(&g_provider_module_plugin);
     auto wrong_size = provider;
     wrong_size.struct_size = sizeof(ProviderV1) - 8;
     REQUIRE_FALSE(host.register_signature_provider(&wrong_size));
@@ -120,7 +142,8 @@ TEST_CASE("test_signature_provider_registration/failed_init_publishes_nothing") 
     REQUIRE_EQ(host.signature_provider_count(), 0);
 
     // A staged provider from a failed module must not leak into the next one.
-    host.begin_module_registration();
+    REQUIRE(host.begin_module_registration(next_module_manifest(), false));
+    host.register_plugin(&g_provider_module_plugin);
     REQUIRE(host.register_signature_provider(&provider));
     host.end_module_registration();
     host.discard_module_registration();

@@ -230,10 +230,18 @@ TEST_CASE("test_dynamic_plugin_loader/duplicate_stem_across_roots") {
 // --- External module registration window (staged, all-or-nothing) ---------------
 namespace {
 
-struct WindowFixturePlugin : IPlugin {
+// The loader hands the projection it read out of the package's modinfo.lua to the
+// registration window; the plugin object carries behavior only.
+PluginManifest window_manifest(std::string id) {
     PluginManifest man;
-    explicit WindowFixturePlugin(std::string id) { man.id = std::move(id); }
-    const PluginManifest &manifest() const override { return man; }
+    man.id = std::move(id);
+    man.version = "1.0.0";
+    man.phases = PluginPhase::EarlyNative;
+    man.options.kind = OptionRuleKind::AlwaysOn;
+    return man;
+}
+
+struct WindowFixturePlugin : IPlugin {
     bool can_load(const PluginContext &) const override { return true; }
     void load(PluginContext &) override {}
     void unload(PluginContext &) override {}
@@ -254,6 +262,15 @@ bool export_present(const char *name) {
     return false;
 }
 
+size_t resolve_occurrences(PluginHost &host, const std::string &id) {
+    const ConfigView config;
+    PluginContext ctx{};
+    const auto resolved = host.resolve(config, ctx);
+    return static_cast<size_t>(std::count(resolved.enabled.begin(), resolved.enabled.end(), id)) +
+           static_cast<size_t>(std::count(resolved.disabled.begin(), resolved.disabled.end(), id)) +
+           static_cast<size_t>(std::count(resolved.failed.begin(), resolved.failed.end(), id));
+}
+
 bool resolve_has(PluginHost &host, const std::string &id) {
     const ConfigView config;
     PluginContext ctx{};
@@ -264,10 +281,10 @@ bool resolve_has(PluginHost &host, const std::string &id) {
 
 } // namespace
 
-TEST_CASE("test_dynamic_plugin_loader/external_window_accepts_exact_identity") {
+TEST_CASE("test_dynamic_plugin_loader/external_window_accepts_projected_identity") {
     PluginHost host;
-    WindowFixturePlugin plugin("vendor.window.ok");
-    host.begin_module_registration("vendor.window.ok");
+    WindowFixturePlugin plugin;
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.ok"), true));
     host.register_plugin(&plugin);
     REQUIRE(host.register_service("window.ok.service", &window_service_fn));
     const ds::plugin::GiType export_types[] = {ds::plugin::GiType::I32};
@@ -286,47 +303,42 @@ TEST_CASE("test_dynamic_plugin_loader/external_window_accepts_exact_identity") {
     REQUIRE(host.option_schema().find("window_ok_key") != nullptr);
 }
 
-TEST_CASE("test_dynamic_plugin_loader/external_window_rejects_wrong_identity") {
+// Two packages projecting the same id: the second window never opens, so the
+// module's init does not run and the first registration is never overwritten.
+TEST_CASE("test_dynamic_plugin_loader/duplicate_projection_id_rejects_second_window") {
     PluginHost host;
-    WindowFixturePlugin wrong("vendor.window.other");
-    host.begin_module_registration("vendor.window.expected");
-    host.register_plugin(&wrong);
-    REQUIRE(host.register_service("window.wrong.service", &window_service_fn));
-    ds::plugin::OptionSchemaEntry schema{};
-    schema.key = "window_wrong_key";
-    schema.type = ds::plugin::ConfigValueType::Bool;
-    REQUIRE(host.register_option_schema(std::move(schema)));
-    host.end_module_registration();
-    REQUIRE_FALSE(host.publish_module_registration());
-
-    REQUIRE_FALSE(resolve_has(host, "vendor.window.other"));
-    REQUIRE(ds::plugin::lookup_service("window.wrong.service") == nullptr);
-    REQUIRE(host.option_schema().find("window_wrong_key") == nullptr);
-
-    // The rejected id is not poisoned: a correct window can still publish it.
-    WindowFixturePlugin correct("vendor.window.expected");
-    host.begin_module_registration("vendor.window.expected");
-    host.register_plugin(&correct);
+    WindowFixturePlugin first;
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.expected"), true));
+    host.register_plugin(&first);
     host.end_module_registration();
     REQUIRE(host.publish_module_registration());
+    REQUIRE(resolve_has(host, "vendor.window.expected"));
+
+    WindowFixturePlugin second;
+    REQUIRE_FALSE(host.begin_module_registration(window_manifest("vendor.window.expected"), true));
+    // begin_module_registration closed the window: the second commit is ignored.
+    host.register_plugin(&second);
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+
+    REQUIRE_EQ(resolve_occurrences(host, "vendor.window.expected"), 1u);
     REQUIRE(resolve_has(host, "vendor.window.expected"));
 }
 
 TEST_CASE("test_dynamic_plugin_loader/external_window_requires_exactly_one_plugin") {
     PluginHost host;
-    WindowFixturePlugin first("vendor.window.one");
-    WindowFixturePlugin second("vendor.window.two");
-    host.begin_module_registration("vendor.window.one");
+    WindowFixturePlugin first;
+    WindowFixturePlugin second;
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.one"), true));
     host.register_plugin(&first);
     host.register_plugin(&second); // two commits -> conflict
     REQUIRE(host.register_service("window.two.service", &window_service_fn));
     host.end_module_registration();
     REQUIRE_FALSE(host.publish_module_registration());
     REQUIRE_FALSE(resolve_has(host, "vendor.window.one"));
-    REQUIRE_FALSE(resolve_has(host, "vendor.window.two"));
     REQUIRE(ds::plugin::lookup_service("window.two.service") == nullptr);
 
-    host.begin_module_registration("vendor.window.one");
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.one"), true));
     host.register_plugin(&first);
     host.end_module_registration();
     REQUIRE(host.publish_module_registration());
@@ -335,7 +347,7 @@ TEST_CASE("test_dynamic_plugin_loader/external_window_requires_exactly_one_plugi
 
 TEST_CASE("test_dynamic_plugin_loader/external_window_zero_plugins_rolls_back") {
     PluginHost host;
-    host.begin_module_registration("vendor.window.none");
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.none"), true));
     REQUIRE(host.register_service("window.none.service", &window_service_fn));
     host.end_module_registration();
     REQUIRE_FALSE(host.publish_module_registration());
@@ -347,8 +359,8 @@ TEST_CASE("test_dynamic_plugin_loader/external_window_conflict_keeps_previous_ow
     // A built-in module already owns this service (published outside any window).
     REQUIRE(ds::plugin::register_service("window.builtin.service", &window_service_fn));
 
-    WindowFixturePlugin plugin("vendor.window.conflict");
-    host.begin_module_registration("vendor.window.conflict");
+    WindowFixturePlugin plugin;
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.conflict"), true));
     host.register_plugin(&plugin);
     REQUIRE_FALSE(host.register_service("window.builtin.service", &window_service_fn));
     host.end_module_registration();
@@ -360,19 +372,23 @@ TEST_CASE("test_dynamic_plugin_loader/external_window_conflict_keeps_previous_ow
 
 TEST_CASE("test_dynamic_plugin_loader/builtin_window_keeps_immediate_registration") {
     PluginHost host;
-    WindowFixturePlugin plugin("vendor.builtin.direct");
-    host.begin_module_registration(); // nullptr expected id: built-in semantics
+    WindowFixturePlugin plugin;
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.builtin.direct"), false));
     host.register_plugin(&plugin);
-    // Visible before publish, exactly as before the external window existed.
-    REQUIRE(resolve_has(host, "vendor.builtin.direct"));
+    // Built-in semantics: schemas/services/exports are live during init ...
+    REQUIRE(host.register_service("window.builtin.direct.service", &window_service_fn));
+    REQUIRE(ds::plugin::lookup_service("window.builtin.direct.service") != nullptr);
+    // ... while the plugin entry appears only when the module commits successfully.
+    REQUIRE_FALSE(resolve_has(host, "vendor.builtin.direct"));
     host.end_module_registration();
     REQUIRE(host.publish_module_registration());
+    REQUIRE(resolve_has(host, "vendor.builtin.direct"));
 }
 
 TEST_CASE("test_dynamic_plugin_loader/external_window_discard_leaves_nothing") {
     PluginHost host;
-    WindowFixturePlugin plugin("vendor.window.discard");
-    host.begin_module_registration("vendor.window.discard");
+    WindowFixturePlugin plugin;
+    REQUIRE(host.begin_module_registration(window_manifest("vendor.window.discard"), true));
     host.register_plugin(&plugin);
     REQUIRE(host.register_service("window.discard.service", &window_service_fn));
     host.end_module_registration();
@@ -380,3 +396,133 @@ TEST_CASE("test_dynamic_plugin_loader/external_window_discard_leaves_nothing") {
     REQUIRE_FALSE(resolve_has(host, "vendor.window.discard"));
     REQUIRE(ds::plugin::lookup_service("window.discard.service") == nullptr);
 }
+
+// --- Loader gates over real module files ---------------------------------------
+
+namespace {
+
+const char *fixture_env(const char *name) {
+    const char *value = std::getenv(name);
+    if (value == nullptr || value[0] == '\0') {
+        FAIL("missing fixture module env var " << name << " (see tests/CMakeLists.txt)");
+        return "";
+    }
+    return value;
+}
+
+// package dir + module copy + manifest text; the module keeps the package stem as
+// its file name, exactly like a real package.
+fs::path make_package(const fs::path &root, const char *stem, const char *module_path,
+                      const std::string &modinfo) {
+    auto pkg = root / stem;
+    fs::create_directories(pkg);
+    const fs::path source(module_path);
+    auto module_name = fs::path(stem);
+    module_name += source.extension();
+    std::error_code ec;
+    fs::copy_file(source, pkg / module_name, fs::copy_options::overwrite_existing, ec);
+    REQUIRE_FALSE(ec);
+    std::ofstream(pkg / "modinfo.lua") << modinfo;
+    return pkg;
+}
+
+const char *kMinimalManifest = R"LUA(plugin_id = "loader.fixture.gate"
+version = "1.0.0"
+)LUA";
+
+const char *kAbi1Manifest = R"LUA(plugin_id = "loader.fixture.abi1"
+version = "1.0.0"
+native = { phases = "EarlyNative", priority = 10 }
+)LUA";
+
+const char *kCurrentAbiManifest = R"LUA(plugin_id = "loader.fixture.abi2"
+version = "1.0.0"
+native = { phases = "EarlyNative", priority = 10 }
+)LUA";
+
+bool skipped_with(const DynamicLoadReport &report, const char *reason) {
+    for (const auto &line : report.skipped) {
+        if (line.find(reason) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE("test_dynamic_plugin_loader/abi_mismatch_refuses_before_init") {
+    // The fixture declares ABI "1"; its init returns false, so `abi_mismatch`
+    // (not `init_failed`) proves the module never ran.
+    PluginHost host;
+    DynamicPluginLoader loader;
+    auto dir = temp_dir("ds_plugin_loader_abi1");
+    TempDirGuard guard{dir};
+    make_package(dir, "plugin_fixture_abi1", fixture_env("DS_LOADER_FIXTURE_ABI1"), kAbi1Manifest);
+    auto report = loader.load_directory(host, dir);
+    REQUIRE(report.loaded_modules.empty());
+    REQUIRE(skipped_with(report, "abi_mismatch"));
+    REQUIRE_FALSE(skipped_with(report, "init_failed"));
+}
+
+TEST_CASE("test_dynamic_plugin_loader/current_abi_runs_init") {
+    // Teeth for the case above: the same failing init with the current ABI does run.
+    PluginHost host;
+    DynamicPluginLoader loader;
+    auto dir = temp_dir("ds_plugin_loader_abi2");
+    TempDirGuard guard{dir};
+    make_package(dir, "plugin_fixture_abi2", fixture_env("DS_LOADER_FIXTURE_ABI2"),
+                 kCurrentAbiManifest);
+    auto report = loader.load_directory(host, dir);
+    REQUIRE(report.loaded_modules.empty());
+    REQUIRE(skipped_with(report, "init_failed"));
+    REQUIRE_FALSE(skipped_with(report, "abi_mismatch"));
+}
+
+TEST_CASE("test_dynamic_plugin_loader/manifest_without_native_is_not_mapped") {
+    PluginHost host;
+    DynamicPluginLoader loader;
+    auto dir = temp_dir("ds_plugin_loader_no_native");
+    TempDirGuard guard{dir};
+    make_package(dir, "plugin_fixture_gate", fixture_env("DS_LOADER_FIXTURE_ABI2"),
+                 kMinimalManifest);
+    auto report = loader.load_directory(host, dir);
+    REQUIRE(report.loaded_modules.empty());
+    REQUIRE(skipped_with(report, "modinfo:missing_native"));
+    REQUIRE_FALSE(skipped_with(report, "init_failed"));
+}
+
+TEST_CASE("test_dynamic_plugin_loader/duplicate_id_is_rejected_before_init") {
+    // A package whose projected id is already registered must not run its init and
+    // must not touch what the existing owner registered.
+    PluginHost host;
+    WindowFixturePlugin owner;
+    REQUIRE(host.begin_module_registration(window_manifest("loader.fixture.abi2"), false));
+    host.register_plugin(&owner);
+    REQUIRE(host.register_service("loader.fixture.owner.service", &window_service_fn));
+    host.end_module_registration();
+    REQUIRE(host.publish_module_registration());
+    REQUIRE(resolve_has(host, "loader.fixture.abi2"));
+
+    DynamicPluginLoader loader;
+    auto dir = temp_dir("ds_plugin_loader_dup_id");
+    TempDirGuard guard{dir};
+    const auto module = make_package(dir, "plugin_fixture_dup",
+                                     fixture_env("DS_LOADER_FIXTURE_ABI2"), kCurrentAbiManifest);
+    std::string reason;
+    const auto module_name = module / (std::string("plugin_fixture_dup") +
+#if defined(_WIN32)
+                                       ".dll"
+#else
+                                       ".so"
+#endif
+    );
+    REQUIRE_FALSE(loader.load_module_path(host, module_name, "plugin_fixture_dup",
+                                          window_manifest("loader.fixture.abi2"), false, &reason));
+    // The fixture's init returns false, so anything but registration_rejected would
+    // mean the module ran.
+    REQUIRE_EQ(reason, "registration_rejected");
+    REQUIRE(ds::plugin::lookup_service("loader.fixture.owner.service") != nullptr);
+    REQUIRE_EQ(resolve_occurrences(host, "loader.fixture.abi2"), 1u);
+}
+

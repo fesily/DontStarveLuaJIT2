@@ -21,7 +21,7 @@ priority = 40
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "network.rpc"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative in C++ projection
+phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
 depends = {}
 soft_depends = {}
 conflicts = {}
@@ -41,4 +41,11 @@ configuration_options = {
         disabled_by = disable_by_non_win,
         host_gate = true,
     },
+}
+
+native = {
+    phases = "EarlyNative",
+    priority = 40,
+    support_reload = false,
+    option_rule = "host_gate",
 }

@@ -219,7 +219,14 @@ std::vector<std::string> list_plugin_packages_in(const std::filesystem::path &di
         if (stem.rfind("plugin_", 0) != 0) {
             continue;
         }
+        // A package needs both faces to belong to the Lua host registry: ability to
+        // describe itself (modinfo.lua) and a lifecycle entry (modmain.lua). A
+        // native-only package is loaded by DynamicPluginLoader alone and must stay
+        // out of this list.
         if (!std::filesystem::is_regular_file(it->path() / "modinfo.lua", probe_ec)) {
+            continue;
+        }
+        if (!std::filesystem::is_regular_file(it->path() / "modmain.lua", probe_ec)) {
             continue;
         }
         out.push_back(stem);

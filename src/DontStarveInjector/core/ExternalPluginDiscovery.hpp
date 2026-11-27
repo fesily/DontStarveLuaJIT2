@@ -26,10 +26,10 @@ struct ExternalDiscoverReport {
 };
 
 // Optional test seam: if set, called instead of real LoadLibrary path.
-// `stem` and `expected_plugin_id` come from C (never the module file name).
+// `stem` comes from C (never the module file name) and `manifest` is the native
+// projection already parsed out of the reviewed root modinfo.lua.
 using ExternalModuleLoadFn = std::function<bool(const std::filesystem::path &module_path,
-                                                std::string_view stem,
-                                                std::string_view expected_plugin_id,
+                                                std::string_view stem, PluginManifest manifest,
                                                 std::string *skip_reason)>;
 
 // Startup (EarlyNative) admission: one external mod == one plugin rooted at the

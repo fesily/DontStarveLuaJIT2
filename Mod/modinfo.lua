@@ -103,18 +103,6 @@ configuration_options = {
         options = toggle,
         default = true,
     },
-    {
-        name = "NetworkOptEntity",
-        label = translate({ en = "Network Entity Optimizations", zh = "网络实体优化" }),
-        hover = translate({
-            en = "Optimize network entity transmission, out-of-order sending of entities, may have unexpected situations",
-            zh = "优化网络实体传输, 并行发送实体, 可能导致意外的情况"
-        }),
-        options = toggle,
-        default = true,
-        disabled_value = false,
-        disabled_by = disable_by_non_win,
-    },
     AddSection(translate({ en = "JitOptions", zh = "JIT选项" })),
     {
         name = "EnabledJIT",
@@ -307,6 +295,17 @@ configuration_options = {
         },
         default = "off",
         host_gate = "any_of",
+    },
+    AddSection("Network Entity"),
+    {
+        name = "NetworkOptEntity",
+        label = translate({ en = "Network Entity Optimizations", zh = "网络实体优化" }),
+        hover = translate({ en = "Optimize network entity transmission, out-of-order sending of entities, may have unexpected situations", zh = "优化网络实体传输, 并行发送实体, 可能导致意外的情况" }),
+        options = toggle,
+        default = true,
+        disabled_by = disable_by_non_win,
+        disabled_value = false,
+        host_gate = true,
     },
     AddSection("Network RPC"),
     {

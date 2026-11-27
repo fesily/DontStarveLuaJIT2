@@ -19,23 +19,6 @@ namespace {
 using namespace ds::plugin;
 
 struct SimLagcompPlugin final : IPlugin {
-    PluginManifest man{};
-
-    SimLagcompPlugin() {
-        man.id = "sim.lagcomp";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        // Hard: service + plugin-id (topo + Failed propagation if core.vm fails).
-        man.depends = {"core.vm"};
-        man.requires_services = {"ds_core_vm_get_game_lua_context"};
-        // Inventory priority 60 (with network.sim / save.fork).
-        man.priority = 60;
-        man.options.kind = OptionRuleKind::AllOf;
-        man.options.keys = {std::string{ds::config::keys::kEnableLagCompensation}};
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &ctx) const override {
 #ifdef _WIN32

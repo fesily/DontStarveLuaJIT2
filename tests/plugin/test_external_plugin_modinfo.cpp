@@ -1,4 +1,4 @@
-#include "core/ExternalPluginModinfo.hpp"
+#include "core/PluginModinfo.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -29,9 +29,9 @@ fs::path write_modinfo(const fs::path &mod_root, const std::string &body) {
     return p;
 }
 
-ExternalPluginModinfo parse_body(const char *dir, const std::string &body) {
+PluginModinfo parse_body(const char *dir, const std::string &body) {
     auto root = make_temp_dir(dir);
-    return parse_external_plugin_modinfo(write_modinfo(root, body));
+    return parse_plugin_modinfo(write_modinfo(root, body));
 }
 
 } // namespace
@@ -40,12 +40,12 @@ TEST_CASE("test_external_plugin_modinfo/missing_file") {
     auto missing = fs::temp_directory_path() / "ds_external_modinfo_missing" / "modinfo.lua";
     std::error_code ec;
     fs::remove_all(missing.parent_path(), ec);
-    auto info = parse_external_plugin_modinfo(missing);
+    auto info = parse_plugin_modinfo(missing);
     REQUIRE_FALSE(info.ok);
     REQUIRE_FALSE(info.luajit_plugin_pack);
     REQUIRE(info.plugin_id.empty());
     REQUIRE_EQ(info.parse_error, "open_failed");
-    REQUIRE_FALSE(external_plugin_trust_ok(info));
+    REQUIRE_FALSE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/no_marker") {
@@ -57,7 +57,7 @@ description = "no pack marker"
     REQUIRE_FALSE(info.luajit_plugin_pack);
     REQUIRE(info.plugin_id.empty());
     REQUIRE(info.parse_error.empty());
-    REQUIRE_FALSE(external_plugin_trust_ok(info));
+    REQUIRE_FALSE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/valid_marker_and_id") {
@@ -65,6 +65,7 @@ TEST_CASE("test_external_plugin_modinfo/valid_marker_and_id") {
 luajit_plugin_pack = true
 plugin_id = "vendor.x"
 client_only_mod = true
+version = "1.0.0"
 name = "Trusted Pack"
 )lua");
     REQUIRE(info.ok);
@@ -72,7 +73,7 @@ name = "Trusted Pack"
     REQUIRE_EQ(info.plugin_id, "vendor.x");
     REQUIRE(info.client_only_mod);
     REQUIRE(info.parse_error.empty());
-    REQUIRE(external_plugin_trust_ok(info));
+    REQUIRE(plugin_pack_trust_ok(info));
     REQUIRE_EQ(external_pack_stem(info.plugin_id), "vendor_x");
 }
 
@@ -80,20 +81,22 @@ TEST_CASE("test_external_plugin_modinfo/string_marker_is_not_opt_in") {
     auto info = parse_body("ds_external_modinfo_fakemarker", R"lua(
 luajit_plugin_pack = "true"
 plugin_id = "vendor.x"
+version = "1.0.0"
 )lua");
     REQUIRE(info.ok);
     REQUIRE_FALSE(info.luajit_plugin_pack);
-    REQUIRE_FALSE(external_plugin_trust_ok(info));
+    REQUIRE_FALSE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/client_only_defaults_false") {
     auto info = parse_body("ds_external_modinfo_clientonly", R"lua(
 luajit_plugin_pack = true
 plugin_id = "vendor.shared"
+version = "1.0.0"
 )lua");
     REQUIRE(info.ok);
     REQUIRE_FALSE(info.client_only_mod);
-    REQUIRE(external_plugin_trust_ok(info));
+    REQUIRE(plugin_pack_trust_ok(info));
     REQUIRE_FALSE(plugin_id_is_safe(std::string(97, 'a')));
 }
 
@@ -113,10 +116,13 @@ TEST_CASE("test_external_plugin_modinfo/non_string_plugin_id_ignored") {
 luajit_plugin_pack = true
 plugin_id = 12345
 )lua");
-    REQUIRE(info.ok);
+    // The marker declares "this is a plugin package", so the shared identity must
+    // be complete: an absent id rejects the manifest.
+    REQUIRE_FALSE(info.ok);
     REQUIRE(info.luajit_plugin_pack);
     REQUIRE(info.plugin_id.empty());
-    REQUIRE_FALSE(external_plugin_trust_ok(info));
+    REQUIRE_EQ(info.parse_error, "plugin_id: missing");
+    REQUIRE_FALSE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/throw_in_modinfo") {
@@ -126,7 +132,7 @@ luajit_plugin_pack = true
 plugin_id = "never.reached"
 )lua");
     REQUIRE_FALSE(info.ok);
-    REQUIRE_FALSE(external_plugin_trust_ok(info));
+    REQUIRE_FALSE(plugin_pack_trust_ok(info));
     REQUIRE_FALSE(info.parse_error.empty());
 }
 
@@ -137,7 +143,7 @@ plugin_id = "vendor.thenet"
 TheNet:GetIsServer()
 )lua");
     REQUIRE_FALSE(info.ok);
-    REQUIRE_FALSE(external_plugin_trust_ok(info));
+    REQUIRE_FALSE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/pure_helpers_allowed") {
@@ -146,19 +152,21 @@ local parts = {}
 table.insert(parts, "vendor")
 table.insert(parts, string.format("%s", "feature"))
 luajit_plugin_pack = true
+version = "1.0.0"
 plugin_id = parts[1] .. "." .. parts[2]
 if math.floor(2.5) ~= 2 then plugin_id = "bad.math" end
 )lua");
     REQUIRE(info.ok);
     REQUIRE(info.luajit_plugin_pack);
     REQUIRE_EQ(info.plugin_id, "vendor.feature");
-    REQUIRE(external_plugin_trust_ok(info));
+    REQUIRE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/string_dump_and_pcall_unavailable") {
     auto dump = parse_body("ds_external_modinfo_dump", R"lua(
 luajit_plugin_pack = true
 plugin_id = "vendor.x"
+version = "1.0.0"
 if string.dump ~= nil then
   plugin_id = "vendor.leak"
 end
@@ -213,7 +221,7 @@ TEST_CASE("test_external_plugin_modinfo/no_file_side_effects") {
         out << "local f = io.open([[" << sentinel.generic_string() << "]], 'w')\n"
                "if f then f:write('x'); f:close() end\n";
     }
-    auto info = parse_external_plugin_modinfo(
+    auto info = parse_plugin_modinfo(
         write_modinfo(root, "dofile([[" + payload.generic_string() + "]])\n"));
     REQUIRE_FALSE(info.ok);
     REQUIRE_FALSE(fs::exists(sentinel));
@@ -223,10 +231,11 @@ TEST_CASE("test_external_plugin_modinfo/folder_name_available") {
     auto info = parse_body("ds_external_modinfo_folder", R"lua(
 luajit_plugin_pack = true
 plugin_id = "vendor." .. tostring(folder_name)
+version = "1.0.0"
 )lua");
     REQUIRE(info.ok);
     REQUIRE_EQ(info.plugin_id.find("vendor."), 0);
-    REQUIRE(external_plugin_trust_ok(info));
+    REQUIRE(plugin_pack_trust_ok(info));
 }
 
 TEST_CASE("test_external_plugin_modinfo/enabled_mod_table_filters") {
@@ -288,4 +297,239 @@ TEST_CASE("test_external_plugin_modinfo/enabled_mod_table_rejects_bad_chunks") {
                                               EnabledEntryFilter::ClientIndexEntry, &error);
     REQUIRE(not_a_table.empty());
     REQUIRE_EQ(error, "result_not_table");
+}
+
+// --- Shared manifest contract: identity, native face, option gate ---------------
+
+TEST_CASE("test_external_plugin_modinfo/identity_requires_version") {
+    auto no_version = parse_body("ds_modinfo_no_version", R"lua(
+plugin_id = "vendor.noversion"
+)lua");
+    REQUIRE_FALSE(no_version.ok);
+    REQUIRE_EQ(no_version.parse_error, "version: missing");
+
+    // A plain DST mod may carry only a version: it declares no plugin identity.
+    auto plain = parse_body("ds_modinfo_plain_version", R"lua(
+name = "Plain Mod"
+version = "2.1.0"
+)lua");
+    REQUIRE(plain.ok);
+    REQUIRE(plain.plugin_id.empty());
+    REQUIRE_EQ(plain.version, "2.1.0");
+    REQUIRE_FALSE(plain.native.has_value());
+    REQUIRE_FALSE(plugin_pack_trust_ok(plain));
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_face_projected") {
+    auto info = parse_body("ds_modinfo_native", R"lua(
+plugin_id = "network.sim"
+version = "1.0.0"
+priority = 60
+support_reload = true
+native = {
+    phases = "EarlyNative",
+    depends = { "core.vm" },
+    soft_depends = { "network.rpc" },
+    conflicts = { "network.legacy" },
+    requires_services = { "ds_core_vm_get_game_lua_context" },
+    soft_requires_services = { "ds_register_lua_event_listener" },
+}
+)lua");
+    REQUIRE(info.ok);
+    REQUIRE(info.native.has_value());
+    const auto &man = *info.native;
+    // Identity comes from the shared top-level fields, never from the native table.
+    REQUIRE_EQ(man.id, "network.sim");
+    REQUIRE_EQ(man.version, "1.0.0");
+    REQUIRE(man.phases == PluginPhase::EarlyNative);
+    REQUIRE(man.support_reload);
+    REQUIRE_EQ(man.priority, 60);
+    REQUIRE_EQ(man.depends.size(), 1);
+    REQUIRE_EQ(man.depends[0], "core.vm");
+    REQUIRE_EQ(man.soft_depends[0], "network.rpc");
+    REQUIRE_EQ(man.conflicts[0], "network.legacy");
+    REQUIRE_EQ(man.requires_services[0], "ds_core_vm_get_game_lua_context");
+    REQUIRE_EQ(man.soft_requires_services[0], "ds_register_lua_event_listener");
+    REQUIRE(man.options.kind == OptionRuleKind::AlwaysOn);
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_phase_must_be_early_native") {
+    auto info = parse_body("ds_modinfo_native_phase", R"lua(
+plugin_id = "render.vbpool"
+version = "1.0.0"
+native = { phases = "AfterModMain" }
+)lua");
+    REQUIRE_FALSE(info.ok);
+    REQUIRE_EQ(info.parse_error, "native.phases: unsupported native phase");
+    REQUIRE_FALSE(info.native.has_value());
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_priority_inheritance") {
+    // DST's own `priority = 2e53` cannot be an int: fall back to 100.
+    auto huge = parse_body("ds_modinfo_native_prio_huge", R"lua(
+plugin_id = "render.shadow"
+version = "1.0.0"
+priority = 2e53
+native = { phases = "EarlyNative" }
+)lua");
+    REQUIRE(huge.ok);
+    REQUIRE_EQ(huge.native->priority, 100);
+
+    auto inherited = parse_body("ds_modinfo_native_prio_inherit", R"lua(
+plugin_id = "render.shadow"
+version = "1.0.0"
+priority = 50
+native = { phases = "EarlyNative" }
+)lua");
+    REQUIRE(inherited.ok);
+    REQUIRE_EQ(inherited.native->priority, 50);
+
+    auto overridden = parse_body("ds_modinfo_native_prio_override", R"lua(
+plugin_id = "render.shadow"
+version = "1.0.0"
+priority = 50
+native = { phases = "EarlyNative", priority = 35 }
+)lua");
+    REQUIRE(overridden.ok);
+    REQUIRE_EQ(overridden.native->priority, 35);
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_option_rule_from_host_gate_rows") {
+    auto info = parse_body("ds_modinfo_native_gate_rows", R"lua(
+plugin_id = "network.rpc"
+version = "1.0.0"
+configuration_options = {
+    AddSection(translate({ en = "Network" })),
+    { name = "NetworkOpt", host_gate = true },
+    { name = "OtherOpt" },
+    { name = "ClientPing", host_gate = "all_of" },
+}
+native = { phases = "EarlyNative", option_rule = "host_gate" }
+)lua");
+    REQUIRE(info.ok);
+    const auto &rule = info.native->options;
+    REQUIRE(rule.kind == OptionRuleKind::AllOf);
+    REQUIRE_EQ(rule.keys.size(), 2);
+    REQUIRE_EQ(rule.keys[0], "NetworkOpt");
+    REQUIRE_EQ(rule.keys[1], "ClientPing");
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_option_rule_rejections") {
+    auto no_gate = parse_body("ds_modinfo_native_gate_none", R"lua(
+plugin_id = "save.fork"
+version = "1.0.0"
+configuration_options = { { name = "EnableForkSave" } }
+native = { phases = "EarlyNative", option_rule = "host_gate" }
+)lua");
+    REQUIRE_FALSE(no_gate.ok);
+    REQUIRE_EQ(no_gate.parse_error, "native.option_rule: host_gate without gated option");
+
+    auto mixed = parse_body("ds_modinfo_native_gate_mixed", R"lua(
+plugin_id = "save.fork"
+version = "1.0.0"
+configuration_options = {
+    { name = "A", host_gate = true },
+    { name = "B", host_gate = "any_of" },
+}
+native = { phases = "EarlyNative", option_rule = "host_gate" }
+)lua");
+    REQUIRE_FALSE(mixed.ok);
+    REQUIRE_EQ(mixed.parse_error, "native.option_rule: host_gate mixes all_of and any_of");
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_option_rule_explicit") {
+    auto all_of = parse_body("ds_modinfo_native_rule_allof", R"lua(
+plugin_id = "render.vbpool"
+version = "1.0.0"
+native = { phases = "EarlyNative", option_rule = { all_of = { "EnableVBPool" } } }
+)lua");
+    REQUIRE(all_of.ok);
+    REQUIRE(all_of.native->options.kind == OptionRuleKind::AllOf);
+    REQUIRE_EQ(all_of.native->options.keys[0], "EnableVBPool");
+
+    auto any_of = parse_body("ds_modinfo_native_rule_anyof", R"lua(
+plugin_id = "debug.profiler"
+version = "1.0.0"
+native = { phases = "EarlyNative", option_rule = { any_of = { "EnableProfiler", "EnableTracy" } } }
+)lua");
+    REQUIRE(any_of.ok);
+    REQUIRE(any_of.native->options.kind == OptionRuleKind::AnyOf);
+    REQUIRE_EQ(any_of.native->options.keys.size(), 2);
+
+    auto string_eq = parse_body("ds_modinfo_native_rule_eq", R"lua(
+plugin_id = "custom.eq"
+version = "1.0.0"
+native = {
+    phases = "EarlyNative",
+    option_rule = { string_eq = { key = "LuaVmType", value = "lua51" } },
+}
+)lua");
+    REQUIRE(string_eq.ok);
+    REQUIRE(string_eq.native->options.kind == OptionRuleKind::StringEq);
+    REQUIRE_EQ(string_eq.native->options.pred_key, "LuaVmType");
+    REQUIRE_EQ(string_eq.native->options.pred_expected, "lua51");
+
+    auto two_conditions = parse_body("ds_modinfo_native_rule_two", R"lua(
+plugin_id = "custom.two"
+version = "1.0.0"
+native = {
+    phases = "EarlyNative",
+    option_rule = { all_of = { "A" }, any_of = { "B" } },
+}
+)lua");
+    REQUIRE_FALSE(two_conditions.ok);
+    REQUIRE_EQ(two_conditions.parse_error, "native.option_rule: exactly one condition required");
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_arrays_must_be_dense") {
+    auto hole = parse_body("ds_modinfo_native_hole", R"lua(
+plugin_id = "custom.hole"
+version = "1.0.0"
+-- holes and non-sequence keys are not "an array of strings"
+native = { phases = "EarlyNative", depends = { [1] = "a", [3] = "c" } }
+)lua");
+    REQUIRE_FALSE(hole.ok);
+    REQUIRE_EQ(hole.parse_error, "native.depends: expected dense array of strings");
+
+    auto not_array = parse_body("ds_modinfo_native_notarray", R"lua(
+plugin_id = "custom.notarray"
+version = "1.0.0"
+native = { phases = "EarlyNative", depends = "core.vm" }
+)lua");
+    REQUIRE_FALSE(not_array.ok);
+    REQUIRE_EQ(not_array.parse_error, "native.depends: expected array of strings");
+}
+
+TEST_CASE("test_external_plugin_modinfo/builtin_manifest_helpers_available") {
+    // The manifests shipped in src/DontStarveInjector/plugins use the DST helper
+    // set at top level; the parser env must provide it.
+    auto info = parse_body("ds_modinfo_helpers", R"lua(
+plugin_id = "network.stats"
+version = "1.0.0"
+configuration_options = {
+    AddSection(translate({ en = "Network" }), translate({ en = "hover" })),
+    {
+        name = "EnableClientPing",
+        label = translate({ en = "Client ping", zh = "客户端延迟" }),
+        options = toggle,
+        default = true,
+        disabled_by = disable_by_non_x64,
+        host_gate = true,
+    },
+}
+)lua");
+    REQUIRE(info.ok);
+    REQUIRE(info.native.has_value() == false);   // no native table in this manifest
+}
+
+TEST_CASE("test_external_plugin_modinfo/build_config_captured") {
+    auto info = parse_body("ds_modinfo_build_config", R"lua(
+plugin_id = "core.vm"
+version = "0.2.0"
+native = { phases = "EarlyNative" }
+plugin_build_config = "RelWithDebInfo"
+)lua");
+    REQUIRE(info.ok);
+    REQUIRE(info.build_config.has_value());
+    REQUIRE_EQ(*info.build_config, "RelWithDebInfo");
 }

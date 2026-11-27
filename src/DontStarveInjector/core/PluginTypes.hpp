@@ -124,9 +124,12 @@ struct PluginManifest {
     OptionRule options{};
 };
 
+// Plugin object committed by a module. Identity, phases, dependencies, priority
+// and the option gate all come from the package manifest (`modinfo.lua`) the
+// loader hands to PluginHost::begin_module_registration; the object only carries
+// behavior.
 struct IPlugin {
     virtual ~IPlugin() = default;
-    virtual const PluginManifest &manifest() const = 0;
     virtual bool can_load(const PluginContext &) const = 0;
     virtual void load(PluginContext &) = 0;
     virtual void unload(PluginContext &) = 0;

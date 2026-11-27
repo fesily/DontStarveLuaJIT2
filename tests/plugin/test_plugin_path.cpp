@@ -277,17 +277,24 @@ TEST_CASE("test_plugin_path/missing_root_does_not_crash") {
 TEST_CASE("test_plugin_path/list_plugin_packages") {
     auto dir = make_temp("ds_plugin_list_pkgs");
     TempDirGuard dir_cleanup(dir);
-    // Lua-face package: plugin_* dir with modinfo.lua.
+    // Lua-face package: plugin_* dir with modinfo.lua AND modmain.lua.
     fs::create_directories(dir / "plugin_c");
     std::ofstream(dir / "plugin_c" / "modinfo.lua") << "--";
+    std::ofstream(dir / "plugin_c" / "modmain.lua") << "--";
     fs::create_directories(dir / "plugin_a");
     std::ofstream(dir / "plugin_a" / "modinfo.lua") << "--";
-    // Native-only package dir (no modinfo.lua) → not a Lua face.
+    std::ofstream(dir / "plugin_a" / "modmain.lua") << "--";
+    // Native-only package dir (manifest but no Lua entry) → not a Lua face.
+    fs::create_directories(dir / "plugin_native");
+    std::ofstream(dir / "plugin_native" / "modinfo.lua") << "--";
+    std::ofstream(dir / "plugin_native" / "plugin_native.so") << "x";
+    // Manifest-only dir: no modinfo.lua → not a Lua face.
     fs::create_directories(dir / "plugin_b");
     std::ofstream(dir / "plugin_b" / "plugin_b.dll") << "x";
     // Non-plugin dir with a modinfo → ignored.
     fs::create_directories(dir / "not_a_plugin");
     std::ofstream(dir / "not_a_plugin" / "modinfo.lua") << "--";
+    std::ofstream(dir / "not_a_plugin" / "modmain.lua") << "--";
     // Stray files are not packages.
     std::ofstream(dir / "plugin_flat.dll") << "x";
 
@@ -306,6 +313,7 @@ TEST_CASE("test_plugin_path/list_packages_utf8_roundtrip") {
     auto package = dir / fs::path(u8"plugin_\u6d4b\u8bd5");
     fs::create_directories(package);
     std::ofstream(package / "modinfo.lua") << "--";
+    std::ofstream(package / "modmain.lua") << "--";
 
     auto pkgs = list_plugin_packages(ds::util::path_to_utf8(dir));
     REQUIRE_EQ(pkgs.size(), 1);
@@ -318,6 +326,7 @@ TEST_CASE("test_plugin_path/list_installed_plugin_packages_fallback") {
     TempDirGuard mod_cleanup(mod_root);
     fs::create_directories(mod_root / "plugins" / "plugin_fps_render");
     std::ofstream(mod_root / "plugins" / "plugin_fps_render" / "modinfo.lua") << "--";
+    std::ofstream(mod_root / "plugins" / "plugin_fps_render" / "modmain.lua") << "--";
     clear_root_state();
     set_injector_module_dir_for_test(mod_root);
 
@@ -339,8 +348,10 @@ TEST_CASE("test_plugin_path/installed_packages_prefer_native_root") {
     TempDirGuard hint_cleanup(hint);
     fs::create_directories(native / "plugins" / "plugin_native_only");
     std::ofstream(native / "plugins" / "plugin_native_only" / "modinfo.lua") << "--";
+    std::ofstream(native / "plugins" / "plugin_native_only" / "modmain.lua") << "--";
     fs::create_directories(hint / "plugins" / "plugin_hint_only");
     std::ofstream(hint / "plugins" / "plugin_hint_only" / "modinfo.lua") << "--";
+    std::ofstream(hint / "plugins" / "plugin_hint_only" / "modmain.lua") << "--";
     clear_root_state();
     set_injector_module_dir_for_test(native);
 
@@ -358,6 +369,7 @@ TEST_CASE("test_plugin_path/installed_packages_use_hint_without_root") {
     TempDirGuard hint_cleanup(hint);
     fs::create_directories(hint / "plugins" / "plugin_hint_only");
     std::ofstream(hint / "plugins" / "plugin_hint_only" / "modinfo.lua") << "--";
+    std::ofstream(hint / "plugins" / "plugin_hint_only" / "modmain.lua") << "--";
     clear_root_state();
     set_injector_module_dir_for_test(native); // no plugins/ child
 

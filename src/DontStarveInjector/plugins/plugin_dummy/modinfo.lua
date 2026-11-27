@@ -1,4 +1,8 @@
--- Built-in fixture: this package is one plugin (debug.dummy).
+-- plugins/plugin_dummy/modinfo.lua
+-- Native-only smoke fixture: one package == one plugin (debug.dummy).
+-- No Lua face, so it is never part of the Lua host registry.
+
+-- Engine-required / compatibility (DST InitializeModInfo)
 name = "LuaJIT Plugin Dummy"
 description = "Built-in fixture: one package == one plugin (debug.dummy)."
 author = "fesil"
@@ -13,17 +17,17 @@ client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
 
-priority = 1000
-
--- Marker only: "this package is a plugin". It carries no identity; plugin_dummy
--- keeps it so plugins/init.lua does not load it into its own registry (legacy
--- fixture usage, see docs/plugin-system.md).
-luajit_plugin_pack = true
+-- Shared plugin fields (no Lua face in this package).
 plugin_id = "debug.dummy"
-
 phases = "AfterModMain"
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
--- No options: treated as always eligible when pack is enabled
+priority = 1000
+
+native = {
+    phases = "EarlyNative",
+    priority = 1000,
+    support_reload = false,
+}

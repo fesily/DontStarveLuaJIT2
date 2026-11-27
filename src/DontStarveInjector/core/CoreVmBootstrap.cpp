@@ -1,5 +1,7 @@
 #include "CoreVmBootstrap.hpp"
 #include "PackagedModule.hpp"
+#include "PluginModinfo.hpp"
+#include "PluginModuleAbi.hpp"
 #include "PluginPath.hpp"
 #include "util/ModulePath.hpp"
 #include "util/PathText.hpp"
@@ -43,44 +45,70 @@ constexpr const char *kCoreVmModuleName = "plugin_core_vm.so";
 
 constexpr const char *kRunExportName = "ds_core_vm_run_signature_and_replace";
 
+// A core.vm module is only usable from a package whose own manifest declares the
+// native face: the package root is the single source of identity, exactly as for
+// every other plugin module.
+bool package_declares_core_vm(const std::filesystem::path &package_dir) {
+    const auto info = ds::plugin::parse_plugin_modinfo(package_dir / "modinfo.lua");
+    if (!info.ok) {
+        std::fprintf(stderr, "[core.vm] candidate rejected (%s): %s\n",
+                     info.parse_error.c_str(), ds::util::path_to_utf8(package_dir).c_str());
+        return false;
+    }
+    if (!info.native.has_value() || info.native->id != "core.vm") {
+        std::fprintf(stderr, "[core.vm] candidate rejected (no core.vm native manifest): %s\n",
+                     ds::util::path_to_utf8(package_dir).c_str());
+        return false;
+    }
+    return true;
+}
+
 void *load_core_vm_from_search_dirs() {
     for (const auto &dir : ds::plugin::default_plugin_search_dirs()) {
-        // Package layout: plugins/plugin_core_vm/plugin_core_vm.dll
-        // Migration: also accept flat plugins/plugin_core_vm.dll
-        const std::filesystem::path candidates[] = {
-            dir / "plugin_core_vm" / kCoreVmModuleName,
-            dir / kCoreVmModuleName,
-        };
-        for (const auto &path : candidates) {
-            (void)ds::plugin::configure_plugin_dll_search({path.parent_path()});
-            // Workshop layout ships "plugin_core_vm.dll.pkg" only (see PackagedModule.hpp).
-            if (!ds::packaged::exists_or_materialize(path)) {
-                continue;
-            }
-#if defined(_WIN32)
-            const UINT prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX | SEM_NOGPFAULTERRORBOX);
-            SetLastError(0);
-            HMODULE handle = LoadLibraryExW(path.wstring().c_str(), nullptr,
-                                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                                LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
-                                                LOAD_LIBRARY_SEARCH_USER_DIRS);
-            if (!handle) {
-                SetLastError(0);
-                handle = LoadLibraryW(path.wstring().c_str());
-            }
-            SetErrorMode(prev);
-            if (handle) {
-                return static_cast<void *>(handle);
-            }
-#else
-            // RTLD_LOCAL: see DynamicPluginLoader::load_library — core.vm must not
-            // enter the global symbol scope either (it is found by name through
-            // ModulePath enumeration, and by handle everywhere else).
-            if (void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {
-                return h;
-            }
-#endif
+        // Package layout only: plugins/plugin_core_vm/plugin_core_vm.dll
+        const auto package_dir = dir / "plugin_core_vm";
+        if (!package_declares_core_vm(package_dir)) {
+            continue;
         }
+        const auto path = package_dir / kCoreVmModuleName;
+        (void)ds::plugin::configure_plugin_dll_search({package_dir});
+        // Workshop layout ships "plugin_core_vm.dll.pkg" only (see PackagedModule.hpp).
+        if (!ds::packaged::exists_or_materialize(path)) {
+            continue;
+        }
+#if defined(_WIN32)
+        const UINT prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX | SEM_NOGPFAULTERRORBOX);
+        SetLastError(0);
+        HMODULE handle = LoadLibraryExW(path.wstring().c_str(), nullptr,
+                                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
+                                            LOAD_LIBRARY_SEARCH_USER_DIRS);
+        if (!handle) {
+            SetLastError(0);
+            handle = LoadLibraryW(path.wstring().c_str());
+        }
+        SetErrorMode(prev);
+        void *loaded = static_cast<void *>(handle);
+#else
+        // RTLD_LOCAL: see DynamicPluginLoader::load_library — core.vm must not
+        // enter the global symbol scope either (it is found by name through
+        // ModulePath enumeration, and by handle everywhere else).
+        void *loaded = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (loaded == nullptr) {
+            continue;
+        }
+        if (!ds::plugin::module_abi_matches(loaded)) {
+            std::fprintf(stderr, "[core.vm] abi_mismatch (need %s): %s\n",
+                         DS_PLUGIN_ABI_VERSION, ds::util::path_to_utf8(path).c_str());
+#if defined(_WIN32)
+            FreeLibrary(static_cast<HMODULE>(loaded));
+#else
+            dlclose(loaded);
+#endif
+            continue;
+        }
+        return loaded;
     }
     return nullptr;
 }
@@ -138,6 +166,13 @@ bool EnsureCoreVmModuleLoaded() {
             return;
         }
         void *h = ensure_handle_locked();
+        // Both an already-mapped handle and a freshly mapped one must declare the
+        // current module ABI before the module is treated as present.
+        if (h != nullptr && !ds::plugin::module_abi_matches(h)) {
+            std::fprintf(stderr, "[core.vm] abi_mismatch (need %s): %s\n",
+                         DS_PLUGIN_ABI_VERSION, kCoreVmModuleName);
+            h = nullptr;
+        }
         loaded = h != nullptr;
         if (loaded) {
             std::fprintf(stderr, "[core.vm] module mapped (required): %s\n", kCoreVmModuleName);

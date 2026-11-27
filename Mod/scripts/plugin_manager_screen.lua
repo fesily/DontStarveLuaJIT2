@@ -484,8 +484,8 @@ function PluginManagerScreen:UpdateLabels()
 		local err = tostring(st.last_error)
 		if err:find("plugins%-manifest%.json", 1, false) or err:find("HTTP status 404", 1, true) then
 			err = translate({
-				zh = "远程无 plugins-manifest.json（404），本地列表仍可用",
-				en = "Remote plugins-manifest.json missing (404); local list ok",
+				zh = "远程无 plugin-assets.json（404），本地列表仍可用",
+				en = "Remote plugin-assets.json missing (404); local list ok",
 			})
 		elseif #err > 80 then
 			err = err:sub(1, 77) .. "..."

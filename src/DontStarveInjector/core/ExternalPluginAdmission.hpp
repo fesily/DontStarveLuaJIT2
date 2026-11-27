@@ -1,7 +1,7 @@
 #pragma once
 #include "config/InjectorHostConfig.hpp" // DS_INJECTOR_CXX_API
 #include "ExternalPackFs.hpp"
-#include "ExternalPluginModinfo.hpp"
+#include "PluginModinfo.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -12,10 +12,11 @@
 
 namespace ds::plugin {
 
-// One built-in plugin identity. `dir_stem` is the package directory name under
-// plugins/ (nullptr for the three flat Lua faces). The reserved identity set is
-// {plugin_id, dir_stem, external_pack_stem(plugin_id)} for each row; an external
-// candidate that hits any of them loses both faces.
+// One built-in plugin identity, generated from the packages' own modinfo.lua files
+// (tools/plugin_modinfo.cpp reserve -> generated/BuiltinPluginIdentities.inc).
+// `dir_stem` is the package directory name under plugins/. The reserved identity
+// set is {plugin_id, dir_stem, external_pack_stem(plugin_id)} for each row; an
+// external candidate that hits any of them loses both faces.
 struct BuiltinPluginIdentity {
     const char *plugin_id;
     const char *dir_stem;
@@ -64,7 +65,7 @@ DS_INJECTOR_CXX_API void record_external_startup_admission(ExternalStartupAdmiss
 // Reviewed manifest for a canonical pack root. A cache hit whose on-disk bytes
 // are unchanged reuses the earlier sandbox result; otherwise the bytes are
 // parsed once and cached. Never executes the manifest for a read request.
-DS_INJECTOR_CXX_API ExternalPluginModinfo
+DS_INJECTOR_CXX_API PluginModinfo
 review_external_pack_modinfo(const std::filesystem::path &root, std::string *reviewed_bytes = nullptr);
 DS_INJECTOR_CXX_API bool external_pack_has_lua_face(const std::filesystem::path &root);
 

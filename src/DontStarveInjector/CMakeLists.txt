@@ -21,6 +21,7 @@ set(SOURCES
         sdk/steam/Workshop.cpp
         config/InjectorHostConfig.cpp
         core/PluginHost.cpp
+        core/PluginModuleAbi.cpp
         core/PluginServices.cpp
         core/GameInjectorLuaRegistry.cpp
         core/SignatureManager.cpp
@@ -46,7 +47,7 @@ set(SOURCES
         core/PluginPendingUpdates.cpp
         core/PluginProcessLock.cpp
         core/CoreVmBootstrap.cpp
-        core/ExternalPluginModinfo.cpp
+        core/PluginModinfo.cpp
         core/ExternalPackFs.cpp
         core/ExternalPluginAdmission.cpp
         core/ExternalPluginDiscovery.cpp
@@ -166,6 +167,9 @@ set_target_properties(Injector PROPERTIES
 
 add_dependencies(Injector create_missfuncs)
 add_dependencies(Injector create_modinfo_hpp)
+# generated/BuiltinPluginIdentities.inc (root CMakeLists.txt: ds_plugin_modinfo_tool).
+add_dependencies(Injector create_builtin_plugin_identities)
+target_include_directories(Injector PRIVATE ${CMAKE_BINARY_DIR})
 
 target_include_directories(Injector PRIVATE ${SOL2_INCLUDE_DIRS})
 target_include_directories(Injector PUBLIC ${FRIDA_GUM_INCLUDE_DIR})
@@ -357,10 +361,65 @@ add_subdirectory(util)
 # shared helper and orchestrates add_subdirectory.
 #
 # Install / package policy:
-# - plugin package → plugins/<name>/  (DLL + optional modinfo/modmain/scripts)
+# - plugin package → plugins/<name>/  (DLL + modinfo/modmain/scripts)
 # - shared runtimes + lua51* + signatures → deps/
 # - Injector → Mod root (.); shell → bin64/<platform> under Mod
 # - GAME_INSTALL_PREFIX: shell only; never plugin packages into game bin64
+
+# Stage one package's manifest (+ Lua face) beside its module in the build tree and
+# install the same bytes. The single source of truth is <source_dir>/modinfo.lua:
+#   - every package needs it (a native-only package included — the native table is
+#     what makes the module loadable at all);
+#   - native packages get `plugin_build_config = "<config>"` appended to the
+#     installed/distributed copy only, so the source tree stays as the author
+#     wrote it while the manager can tell a foreign-config package apart;
+#   - a Lua-only package needs modmain.lua as its lifecycle entry.
+# Content is copied verbatim: file(READ) keeps the bytes and file(GENERATE) only
+# expands the appended marker's $<CONFIG>.
+function(ds_stage_plugin_package name source_dir has_native)
+    set(_src_modinfo "${source_dir}/modinfo.lua")
+    if (NOT EXISTS "${_src_modinfo}")
+        message(FATAL_ERROR
+            "package ${name}: missing ${_src_modinfo}. modinfo.lua is a package's only "
+            "manifest (plugin_id, version and, for a module, the native table).")
+    endif ()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_src_modinfo}")
+
+    set(_stage_dir "$<TARGET_FILE_DIR:Injector>/plugins/${name}")
+    if (has_native)
+        file(READ "${_src_modinfo}" _modinfo_body)
+        file(GENERATE
+            OUTPUT "${_stage_dir}/modinfo.lua"
+            CONTENT "${_modinfo_body}\nplugin_build_config = \"$<CONFIG>\"\n")
+    else ()
+        file(GENERATE OUTPUT "${_stage_dir}/modinfo.lua" INPUT "${_src_modinfo}")
+    endif ()
+    install(FILES "${_stage_dir}/modinfo.lua"
+        DESTINATION plugins/${name}
+        COMPONENT plugins)
+
+    set(_src_modmain "${source_dir}/modmain.lua")
+    if (EXISTS "${_src_modmain}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_src_modmain}")
+        file(GENERATE OUTPUT "${_stage_dir}/modmain.lua" INPUT "${_src_modmain}")
+        install(FILES "${_stage_dir}/modmain.lua"
+            DESTINATION plugins/${name}
+            COMPONENT plugins)
+    elseif (NOT has_native)
+        message(FATAL_ERROR
+            "package ${name}: a Lua-only package needs ${_src_modmain} as its entry.")
+    endif ()
+
+    file(GLOB _pkg_scripts CONFIGURE_DEPENDS "${source_dir}/scripts/*.lua")
+    foreach(_script IN LISTS _pkg_scripts)
+        get_filename_component(_script_name "${_script}" NAME)
+        file(GENERATE OUTPUT "${_stage_dir}/scripts/${_script_name}" INPUT "${_script}")
+        install(FILES "${_stage_dir}/scripts/${_script_name}"
+            DESTINATION plugins/${name}/scripts
+            COMPONENT plugins)
+    endforeach ()
+endfunction()
+
 function(ds_add_dynamic_plugin name)
     add_library(${name} MODULE ${ARGN})
     # Plugin dir (CMAKE_CURRENT_SOURCE_DIR when called from plugins/<name>/)
@@ -406,26 +465,15 @@ function(ds_add_dynamic_plugin name)
         LIBRARY DESTINATION plugins/${name} COMPONENT plugins
         ARCHIVE DESTINATION plugins/${name} COMPONENT plugins)
 
-    # Package Lua (optional files present in the plugin source dir)
-    set(_pkg_lua_files "")
-    foreach(_f IN ITEMS modinfo.lua modmain.lua)
-        if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_f}")
-            list(APPEND _pkg_lua_files "${CMAKE_CURRENT_SOURCE_DIR}/${_f}")
-        endif()
-    endforeach()
-    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts")
-        install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-            DESTINATION plugins/${name}
-            COMPONENT plugins
-            FILES_MATCHING PATTERN "*.lua")
-    endif()
-    if (_pkg_lua_files)
-        install(FILES ${_pkg_lua_files}
-            DESTINATION plugins/${name}
-            COMPONENT plugins)
-    endif()
+    # Manifest + Lua face, staged next to the module (see ds_stage_plugin_package).
+    ds_stage_plugin_package(${name} "${CMAKE_CURRENT_SOURCE_DIR}" TRUE)
 endfunction()
 
+
+# Lua-only packages: no module, same package layout/staging/install rules.
+add_subdirectory(plugins/plugin_jit_tailcall)
+add_subdirectory(plugins/plugin_network_entity)
+add_subdirectory(plugins/plugin_jit_runtime)
 
 # Always-on / cross-platform plugins. Gum only for plugins that call gum/cs.
 add_subdirectory(plugins/plugin_dummy)

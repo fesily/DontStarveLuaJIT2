@@ -11,7 +11,31 @@ local ENGINE_ROLE = { "client_only_mod", "server_only_mod", "all_clients_require
 
 local function is_nil(v) return v == nil end
 
-function M.validate_modinfo(env)
+-- One manifest contract for both kinds of package. Every package is a plugin, so
+-- the shared identity (non-empty plugin_id + version) is always required; an
+-- external pack additionally carries the DST-visible marker and must match the
+-- identity C admission already resolved, and validates its own engine fields.
+function M.validate_modinfo(env, expected_plugin_id)
+    local external = type(expected_plugin_id) == "string" and expected_plugin_id ~= ""
+    local id = rawget(env, "plugin_id")
+    if type(id) ~= "string" or id == "" then
+        return false, "missing plugin_id"
+    end
+    local version = rawget(env, "version")
+    if type(version) ~= "string" or version == "" then
+        return false, "missing version"
+    end
+    if not external then
+        return true
+    end
+    if rawget(env, "luajit_plugin_pack") ~= true then
+        return false, "luajit_plugin_pack must be boolean true"
+    end
+    if id ~= expected_plugin_id then
+        return false, "plugin_id mismatch (expected " .. expected_plugin_id .. ", got " .. id .. ")"
+    end
+    -- DST owns its own display/compat/role fields; check them here because this is
+    -- the same file the engine reads as the pack's manifest.
     for _, k in ipairs(ENGINE_HARD) do
         if is_nil(env[k]) then
             return false, "missing engine field: " .. k
@@ -29,9 +53,6 @@ function M.validate_modinfo(env)
     end
     if env.client_only_mod and env.all_clients_require_mod then
         return false, "client_only_mod and all_clients_require_mod are mutually exclusive"
-    end
-    if is_nil(env.plugin_id) or env.plugin_id == "" then
-        return false, "missing plugin_id"
     end
     return true
 end
@@ -103,7 +124,7 @@ local function make_modinfo_env(stem, package_root, extras)
     return setmetatable(env, { __index = parent })
 end
 
-local function load_chunk(path, env, loader)
+local function load_chunk(path, env, loader, ...)
     -- loader: function(path) -> chunk|err string  (kleiloadlua or loadfile)
     local chunk = loader(path)
     if type(chunk) == "string" then
@@ -113,7 +134,7 @@ local function load_chunk(path, env, loader)
         error(path .. ": expected function chunk, got " .. type(chunk), 2)
     end
     setfenv(chunk, env)
-    return chunk()
+    return chunk(...)
 end
 
 local function normalize_modimport_name(name)
@@ -244,29 +265,13 @@ local function build_plugin_table(env, package_root, stem, api)
                 __index = parent_index,
                 __newindex = parent_env,
             })
-            load_chunk(package_root .. entry_file, mod_env, loader)
+            -- The entry file is a lifecycle script: it runs with the load context
+            -- (`local ctx = ...`) instead of returning a plugin table.
+            load_chunk(package_root .. entry_file, mod_env, loader, ctx)
         end,
         unload = function(ctx) end,
     }
     return plugin
-end
-
--- External manifest: marker + exact plugin id only (the identity the C admission
--- already matched). The old DS/RoG/role compatibility fields are not required
--- from a third-party root modinfo; DST itself owns those checks.
-function M.validate_external_modinfo(env, expected_plugin_id)
-    if rawget(env, "luajit_plugin_pack") ~= true then
-        return false, "luajit_plugin_pack must be boolean true"
-    end
-    local id = rawget(env, "plugin_id")
-    if type(id) ~= "string" or id == "" then
-        return false, "missing plugin_id"
-    end
-    if type(expected_plugin_id) == "string" and expected_plugin_id ~= ""
-        and id ~= expected_plugin_id then
-        return false, "plugin_id mismatch (expected " .. expected_plugin_id .. ", got " .. id .. ")"
-    end
-    return true
 end
 
 -- Production path uses MODROOT + kleiloadlua from caller env.
@@ -285,14 +290,8 @@ function M.load_package_from_root(package_root, stem, api)
     package_root = package_root:gsub("\\", "/")
     local env = make_modinfo_env(stem, package_root, api)
     M.last_modinfo_env = env
-    local external = api.external == true
     load_chunk(package_root .. "modinfo.lua", env, package_loader(api))
-    local ok, err
-    if external then
-        ok, err = M.validate_external_modinfo(env, api.expected_plugin_id)
-    else
-        ok, err = M.validate_modinfo(env)
-    end
+    local ok, err = M.validate_modinfo(env, api.expected_plugin_id)
     if not ok then
         error("package " .. stem .. " modinfo: " .. err, 2)
     end
@@ -303,24 +302,6 @@ function M.load_package_from_root(package_root, stem, api)
         error("package " .. stem .. " load: missing api.config_modname", 2)
     end
     return build_plugin_table(env, package_root, stem, api)
-end
-
-function M.load_flat(name, api)
-    api = api or {}
-    local root = api.MODROOT or error("MODROOT required")
-    local path = root .. "plugins/" .. name .. ".lua"
-    local loader = api.kleiloadlua or function(p)
-        local f, err = loadfile(p)
-        if not f then return err end
-        return f
-    end
-    local parent_env = api.parent_env or _G
-    local env = setmetatable({}, { __index = parent_env, __newindex = parent_env })
-    local result = load_chunk(path, env, loader)
-    if type(result) ~= "table" then
-        error("flat plugin " .. name .. " must return table", 2)
-    end
-    return result
 end
 
 function M.derive_option_rule(configuration_options)

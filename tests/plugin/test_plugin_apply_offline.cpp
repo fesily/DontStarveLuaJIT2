@@ -5,6 +5,8 @@
 #include "plugins/plugin_manager/PluginPinConfig.hpp"
 #include "plugins/plugin_manager/PluginZipExtract.hpp"
 
+#include "core/PluginModuleAbi.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
@@ -135,34 +137,62 @@ static std::string build_zip_bytes(const std::vector<std::pair<std::string, std:
     return bytes;
 }
 
+// The catalogue this build accepts: schema 2 (identity lives in modinfo.lua) and
+// this module ABI. Anything else is refused before a single byte is downloaded.
+static nlohmann::json catalogue_root(const std::string &release_tag) {
+    nlohmann::json manifest;
+    manifest["schema_version"] = 2;
+    manifest["abi_version"] = DS_PLUGIN_ABI_VERSION;
+    manifest["repo"] = "fesily/DontStarveLuaJIT2";
+    manifest["release_tag"] = release_tag;
+    return manifest;
+}
+
+// The package manifest inside the zip: the only identity a downloaded package has.
+static std::string modinfo_lua(const std::string &plugin_id, const std::string &version,
+                              const std::string &stamp) {
+    std::string text = "plugin_id = \"" + plugin_id + "\"\n";
+    text += "version = \"" + version + "\"\n";
+    text += "native = { phases = \"EarlyNative\", priority = 10 }\n";
+    if (!stamp.empty()) {
+        text += "plugin_build_config = \"" + stamp + "\"\n";
+    }
+    return text;
+}
+
+static std::string module_file_name() {
+#if defined(_WIN32)
+    return "plugin_dummy.dll";
+#else
+    return "plugin_dummy.so";
+#endif
+}
+
 TEST_CASE("test_plugin_apply_offline/channel_cache_and_lookup") {
-    const nlohmann::json manifest = nlohmann::json::parse(R"({
-      "schema_version": 1,
-      "repo": "fesily/DontStarveLuaJIT2",
-      "release_tag": "v9.9.9",
-      "plugins": [
-        {
-          "id": "debug.dummy",
-          "version": "1.2.3",
-          "platforms": {
-            "windows": {
-              "available": true,
-              "asset": "plugin_dummy-1.2.3-windows.zip",
-              "sha256": "deadbeef",
-              "module": "plugin_dummy.dll",
-              "files": ["plugin_dummy.dll", "plugin_dummy.meta.json"]
-            },
-            "linux": {
-              "available": true,
-              "asset": "plugin_dummy-1.2.3-linux.zip",
-              "sha256": "cafebabe",
-              "module": "plugin_dummy.so",
-              "files": ["plugin_dummy.so"]
-            }
-          }
-        }
-      ]
-    })");
+    nlohmann::json manifest = catalogue_root("v9.9.9");
+    manifest["plugins"] = nlohmann::json::array();
+    nlohmann::json plug;
+    plug["id"] = "debug.dummy";
+    plug["version"] = "1.2.3";
+    nlohmann::json win;
+    win["available"] = true;
+    win["asset"] = "plugin_dummy-1.2.3-windows.zip";
+    win["sha256"] = "deadbeef";
+    win["module"] = "plugin_dummy.dll";
+    win["files"] = nlohmann::json::array({"plugin_dummy.dll", "modinfo.lua"});
+    win["package"] = "plugin_dummy";
+    win["build_config"] = kBuildConfigAny;
+    nlohmann::json linux_slot;
+    linux_slot["available"] = true;
+    linux_slot["asset"] = "plugin_dummy-1.2.3-linux.zip";
+    linux_slot["sha256"] = "cafebabe";
+    linux_slot["module"] = "plugin_dummy.so";
+    linux_slot["files"] = nlohmann::json::array({"plugin_dummy.so", "modinfo.lua"});
+    linux_slot["package"] = "plugin_dummy";
+    linux_slot["build_config"] = kBuildConfigAny;
+    plug["platforms"]["windows"] = win;
+    plug["platforms"]["linux"] = linux_slot;
+    manifest["plugins"].push_back(plug);
 
     auto cache = channel_cache_from_manifest(manifest);
     REQUIRE_EQ(cache.size(), 1);
@@ -175,8 +205,28 @@ TEST_CASE("test_plugin_apply_offline/channel_cache_and_lookup") {
     REQUIRE(asset->version == "1.2.3");
     REQUIRE_FALSE(asset->asset.empty());
     REQUIRE_FALSE(asset->module.empty());
+    REQUIRE_EQ(asset->package, "plugin_dummy");
+    REQUIRE_EQ(asset->build_config, kBuildConfigAny);
     printf("PASS: channel_cache_and_lookup (platform=%s module=%s)\n",
            current_platform_key().c_str(), asset->module.c_str());
+}
+
+TEST_CASE("test_plugin_apply_offline/incompatible_catalogue_refused") {
+    // Schema 1 is the pre-switch catalogue (identity sidecars); a different ABI means
+    // modules this build cannot load. Both are refused with one message.
+    for (const char *variant : {"schema", "abi"}) {
+        nlohmann::json manifest = catalogue_root("v1");
+        if (std::strcmp(variant, "schema") == 0) {
+            manifest["schema_version"] = 1;
+        } else {
+            manifest["abi_version"] = "1";
+        }
+        manifest["plugins"] = nlohmann::json::array();
+        std::string err;
+        auto asset = lookup_manifest_asset(manifest, "debug.dummy", current_platform_key(), &err);
+        REQUIRE_FALSE(asset.has_value());
+        REQUIRE_NE(err.find("incompatible plugin catalog"), std::string::npos);
+    }
 }
 
 TEST_CASE("test_plugin_apply_offline/apply_plan_with_mock_http") {
@@ -184,18 +234,12 @@ TEST_CASE("test_plugin_apply_offline/apply_plan_with_mock_http") {
     g_http_map.clear();
     g_http_hits = 0;
 
-    const std::string module_name =
-#if defined(_WIN32)
-        "plugin_dummy.dll";
-#else
-        "plugin_dummy.so";
-#endif
+    const std::string module_name = module_file_name();
     const std::string module_bytes = "MZ-PLUGIN-BYTES-v2";
     const std::string digest = sha256_hex(module_bytes);
-    const std::string meta = R"({"id":"debug.dummy","version":"2.0.0","sha256":")" + digest +
-                             R"(","module":")" + module_name + R"("})";
-    const std::string zip_bytes =
-        build_zip_bytes({{module_name, module_bytes}, {"plugin_dummy.meta.json", meta}});
+    const std::string zip_bytes = build_zip_bytes(
+        {{module_name, module_bytes},
+         {"modinfo.lua", modinfo_lua("debug.dummy", "2.0.0", DS_PLUGIN_BUILD_CONFIG)}});
 
     const std::string platform = current_platform_key();
     const std::string asset_name = "plugin_dummy-2.0.0-" + platform + ".zip";
@@ -204,10 +248,7 @@ TEST_CASE("test_plugin_apply_offline/apply_plan_with_mock_http") {
         "https://github.com/fesily/DontStarveLuaJIT2/releases/download/" + tag + "/" + asset_name;
     g_http_map[direct_asset] = zip_bytes;
 
-    nlohmann::json manifest;
-    manifest["schema_version"] = 1;
-    manifest["repo"] = "fesily/DontStarveLuaJIT2";
-    manifest["release_tag"] = tag;
+    nlohmann::json manifest = catalogue_root(tag);
     manifest["plugins"] = nlohmann::json::array();
     nlohmann::json plug;
     plug["id"] = "debug.dummy";
@@ -218,7 +259,9 @@ TEST_CASE("test_plugin_apply_offline/apply_plan_with_mock_http") {
     slot["asset"] = asset_name;
     slot["sha256"] = digest;
     slot["module"] = module_name;
-    slot["files"] = nlohmann::json::array({module_name, "plugin_dummy.meta.json"});
+    slot["files"] = nlohmann::json::array({module_name, "modinfo.lua"});
+    slot["package"] = "plugin_dummy";
+    slot["build_config"] = DS_PLUGIN_BUILD_CONFIG;
     plug["platforms"][platform] = slot;
     manifest["plugins"].push_back(plug);
 
@@ -241,18 +284,18 @@ TEST_CASE("test_plugin_apply_offline/apply_plan_with_mock_http") {
     const auto pkg_dir = plugins_dir / "plugin_dummy";
     REQUIRE(fs::exists(pkg_dir / module_name));
     REQUIRE_EQ(read_bytes(pkg_dir / module_name), module_bytes);
-    REQUIRE(fs::exists(pkg_dir / "plugin_dummy.meta.json"));
+    REQUIRE(fs::exists(pkg_dir / "modinfo.lua"));
+    REQUIRE_FALSE(fs::exists(pkg_dir / "plugin_dummy.meta.json"));
     REQUIRE_FALSE(fs::exists(plugins_dir / module_name));
     REQUIRE_GE(g_http_hits, 1);
 
-    // Bad sha256 fails and leaves old content? no prior content — dest should not update on fail.
+    // Bad sha256 fails and leaves no package behind.
     g_http_map.clear();
     g_http_hits = 0;
     g_http_map[direct_asset] = zip_bytes;
     slot["sha256"] = std::string(64, '0');
     plug["platforms"][platform] = slot;
     manifest["plugins"] = nlohmann::json::array({plug});
-    // Wipe and re-apply with bad hash.
     std::error_code ec;
     fs::remove_all(plugins_dir, ec);
     fs::create_directories(plugins_dir, ec);
@@ -262,14 +305,77 @@ TEST_CASE("test_plugin_apply_offline/apply_plan_with_mock_http") {
     REQUIRE_NE(result.last_error.find("sha256"), std::string::npos);
 }
 
+TEST_CASE("test_plugin_apply_offline/modinfo_mismatch_leaves_target_untouched") {
+    // The zip's own manifest disagrees with the catalogue: nothing is installed, and an
+    // already-installed package keeps its module AND its manifest bytes.
+    ScopedMockHttp mock;
+    g_http_map.clear();
+    g_http_hits = 0;
+    const std::string module_name = module_file_name();
+    const std::string module_bytes = "MZ-NEW-BYTES";
+    const std::string digest = sha256_hex(module_bytes);
+    const std::string platform = current_platform_key();
+    const std::string tag = "v2.0.0";
+    const std::string asset_name = "plugin_dummy-2.0.0-" + platform + ".zip";
+    // Declares a different version than the catalogue slot.
+    const std::string zip_bytes = build_zip_bytes(
+        {{module_name, module_bytes},
+         {"modinfo.lua", modinfo_lua("debug.dummy", "2.0.1", DS_PLUGIN_BUILD_CONFIG)}});
+    g_http_map["https://github.com/fesily/DontStarveLuaJIT2/releases/download/" + tag + "/" +
+               asset_name] = zip_bytes;
+
+    nlohmann::json manifest = catalogue_root(tag);
+    nlohmann::json plug;
+    plug["id"] = "debug.dummy";
+    plug["version"] = "2.0.0";
+    nlohmann::json slot;
+    slot["available"] = true;
+    slot["asset"] = asset_name;
+    slot["sha256"] = digest;
+    slot["module"] = module_name;
+    slot["files"] = nlohmann::json::array({module_name, "modinfo.lua"});
+    slot["package"] = "plugin_dummy";
+    slot["build_config"] = DS_PLUGIN_BUILD_CONFIG;
+    plug["platforms"][platform] = slot;
+    manifest["plugins"] = nlohmann::json::array({plug});
+
+    PluginPinConfig cfg = defaults();
+    cfg.release_tag = tag;
+    cfg.prefer_proxy = "never";
+    PlanAction action;
+    action.id = "debug.dummy";
+    action.from = "1.0.0";
+    action.to = "2.0.0";
+    action.reason = "version_mismatch";
+
+    const auto plugins_dir = make_temp_dir("plugins_mismatch");
+    TempDirGuard plugins_cleanup(plugins_dir);
+    const std::string installed_manifest =
+        modinfo_lua("debug.dummy", "1.0.0", DS_PLUGIN_BUILD_CONFIG);
+    fs::create_directories(plugins_dir / "plugin_dummy");
+    std::ofstream(plugins_dir / "plugin_dummy" / module_name, std::ios::binary) << "OLD-BYTES";
+    std::ofstream(plugins_dir / "plugin_dummy" / "modinfo.lua", std::ios::binary)
+        << installed_manifest;
+
+    const auto result = apply_plan(cfg, manifest, {action}, plugins_dir, "");
+    REQUIRE_EQ(result.succeeded, 0);
+    REQUIRE_EQ(result.attempted, 1);
+    REQUIRE_NE(result.last_error.find("modinfo mismatch for debug.dummy"), std::string::npos);
+    REQUIRE_EQ(read_bytes(plugins_dir / "plugin_dummy" / module_name), "OLD-BYTES");
+    REQUIRE_EQ(read_bytes(plugins_dir / "plugin_dummy" / "modinfo.lua"), installed_manifest);
+}
+
 TEST_CASE("test_plugin_apply_offline/fetch_manifest_mock") {
     ScopedMockHttp mock;
     g_http_map.clear();
     const std::string tag = "v3.1.4";
     const std::string manifest_url =
         "https://github.com/fesily/DontStarveLuaJIT2/releases/download/" + tag +
-        "/plugins-manifest.json";
-    const std::string body = R"({"schema_version":1,"release_tag":"v3.1.4","plugins":[{"id":"a","version":"1"}]})";
+        "/plugin-assets.json";
+    const std::string body = "{\"schema_version\":2,\"abi_version\":\"" +
+                             std::string(DS_PLUGIN_ABI_VERSION) +
+                             "\",\"release_tag\":\"v3.1.4\",\"plugins\":[{\"id\":\"a\","
+                             "\"version\":\"1\"}]}";
     g_http_map[manifest_url] = body;
 
     PluginPinConfig cfg = defaults();
@@ -324,7 +430,8 @@ TEST_CASE("test_plugin_apply_offline/install_package_only") {
 
 TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     const nlohmann::json manifest = nlohmann::json::parse(R"({
-      "schema_version": 1,
+      "schema_version": 2,
+      "abi_version": "2",
       "plugins": [
         {
           "id": "evil.path",
@@ -335,21 +442,27 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
               "asset": "x.zip",
               "sha256": "00",
               "module": "../evil.dll",
-              "files": ["plugin_ok.dll"]
+              "files": ["plugin_ok.dll"],
+              "package": "plugin_ok",
+              "build_config": "Debug"
             },
             "linux": {
               "available": true,
               "asset": "x.zip",
               "sha256": "00",
               "module": "../evil.so",
-              "files": ["plugin_ok.so"]
+              "files": ["plugin_ok.so"],
+              "package": "plugin_ok",
+              "build_config": "Debug"
             },
             "macos": {
               "available": true,
               "asset": "x.zip",
               "sha256": "00",
               "module": "../evil.dylib",
-              "files": ["plugin_ok.dylib"]
+              "files": ["plugin_ok.dylib"],
+              "package": "plugin_ok",
+              "build_config": "Debug"
             }
           }
         }
@@ -365,6 +478,8 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     // Nested files[] without a package field: the release is clearly packaged, so the
     // module stem is used as the package dir (see test_package_layout_install).
     nlohmann::json man2 = nlohmann::json::parse(R"({
+      "schema_version": 2,
+      "abi_version": "2",
       "plugins": [{
         "id": "evil.files",
         "version": "1.0.0",
@@ -374,21 +489,27 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
             "asset": "x.zip",
             "sha256": "00",
             "module": "plugin_ok.dll",
-            "files": ["plugin_ok.dll", "subdir/nested.dll"]
+            "files": ["plugin_ok.dll", "modinfo.lua", "subdir/nested.dll"],
+            "package": "plugin_ok",
+            "build_config": "Debug"
           },
           "linux": {
             "available": true,
             "asset": "x.zip",
             "sha256": "00",
             "module": "plugin_ok.so",
-            "files": ["plugin_ok.so", "subdir/nested.so"]
+            "files": ["plugin_ok.so", "modinfo.lua", "subdir/nested.so"],
+            "package": "plugin_ok",
+            "build_config": "Debug"
           },
           "macos": {
             "available": true,
             "asset": "x.zip",
             "sha256": "00",
             "module": "plugin_ok.dylib",
-            "files": ["plugin_ok.dylib", "subdir/nested.dylib"]
+            "files": ["plugin_ok.dylib", "modinfo.lua", "subdir/nested.dylib"],
+            "package": "plugin_ok",
+            "build_config": "Debug"
           }
         }
       }]
@@ -396,24 +517,26 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     err.clear();
     asset = lookup_manifest_asset(man2, "evil.files", current_platform_key(), &err);
     REQUIRE(asset.has_value());
-    REQUIRE(asset->package == "plugin_ok"); // inferred package dir, nested member kept
-    REQUIRE(asset->files.size() == 2);
+    REQUIRE(asset->package == "plugin_ok"); // explicit package dir, nested member kept
+    REQUIRE(asset->files.size() == 3);
 
     // Traversal attempts are still rejected (absolute members / escaping package dirs).
     nlohmann::json man3 = nlohmann::json::parse(R"({
+      "schema_version": 2,
+      "abi_version": "2",
       "plugins": [{
         "id": "evil.escape",
         "version": "1.0.0",
         "platforms": {
           "windows": {"available": true, "asset": "x.zip", "sha256": "00",
                       "module": "plugin_ok.dll", "files": ["../../escape.dll"],
-                      "package": "plugin_ok"},
+                      "package": "plugin_ok", "build_config": "Debug"},
           "linux": {"available": true, "asset": "x.zip", "sha256": "00",
                     "module": "plugin_ok.so", "files": ["../../escape.so"],
-                    "package": "plugin_ok"},
+                    "package": "plugin_ok", "build_config": "Debug"},
           "macos": {"available": true, "asset": "x.zip", "sha256": "00",
                     "module": "plugin_ok.dylib", "files": ["../../escape.dylib"],
-                    "package": "plugin_ok"}
+                    "package": "plugin_ok", "build_config": "Debug"}
         }
       }]
     })");
@@ -423,19 +546,21 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     REQUIRE_NE(err.find("unsafe files"), std::string::npos);
 
     nlohmann::json man4 = nlohmann::json::parse(R"({
+      "schema_version": 2,
+      "abi_version": "2",
       "plugins": [{
         "id": "evil.pkg",
         "version": "1.0.0",
         "platforms": {
           "windows": {"available": true, "asset": "x.zip", "sha256": "00",
                       "module": "plugin_ok.dll", "files": ["plugin_ok.dll"],
-                      "package": "../evil"},
+                      "package": "../evil", "build_config": "Debug"},
           "linux": {"available": true, "asset": "x.zip", "sha256": "00",
                     "module": "plugin_ok.so", "files": ["plugin_ok.so"],
-                    "package": "../evil"},
+                    "package": "../evil", "build_config": "Debug"},
           "macos": {"available": true, "asset": "x.zip", "sha256": "00",
                     "module": "plugin_ok.dylib", "files": ["plugin_ok.dylib"],
-                    "package": "../evil"}
+                    "package": "../evil", "build_config": "Debug"}
         }
       }]
     })");
@@ -446,16 +571,21 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
 
     // Module must be <package><ext> — the loader only looks for plugins/<pkg>/<pkg>.<ext>.
     nlohmann::json man5 = nlohmann::json::parse(R"({
+      "schema_version": 2,
+      "abi_version": "2",
       "plugins": [{
         "id": "evil.mismatch",
         "version": "1.0.0",
         "platforms": {
           "windows": {"available": true, "asset": "x.zip", "sha256": "00",
-                      "module": "other.dll", "files": ["other.dll"], "package": "plugin_ok"},
+                      "module": "other.dll", "files": ["other.dll"], "package": "plugin_ok",
+                      "build_config": "Debug"},
           "linux": {"available": true, "asset": "x.zip", "sha256": "00",
-                    "module": "other.so", "files": ["other.so"], "package": "plugin_ok"},
+                    "module": "other.so", "files": ["other.so"], "package": "plugin_ok",
+                    "build_config": "Debug"},
           "macos": {"available": true, "asset": "x.zip", "sha256": "00",
-                    "module": "other.dylib", "files": ["other.dylib"], "package": "plugin_ok"}
+                    "module": "other.dylib", "files": ["other.dylib"], "package": "plugin_ok",
+                    "build_config": "Debug"}
         }
       }]
     })");
@@ -475,7 +605,7 @@ TEST_CASE("test_plugin_apply_offline/reject_foreign_platform") {
 #else
         "windows";
 #endif
-    nlohmann::json manifest;
+    nlohmann::json manifest = catalogue_root("v1.0.0");
     manifest["plugins"] = nlohmann::json::array();
     nlohmann::json plug;
     plug["id"] = "only.foreign";
@@ -486,7 +616,9 @@ TEST_CASE("test_plugin_apply_offline/reject_foreign_platform") {
     slot["asset"] = "plugin_x.zip";
     slot["sha256"] = "00";
     slot["module"] = "plugin_x.so";
-    slot["files"] = nlohmann::json::array({"plugin_x.so"});
+    slot["files"] = nlohmann::json::array({"plugin_x.so", "modinfo.lua"});
+    slot["package"] = "plugin_x";
+    slot["build_config"] = DS_PLUGIN_BUILD_CONFIG;
     plug["platforms"][foreign] = slot;
     manifest["plugins"].push_back(plug);
 
@@ -499,7 +631,7 @@ TEST_CASE("test_plugin_apply_offline/reject_foreign_platform") {
     // available:false for current platform also fails.
     plug["platforms"] = nlohmann::json::object();
     slot["module"] = "plugin_x.dll";
-    slot["files"] = nlohmann::json::array({"plugin_x.dll"});
+    slot["files"] = nlohmann::json::array({"plugin_x.dll", "modinfo.lua"});
     slot["available"] = false;
     plug["platforms"][current_platform_key()] = slot;
     manifest["plugins"] = nlohmann::json::array({plug});
@@ -540,10 +672,7 @@ TEST_CASE("test_plugin_apply_offline/apply_requires_nonempty_files") {
         "https://github.com/fesily/DontStarveLuaJIT2/releases/download/" + tag + "/" + asset_name;
     g_http_map[direct_asset] = zip_bytes;
 
-    nlohmann::json manifest;
-    manifest["schema_version"] = 1;
-    manifest["repo"] = "fesily/DontStarveLuaJIT2";
-    manifest["release_tag"] = tag;
+    nlohmann::json manifest = catalogue_root(tag);
     nlohmann::json plug;
     plug["id"] = "debug.dummy";
     plug["version"] = "9.0.0";
@@ -552,7 +681,9 @@ TEST_CASE("test_plugin_apply_offline/apply_requires_nonempty_files") {
     slot["asset"] = asset_name;
     slot["sha256"] = digest;
     slot["module"] = module_name;
-    // Intentionally omit files[] — production apply must refuse.
+    slot["package"] = "plugin_dummy";
+    slot["build_config"] = DS_PLUGIN_BUILD_CONFIG;
+    // Intentionally omit files[] — the catalogue must list the module + modinfo.lua.
     plug["platforms"] = nlohmann::json::object();
     plug["platforms"][platform] = slot;
     manifest["plugins"] = nlohmann::json::array({plug});
@@ -609,44 +740,38 @@ TEST_CASE("test_plugin_apply_offline/build_config_compatibility_classes") {
 TEST_CASE("test_plugin_apply_offline/build_config_stamp_matrix") {
     ScopedMockHttp mock;
 
-    const std::string module_name =
-#if defined(_WIN32)
-        "plugin_dummy.dll";
-#else
-        "plugin_dummy.so";
-#endif
+    const std::string module_name = module_file_name();
     const std::string module_bytes = "MZ-PLUGIN-STAMP";
     const std::string digest = sha256_hex(module_bytes);
-    const std::string meta = R"({"id":"debug.dummy","version":"2.0.0","sha256":")" + digest +
-                             R"(","module":")" + module_name + R"("})";
-    const std::string zip_bytes =
-        build_zip_bytes({{module_name, module_bytes}, {"plugin_dummy.meta.json", meta}});
     const std::string platform = current_platform_key();
     const std::string tag = "v2.0.0";
+    const std::string asset_name = "plugin_dummy-2.0.0-" + platform + ".zip";
     const std::string direct_asset =
-        "https://github.com/fesily/DontStarveLuaJIT2/releases/download/" + tag + "/" +
-        "plugin_dummy-2.0.0-" + platform + ".zip";
+        "https://github.com/fesily/DontStarveLuaJIT2/releases/download/" + tag + "/" + asset_name;
 
-    auto make_manifest = [&](const std::string &stamp, bool include_stamp) {
-        nlohmann::json manifest;
-        manifest["schema_version"] = 1;
-        manifest["repo"] = "fesily/DontStarveLuaJIT2";
-        manifest["release_tag"] = tag;
+    // The catalogue slot and the package's own manifest carry the same stamp; the
+    // test varies that stamp per case.
+    auto make_manifest_and_zip = [&](const std::string &stamp, bool include_stamp) {
+        const std::string zip = build_zip_bytes(
+            {{module_name, module_bytes},
+             {"modinfo.lua", modinfo_lua("debug.dummy", "2.0.0", include_stamp ? stamp : "")}});
+        nlohmann::json manifest = catalogue_root(tag);
         nlohmann::json plug;
         plug["id"] = "debug.dummy";
         plug["version"] = "2.0.0";
         nlohmann::json slot;
         slot["available"] = true;
-        slot["asset"] = "plugin_dummy-2.0.0-" + platform + ".zip";
+        slot["asset"] = asset_name;
         slot["sha256"] = digest;
         slot["module"] = module_name;
-        slot["files"] = nlohmann::json::array({module_name, "plugin_dummy.meta.json"});
+        slot["files"] = nlohmann::json::array({module_name, "modinfo.lua"});
+        slot["package"] = "plugin_dummy";
         if (include_stamp) {
             slot["build_config"] = stamp;
         }
         plug["platforms"][platform] = slot;
         manifest["plugins"] = nlohmann::json::array({plug});
-        return manifest;
+        return std::pair<nlohmann::json, std::string>{manifest, zip};
     };
 
     PlanAction action;
@@ -671,7 +796,6 @@ TEST_CASE("test_plugin_apply_offline/build_config_stamp_matrix") {
     const Case cases[] = {
         {"matching", true, DS_PLUGIN_BUILD_CONFIG, true},
         {"any", true, kBuildConfigAny, true},
-        {"unstamped-legacy", false, "", true},
 #if defined(_WIN32)
         {"mismatch", true, "RelWithDebInfo", false},
 #else
@@ -682,8 +806,8 @@ TEST_CASE("test_plugin_apply_offline/build_config_stamp_matrix") {
     for (const auto &c : cases) {
         g_http_map.clear();
         g_http_hits = 0;
-        g_http_map[direct_asset] = zip_bytes;
-        const auto manifest = make_manifest(c.stamp, c.include_stamp);
+        auto [manifest, zip] = make_manifest_and_zip(c.stamp, c.include_stamp);
+        g_http_map[direct_asset] = zip;
         const auto plugins_dir = make_temp_dir("stamp");
 
         const auto result = apply_plan(cfg, manifest, {action}, plugins_dir, "");
@@ -703,15 +827,22 @@ TEST_CASE("test_plugin_apply_offline/build_config_stamp_matrix") {
         }
         printf("PASS: build_config_%s\n", c.name);
     }
+
+    // A catalogue slot without the stamp is malformed: identity/ABI is not guessable.
+    {
+        auto [manifest, zip] = make_manifest_and_zip(DS_PLUGIN_BUILD_CONFIG, false);
+        std::string err;
+        auto asset = lookup_manifest_asset(manifest, "debug.dummy", platform, &err);
+        REQUIRE_FALSE(asset.has_value());
+        REQUIRE_NE(err.find("build_config"), std::string::npos);
+    }
+
     // Mixed plan accounting: attempted == succeeded + refused for a stamped asset.
     g_http_map.clear();
     g_http_hits = 0;
-    g_http_map[direct_asset] = zip_bytes;
     {
-        auto manifest = make_manifest("RelWithDebInfo", true);
-        auto plug = manifest["plugins"][0];
-        plug["id"] = "debug.dummy";
-        manifest["plugins"] = nlohmann::json::array({plug});
+        auto [manifest, zip] = make_manifest_and_zip("RelWithDebInfo", true);
+        g_http_map[direct_asset] = zip;
         const auto plugins_dir = make_temp_dir("stamp_mixed");
         const auto result = apply_plan(cfg, manifest, {action}, plugins_dir, "");
 #if defined(_WIN32)
@@ -730,12 +861,9 @@ TEST_CASE("test_plugin_apply_offline/build_config_stamp_matrix") {
 
 static nlohmann::json pkg_manifest(const std::string &direct_asset, const std::string &digest,
                                   const std::string &platform, const std::string &module,
-                                  const std::vector<std::string> &files, bool with_package,
+                                  const std::vector<std::string> &files,
                                   const char *package = "plugin_dummy") {
-    nlohmann::json manifest;
-    manifest["schema_version"] = 1;
-    manifest["repo"] = "fesily/DontStarveLuaJIT2";
-    manifest["release_tag"] = "v2.0.0";
+    nlohmann::json manifest = catalogue_root("v2.0.0");
     nlohmann::json plug;
     plug["id"] = "debug.dummy";
     plug["version"] = "2.0.0";
@@ -745,9 +873,8 @@ static nlohmann::json pkg_manifest(const std::string &direct_asset, const std::s
     slot["sha256"] = digest;
     slot["module"] = module;
     slot["files"] = files;
-    if (with_package) {
-        slot["package"] = package;
-    }
+    slot["package"] = package;
+    slot["build_config"] = DS_PLUGIN_BUILD_CONFIG;
     plug["platforms"][platform] = slot;
     manifest["plugins"] = nlohmann::json::array({plug});
     return manifest;
@@ -772,8 +899,8 @@ TEST_CASE("test_plugin_apply_offline/cross_tag_pin_refused") {
     g_http_map["https://github.com/fesily/DontStarveLuaJIT2/releases/download/v2.0.0/" + asset_name] =
         build_zip_bytes({{module_name, module_bytes}});
 
-    const auto manifest = pkg_manifest(asset_name, digest, platform, module_name, {module_name},
-                                      true, "plugin_dummy"); // slot version is 2.0.0
+    const auto manifest = pkg_manifest(asset_name, digest, platform, module_name,
+                                      {module_name, "modinfo.lua"}); // slot version is 2.0.0
 
     PluginPinConfig cfg = defaults();
     cfg.release_tag = "v2.0.0";
@@ -797,22 +924,14 @@ TEST_CASE("test_plugin_apply_offline/cross_tag_pin_refused") {
 TEST_CASE("test_plugin_apply_offline/package_layout_install") {
     ScopedMockHttp mock;
     const std::string platform = current_platform_key();
-    const std::string module_name =
-#if defined(_WIN32)
-        "plugin_dummy.dll";
-#else
-        "plugin_dummy.so";
-#endif
+    const std::string module_name = module_file_name();
     const std::string module_bytes = "MZ-PACKAGED";
     const std::string digest = sha256_hex(module_bytes);
-    const std::string meta = R"({"id":"debug.dummy","version":"2.0.0","sha256":")" + digest +
-                             R"(","module":")" + module_name + R"("})";
-    const std::vector<std::string> files = {module_name, "plugin_dummy.meta.json", "modinfo.lua",
-                                            "scripts/extra.lua"};
-    const std::string zip_bytes = build_zip_bytes({{module_name, module_bytes},
-                                                   {"plugin_dummy.meta.json", meta},
-                                                   {"modinfo.lua", "-- lua face"},
-                                                   {"scripts/extra.lua", "return 1"}});
+    const std::vector<std::string> files = {module_name, "modinfo.lua", "scripts/extra.lua"};
+    const std::string zip_bytes = build_zip_bytes(
+        {{module_name, module_bytes},
+         {"modinfo.lua", modinfo_lua("debug.dummy", "2.0.0", DS_PLUGIN_BUILD_CONFIG)},
+         {"scripts/extra.lua", "return 1"}});
     const std::string asset_name = "plugin_dummy-2.0.0-" + platform + ".zip";
     g_http_map.clear();
     g_http_hits = 0;
@@ -828,24 +947,20 @@ TEST_CASE("test_plugin_apply_offline/package_layout_install") {
     action.to = "2.0.0";
     action.reason = "version_mismatch";
 
-    // Explicit package field.
-    for (int variant = 0; variant < 2; ++variant) {
-        const auto plugins_dir = make_temp_dir(variant == 0 ? "pkg_explicit" : "pkg_inferred");
-        const auto manifest = pkg_manifest(asset_name, digest, platform, module_name, files,
-                                          variant == 0, "plugin_dummy");
-        const auto result = apply_plan(cfg, manifest, {action}, plugins_dir, "");
-        REQUIRE_EQ(result.succeeded, 1);
-        REQUIRE_EQ(result.refused, 0);
-        const auto pkg = plugins_dir / "plugin_dummy";
-        REQUIRE(fs::exists(pkg / module_name));
-        REQUIRE_EQ(read_bytes(pkg / module_name), module_bytes);
-        REQUIRE(fs::exists(pkg / "modinfo.lua"));
-        REQUIRE(fs::exists(pkg / "scripts" / "extra.lua"));
-        REQUIRE_EQ(read_bytes(pkg / "scripts" / "extra.lua"), "return 1");
-        // Nothing flat: the loader would otherwise see two copies of one plugin.
-        REQUIRE_FALSE(fs::exists(plugins_dir / module_name));
-        REQUIRE_FALSE(fs::exists(plugins_dir / "script")); // no stray dirs
-    }
+    const auto plugins_dir = make_temp_dir("pkg_explicit");
+    const auto manifest = pkg_manifest(asset_name, digest, platform, module_name, files);
+    const auto result = apply_plan(cfg, manifest, {action}, plugins_dir, "");
+    REQUIRE_EQ(result.succeeded, 1);
+    REQUIRE_EQ(result.refused, 0);
+    const auto pkg = plugins_dir / "plugin_dummy";
+    REQUIRE(fs::exists(pkg / module_name));
+    REQUIRE_EQ(read_bytes(pkg / module_name), module_bytes);
+    REQUIRE(fs::exists(pkg / "modinfo.lua"));
+    REQUIRE(fs::exists(pkg / "scripts" / "extra.lua"));
+    REQUIRE_EQ(read_bytes(pkg / "scripts" / "extra.lua"), "return 1");
+    // Nothing flat: the loader would otherwise see two copies of one plugin.
+    REQUIRE_FALSE(fs::exists(plugins_dir / module_name));
+    REQUIRE_FALSE(fs::exists(plugins_dir / "script")); // no stray dirs
 }
 
 TEST_CASE("test_plugin_apply_offline/package_layout_traversal_rejected") {
@@ -881,7 +996,7 @@ TEST_CASE("test_plugin_apply_offline/package_layout_traversal_rejected") {
     };
     for (const auto &c : cases) {
         const auto plugins_dir = make_temp_dir("pkg_evil");
-        const auto manifest = pkg_manifest(asset_name, digest, platform, module_name, c.files, true,
+        const auto manifest = pkg_manifest(asset_name, digest, platform, module_name, c.files,
                                           c.package);
         const auto result = apply_plan(cfg, manifest, {action}, plugins_dir, "");
         REQUIRE_EQ(result.succeeded, 0);

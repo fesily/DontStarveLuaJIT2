@@ -146,7 +146,6 @@ nlohmann::json status_plugins_json(const std::vector<ds::plugin::PluginStatusEnt
             r.pin_source.has_value() ? nlohmann::json(*r.pin_source) : nlohmann::json(nullptr);
         item["state"] = r.state;
         item["module"] = r.module;
-        item["sha256"] = r.sha256.has_value() ? nlohmann::json(*r.sha256) : nlohmann::json(nullptr);
         item["build_config"] = r.build_config.has_value() ? nlohmann::json(*r.build_config)
                                                           : nlohmann::json(nullptr);
         item["build_mismatch"] = r.build_mismatch;
@@ -311,7 +310,7 @@ void maybe_write_manifest_cache_locked(const std::string &text) {
         if (cfg_path.empty()) {
             return;
         }
-        const auto cache = cfg_path.parent_path() / "plugins-manifest.cache.json";
+        const auto cache = cfg_path.parent_path() / "plugin-assets.cache.json";
         if (!cache.parent_path().empty()) {
             std::filesystem::create_directories(cache.parent_path());
         }
@@ -666,7 +665,7 @@ bool fetch_manifest_blocking(const char *release_tag_or_null) {
     }
     {
         std::lock_guard lock(g_mu);
-        set_progress_locked("download", 0, 0, "", "downloading plugins-manifest.json");
+        set_progress_locked("download", 0, 0, "", "downloading the plugin catalogue (plugin-assets.json)");
         refresh_status_locked();
     }
     auto manifest = fetch_plugins_manifest(cfg_snap, *tag, &err);
@@ -895,7 +894,7 @@ DONTSTARVEINJECTOR_GAME_API bool DS_LUAJIT_plugin_fetch_manifest(const char *rel
         }
         {
             std::lock_guard lock(g_mu);
-            set_progress_locked("download", 0, 0, "", "downloading plugins-manifest.json...");
+            set_progress_locked("download", 0, 0, "", "downloading the plugin catalogue (plugin-assets.json)...");
             refresh_status_locked();
         }
         auto manifest = ds::plugin_manager::fetch_plugins_manifest(cfg_snap, *tag, &err);

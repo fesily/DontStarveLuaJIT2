@@ -19,17 +19,6 @@ using namespace ds::plugin;
 using ds::config::keys::kTargetRenderFPS;
 
 struct FpsRenderPlugin final : IPlugin {
-    PluginManifest man{};
-    FpsRenderPlugin() {
-        man.id = "fps.render";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 50;
-        // AlwaysOn native so exports exist when Lua AfterModMain calls set_target_fps.
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &ctx) const override {
 #ifdef _WIN32
         (void)ctx;

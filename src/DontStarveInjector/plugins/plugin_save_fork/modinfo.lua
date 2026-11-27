@@ -21,7 +21,7 @@ priority = 60
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "save.fork"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative in C++ projection
+phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
 depends = {}
 soft_depends = {}
 conflicts = {}
@@ -53,3 +53,10 @@ when = function(ctx)
     end
     return TheNet:IsDedicated()
 end
+
+native = {
+    phases = "EarlyNative",
+    priority = 60,
+    support_reload = false,
+    option_rule = "host_gate",
+}

@@ -17,22 +17,6 @@ namespace {
 using namespace ds::plugin;
 
 struct SaveForkPlugin final : IPlugin {
-    PluginManifest man{};
-
-    SaveForkPlugin() {
-        man.id = "save.fork";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        // Inventory priority 60 (with network.sim / lagcomp).
-        // Host resolve skips load() when EnableForkSave is false; DLL stays mapped
-        // so GameInjector can resolve fork APIs via host service table when Lua enables.
-        man.priority = 60;
-        man.options.kind = OptionRuleKind::AllOf;
-        man.options.keys = {std::string{ds::config::keys::kEnableForkSave}};
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &) const override {
         // Native fork/clone is implemented for Win x64 + Linux (+ mac stubs in TU).

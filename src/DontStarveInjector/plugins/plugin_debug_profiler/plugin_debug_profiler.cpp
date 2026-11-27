@@ -24,23 +24,6 @@ using namespace ds::plugin;
 void profiler_lua_listener(LUA_EVENT ev, lua_State *L);
 
 struct DebugProfilerPlugin final : IPlugin {
-    PluginManifest man{};
-
-    DebugProfilerPlugin() {
-        man.id = "debug.profiler";
-        man.version = "1.0.0";
-        // Native EarlyNative registration (sticky); Lua drives AfterModMain APIs.
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.soft_depends = {"core.vm"};
-        man.soft_requires_services = {"ds_core_vm_get_game_lua_context", "ds_register_lua_event_listener"};
-        man.priority = 20;
-        // Prefer AlwaysOn native so replace_profiler / Tracy / GC exports stay
-        // available whenever the DLL is staged; policy no-ops until Lua enables.
-        man.options.kind = OptionRuleKind::AlwaysOn;
-    }
-
-    const PluginManifest &manifest() const override { return man; }
 
     bool can_load(const PluginContext &ctx) const override {
         (void) ctx;

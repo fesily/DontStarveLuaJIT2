@@ -6,6 +6,8 @@
 #include "util/PathText.hpp"
 
 #include "core/PackagedModule.hpp"
+#include "core/PluginModinfo.hpp"
+#include "core/PluginModuleAbi.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -63,18 +65,6 @@ bool is_single_safe_segment(std::string_view name) {
 // Single path segment usable as a package directory name.
 bool is_safe_segment(std::string_view name) {
     return is_single_safe_segment(name) && name != "." && name != "..";
-}
-
-// Module stem: "plugin_x.dll" -> "plugin_x" (empty when the name has no extension).
-std::string module_stem_of(std::string_view module_name) {
-    const std::string name(module_name);
-    for (const char *ext : {".dll", ".so", ".dylib"}) {
-        if (name.size() > std::strlen(ext) && name.ends_with(ext)) {
-            return name.substr(0, name.size() - std::strlen(ext));
-        }
-    }
-    const auto dot = name.rfind('.');
-    return dot == std::string::npos ? std::string() : name.substr(0, dot);
 }
 
 // Workshop layout: the item publishes "<module>.pkg" and the runtime materializes the
@@ -230,6 +220,37 @@ std::optional<std::string> resolve_release_tag(const ds::plugin::PluginPinConfig
     }
 }
 
+// Release catalogue asset name and format. Schema 2 moved package identity into
+// modinfo.lua; the module ABI is part of the contract, so a catalogue built for a
+// different ABI is refused outright instead of installing incompatible modules.
+constexpr const char *kPluginAssetsAssetName = "plugin-assets.json";
+constexpr int kPluginCatalogueSchemaVersion = 2;
+
+bool catalogue_compatible(const nlohmann::json &manifest, std::string *error) {
+    auto set_error = [&](const std::string &text) {
+        if (error != nullptr) {
+            *error = text;
+        }
+        return false;
+    };
+    if (!manifest.contains("schema_version") || !manifest["schema_version"].is_number_integer()) {
+        return set_error("schema_version missing");
+    }
+    const int schema = manifest["schema_version"].get<int>();
+    if (schema != kPluginCatalogueSchemaVersion) {
+        return set_error("schema_version " + std::to_string(schema) + " != " +
+                         std::to_string(kPluginCatalogueSchemaVersion));
+    }
+    if (!manifest.contains("abi_version") || !manifest["abi_version"].is_string()) {
+        return set_error("abi_version missing");
+    }
+    const std::string abi = manifest["abi_version"].get<std::string>();
+    if (abi != DS_PLUGIN_ABI_VERSION) {
+        return set_error("abi_version " + abi + " != " + DS_PLUGIN_ABI_VERSION);
+    }
+    return true;
+}
+
 std::optional<nlohmann::json> fetch_plugins_manifest(const ds::plugin::PluginPinConfig &cfg,
                                                      std::string_view release_tag,
                                                      std::string *err) {
@@ -240,17 +261,17 @@ std::optional<nlohmann::json> fetch_plugins_manifest(const ds::plugin::PluginPin
         return std::nullopt;
     }
     const std::string direct =
-        release_asset_url(cfg.github_base, cfg.repo, release_tag, "plugins-manifest.json");
+        release_asset_url(cfg.github_base, cfg.repo, release_tag, kPluginAssetsAssetName);
     std::string body;
     std::string http_err;
     if (!http_get_with_proxy(direct, cfg.gh_proxy_base, cfg.prefer_proxy, kHttpTimeoutMs, &body,
                              &http_err, kAutoDirectTimeoutMs)) {
         if (err) {
-            // 404 usually means the release exists but CI has not uploaded plugins-manifest.json.
-            *err = "fetch_manifest: missing plugins-manifest.json for tag '" +
+            // 404 usually means the release exists but CI has not uploaded the catalogue.
+            *err = std::string("fetch_manifest: missing ") + kPluginAssetsAssetName + " for tag '" +
                    std::string(release_tag) + "' (" + http_err + ") url=" + direct +
-                   " - local plugins still listed; publish a Release asset named "
-                   "plugins-manifest.json to enable channel updates";
+                   " - local plugins still listed; publish a Release asset named " +
+                   kPluginAssetsAssetName + " to enable channel updates";
         }
         return std::nullopt;
     }
@@ -259,6 +280,13 @@ std::optional<nlohmann::json> fetch_plugins_manifest(const ds::plugin::PluginPin
         if (!j.is_object()) {
             if (err) {
                 *err = "fetch_manifest: root not object";
+            }
+            return std::nullopt;
+        }
+        std::string catalog_error;
+        if (!catalogue_compatible(j, &catalog_error)) {
+            if (err) {
+                *err = "manifest: incompatible plugin catalog (" + catalog_error + ")";
             }
             return std::nullopt;
         }
@@ -295,6 +323,13 @@ std::optional<ManifestPluginAsset> lookup_manifest_asset(const nlohmann::json &m
                                                          std::string_view plugin_id,
                                                          std::string_view platform_key,
                                                          std::string *err) {
+    std::string catalog_error;
+    if (!catalogue_compatible(manifest, &catalog_error)) {
+        if (err) {
+            *err = "manifest: incompatible plugin catalog (" + catalog_error + ")";
+        }
+        return std::nullopt;
+    }
     if (!manifest.contains("plugins") || !manifest["plugins"].is_array()) {
         if (err) {
             *err = "manifest: missing plugins[]";
@@ -357,16 +392,13 @@ std::optional<ManifestPluginAsset> lookup_manifest_asset(const nlohmann::json &m
         dst = (*slot)[key].get<std::string>();
         return true;
     };
+    // Every slot field is explicit: the catalogue is generated, and an inferred
+    // `package` or `build_config` is exactly the kind of guess that installs a
+    // package into the wrong directory or across a CRT boundary.
     if (!req_str("asset", out.asset) || !req_str("sha256", out.sha256) ||
-        !req_str("module", out.module)) {
+        !req_str("module", out.module) || !req_str("package", out.package) ||
+        !req_str("build_config", out.build_config)) {
         return std::nullopt;
-    }
-    // Package layout only: explicit slot field wins, else the module stem (plugins/<stem>/
-    // is the canonical dir; legacy flat manifests are migrated by this inference).
-    if (slot->contains("package") && (*slot)["package"].is_string()) {
-        out.package = (*slot)["package"].get<std::string>();
-    } else {
-        out.package = module_stem_of(out.module);
     }
     if (!is_safe_segment(out.package)) {
         if (err) {
@@ -395,9 +427,6 @@ std::optional<ManifestPluginAsset> lookup_manifest_asset(const nlohmann::json &m
             return std::nullopt;
         }
     }
-    if (slot->contains("build_config") && (*slot)["build_config"].is_string()) {
-        out.build_config = (*slot)["build_config"].get<std::string>();
-    }
     if (slot->contains("files") && (*slot)["files"].is_array()) {
         for (const auto &f : (*slot)["files"]) {
             if (!f.is_string()) {
@@ -410,8 +439,31 @@ std::optional<ManifestPluginAsset> lookup_manifest_asset(const nlohmann::json &m
                 }
                 return std::nullopt;
             }
+            // The old identity sidecar is gone: a catalogue that still lists one was
+            // generated by a pre-switch release.
+            if (name.size() > 10 && name.ends_with(".meta.json")) {
+                if (err) {
+                    *err = "manifest: stale identity sidecar in files[] for " + out.id + ": " +
+                           name;
+                }
+                return std::nullopt;
+            }
             out.files.push_back(name);
         }
+    }
+    // A package's manifest is part of the package: an update that ships a module
+    // without its modinfo.lua cannot be installed.
+    const bool lists_module = std::find(out.files.begin(), out.files.end(), out.module) !=
+                              out.files.end();
+    const bool lists_manifest =
+        std::find(out.files.begin(), out.files.end(), std::string{"modinfo.lua"}) !=
+        out.files.end();
+    if (!lists_module || !lists_manifest) {
+        if (err) {
+            *err = "manifest: files[] for " + out.id + " must list " + out.module +
+                   " and modinfo.lua";
+        }
+        return std::nullopt;
     }
     return out;
 }
@@ -660,7 +712,31 @@ ApplyOneOutcome apply_one_plugin(const ds::plugin::PluginPinConfig &cfg,
         return ApplyOneOutcome::Failed;
     }
 
-
+    // The extracted package must describe exactly the package the catalogue
+    // announced. A mismatch (stale zip, hand-edited manifest, wrong asset) aborts
+    // before anything reaches the plugins tree: the staging copy is dropped and no
+    // target file is written.
+    const auto staged_manifest = ds::plugin::parse_plugin_modinfo(staging / "modinfo.lua");
+    if (!staged_manifest.ok) {
+        std::filesystem::remove_all(staging, ec);
+        if (err) {
+            *err = "apply: modinfo mismatch for " + asset.id + " (" + staged_manifest.parse_error +
+                   ")";
+        }
+        return ApplyOneOutcome::Failed;
+    }
+    if (!staged_manifest.native.has_value() || staged_manifest.plugin_id != asset.id ||
+        (!asset.version.empty() && staged_manifest.version != asset.version) ||
+        (staged_manifest.build_config.has_value() &&
+         staged_manifest.build_config != asset.build_config)) {
+        std::filesystem::remove_all(staging, ec);
+        if (err) {
+            *err = "apply: modinfo mismatch for " + asset.id + " (package declares id='" +
+                   staged_manifest.plugin_id + "' version='" + staged_manifest.version +
+                   "' build_config='" + staged_manifest.build_config.value_or("<none>") + "')";
+        }
+        return ApplyOneOutcome::Failed;
+    }
 
     bool used_pending = false;
     std::string ierr;

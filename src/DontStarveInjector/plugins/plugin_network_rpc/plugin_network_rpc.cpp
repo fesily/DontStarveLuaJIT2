@@ -20,19 +20,6 @@ namespace {
 using namespace ds::plugin;
 
 struct NetworkRpcPlugin final : IPlugin {
-    PluginManifest man{};
-
-    NetworkRpcPlugin() {
-        man.id = "network.rpc";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 40;
-        man.options.kind = OptionRuleKind::AllOf;
-        man.options.keys = {std::string{ds::config::keys::kNetworkOpt}};
-    }
-
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &) const override { return true; }
 
     void load(PluginContext &) override {

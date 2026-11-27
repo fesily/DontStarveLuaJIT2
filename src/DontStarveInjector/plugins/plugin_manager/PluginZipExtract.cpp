@@ -15,19 +15,6 @@ namespace {
 // Values: kMaxZipEntryUncompressedBytes / kMaxZipTotalUncompressedBytes (header).
 
 
-bool iequals_ascii(std::string_view a, std::string_view b) {
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // Normalize separators to '/'; drop leading "./".
 std::string normalize_entry_name(std::string_view name) {
     std::string s(name);
@@ -63,22 +50,6 @@ bool has_dotdot_segment(std::string_view path) {
         i = j + 1;
     }
     return false;
-}
-
-bool is_module_basename(std::string_view name) {
-    if (!name.starts_with("plugin_")) {
-        return false;
-    }
-    auto ends = [&](std::string_view suf) {
-        return name.size() > suf.size() &&
-               iequals_ascii(name.substr(name.size() - suf.size()), suf);
-    };
-    return ends(".dll") || ends(".so") || ends(".dylib");
-}
-
-bool is_meta_basename(std::string_view name) {
-    constexpr std::string_view suf = ".meta.json";
-    return name.starts_with("plugin_") && name.size() > suf.size() && name.ends_with(suf);
 }
 
 struct ExtractCtx {

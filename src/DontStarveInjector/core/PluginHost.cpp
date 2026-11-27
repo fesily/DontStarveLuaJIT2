@@ -31,36 +31,31 @@ std::string join_cycle(const std::vector<std::string> &nodes) {
 } // namespace
 
 void PluginHost::register_plugin(IPlugin *plugin) {
-    if (!registration_open_) {
+    if (!registration_open_ || !staged_) {
         return;
     }
-    if (!plugin) {
+    // Exactly one plugin object per module; a second commit or a null commit is a
+    // conflict that rejects the whole window at publish.
+    if (plugin == nullptr || staged_->plugin != nullptr) {
+        ++staged_->conflicts;
         return;
     }
-    const auto &id = plugin->manifest().id;
-    if (staged_ && staged_->external) {
-        if (id.empty()) {
-            ++staged_->conflicts;
-            return;
-        }
-        for (const IPlugin *staged : staged_->plugins) {
-            if (staged->manifest().id == id) {
-                ++staged_->conflicts;
-                return;
-            }
-        }
-        staged_->plugins.push_back(plugin);
+    staged_->plugin = plugin;
+}
+
+#if defined(DS_PLUGIN_HOST_STATIC)
+void PluginHost::register_test_plugin(IPlugin *plugin, PluginManifest manifest) {
+    if (plugin == nullptr || manifest.id.empty() || index_.count(manifest.id) != 0) {
         return;
     }
-    if (id.empty() || index_.count(id)) {
-        return;
-    }
-    index_[id] = entries_.size();
+    index_[manifest.id] = entries_.size();
     Entry e;
     e.plugin = plugin;
+    e.manifest = std::move(manifest);
     e.status = PluginStatus::Registered;
     entries_.push_back(std::move(e));
 }
+#endif
 
 bool PluginHost::register_option_schema(OptionSchemaEntry e) {
     if (!registration_open_) {
@@ -83,8 +78,11 @@ bool PluginHost::register_option_schema(OptionSchemaEntry e) {
         return true;
     }
     const std::string key = e.key;
+    // Built-in window: register immediately, but remember only keys this window
+    // really created (an identical re-add is not a rollback target).
+    const bool existed = option_schema_.find(key) != nullptr;
     const bool ok = option_schema_.add(std::move(e));
-    if (staged_ && ok) {
+    if (staged_ && ok && !existed) {
         staged_->schema_keys.push_back(key);
     }
     return ok;
@@ -115,6 +113,9 @@ bool PluginHost::register_service(const char *name, const GiType *types, size_t 
         return true;
     }
     const bool ok = ds::plugin::register_service(name, types, ntypes, fn);
+    if (staged_ && ok) {
+        staged_->service_keys.emplace_back(name);
+    }
     return ok;
 }
 
@@ -143,6 +144,9 @@ bool PluginHost::register_game_injector_export(const char *name, const GiType *t
         return true;
     }
     const bool ok = ds::plugin::register_game_injector_export(name, types, ntypes, fn);
+    if (staged_ && ok) {
+        staged_->export_keys.emplace_back(name);
+    }
     return ok;
 }
 
@@ -222,8 +226,14 @@ void PluginHost::rollback_staged(StagedModule &staged) {
     for (const auto &service : staged.services) {
         (void)ds::plugin::unregister_service(service.name);
     }
+    for (const auto &name : staged.service_keys) {
+        (void)ds::plugin::unregister_service(name);
+    }
     for (const auto &export_entry : staged.exports) {
         (void)ds::plugin::unregister_game_injector_export(export_entry.name.c_str());
+    }
+    for (const auto &name : staged.export_keys) {
+        (void)ds::plugin::unregister_game_injector_export(name.c_str());
     }
     for (const auto &entry : staged.schemas) {
         (void)option_schema_.remove(entry.key);
@@ -231,31 +241,32 @@ void PluginHost::rollback_staged(StagedModule &staged) {
     for (const auto &key : staged.schema_keys) {
         (void)option_schema_.remove(key);
     }
-    staged.plugins.clear();
+    staged.plugin = nullptr;
     staged.services.clear();
     staged.exports.clear();
     staged.schemas.clear();
+    staged.service_keys.clear();
+    staged.export_keys.clear();
     staged.schema_keys.clear();
 }
 
 bool PluginHost::publish_module_registration() {
     bool ok = true;
-    bool published_plugin = false;
-    if (staged_ && staged_->external) {
-        ok = staged_->conflicts == 0 && staged_->plugins.size() == 1 &&
-             staged_->plugins.front()->manifest().id == staged_->expected_id;
-        if (ok) {
-            const auto &id = staged_->plugins.front()->manifest().id;
-            ok = index_.count(id) == 0;
-        }
-        // Publish the staged registries as one unit. Everything was checked for
-        // duplicates at registration time; a failure here still reverts the
-        // entries already written in this loop.
+    if (staged_) {
+        StagedModule &staged = *staged_;
+        // The projection is the only identity: exactly one plugin object, no
+        // conflicts, and an id nothing registered yet.
+        ok = staged.conflicts == 0 && staged.plugin != nullptr && !staged.manifest.id.empty() &&
+             index_.count(staged.manifest.id) == 0;
+
         size_t services_done = 0;
         size_t exports_done = 0;
         size_t schemas_done = 0;
-        if (ok) {
-            for (const auto &service : staged_->services) {
+        if (ok && staged.external) {
+            // Publish the staged registries as one unit. Everything was checked for
+            // duplicates at registration time; a failure here still reverts the
+            // entries already written in this loop.
+            for (const auto &service : staged.services) {
                 if (!ds::plugin::register_service(service.name, service.types.data(),
                                                   service.types.size(), service.fn)) {
                     ok = false;
@@ -263,52 +274,46 @@ bool PluginHost::publish_module_registration() {
                 }
                 ++services_done;
             }
-        }
-        if (ok) {
-            for (const auto &export_entry : staged_->exports) {
-                if (!ds::plugin::register_game_injector_export(
-                        export_entry.name.c_str(), export_entry.types.data(),
-                        export_entry.types.size(), export_entry.fn)) {
-                    ok = false;
-                    break;
+            if (ok) {
+                for (const auto &export_entry : staged.exports) {
+                    if (!ds::plugin::register_game_injector_export(
+                            export_entry.name.c_str(), export_entry.types.data(),
+                            export_entry.types.size(), export_entry.fn)) {
+                        ok = false;
+                        break;
+                    }
+                    ++exports_done;
                 }
-                ++exports_done;
+            }
+            if (ok) {
+                for (const auto &entry : staged.schemas) {
+                    if (!option_schema_.add(entry)) {
+                        ok = false;
+                        break;
+                    }
+                    ++schemas_done;
+                }
             }
         }
         if (ok) {
-            for (const auto &entry : staged_->schemas) {
-                if (!option_schema_.add(entry)) {
-                    ok = false;
-                    break;
-                }
-                ++schemas_done;
-            }
-        }
-        if (ok) {
-            const auto &id = staged_->plugins.front()->manifest().id;
-            index_[id] = entries_.size();
+            index_[staged.manifest.id] = entries_.size();
             Entry e;
-            e.plugin = staged_->plugins.front();
+            e.plugin = staged.plugin;
+            e.manifest = staged.manifest;
             e.status = PluginStatus::Registered;
             entries_.push_back(std::move(e));
-            published_plugin = true;
-        }
-        if (!ok) {
+        } else {
             for (size_t i = 0; i < services_done; ++i) {
-                (void)ds::plugin::unregister_service(staged_->services[i].name);
+                (void)ds::plugin::unregister_service(staged.services[i].name);
             }
             for (size_t i = 0; i < exports_done; ++i) {
                 (void)ds::plugin::unregister_game_injector_export(
-                    staged_->exports[i].name.c_str());
+                    staged.exports[i].name.c_str());
             }
             for (size_t i = 0; i < schemas_done; ++i) {
-                (void)option_schema_.remove(staged_->schemas[i].key);
+                (void)option_schema_.remove(staged.schemas[i].key);
             }
-            if (published_plugin) {
-                index_.erase(staged_->plugins.front()->manifest().id);
-                entries_.pop_back();
-            }
-            rollback_staged(*staged_);
+            rollback_staged(staged);
         }
     }
     if (ok) {
@@ -337,14 +342,18 @@ const ds::sig::ProviderV1 *PluginHost::signature_provider(size_t index) const {
     return index < providers_.size() ? &providers_[index] : nullptr;
 }
 
-void PluginHost::begin_module_registration(const char *expected_plugin_id) {
-    registration_open_ = true;
+bool PluginHost::begin_module_registration(PluginManifest manifest, bool external) {
     pending_providers_.clear();
-    staged_ = StagedModule{};
-    staged_->external = expected_plugin_id != nullptr;
-    if (expected_plugin_id != nullptr) {
-        staged_->expected_id = expected_plugin_id;
+    staged_.reset();
+    registration_open_ = false;
+    if (manifest.id.empty() || index_.count(manifest.id) != 0) {
+        return false;
     }
+    registration_open_ = true;
+    staged_ = StagedModule{};
+    staged_->external = external;
+    staged_->manifest = std::move(manifest);
+    return true;
 }
 
 void PluginHost::end_module_registration() {
@@ -429,7 +438,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
 
     // Phase 1: options + can_load
     for (auto &e : entries_) {
-        const auto &man = e.plugin->manifest();
+        const auto &man = e.manifest;
         e.option_enabled = EvaluateOptionRule(man.options, last_config_);
         e.gate_ok = e.option_enabled && e.plugin->can_load(last_ctx_);
         if (!e.option_enabled || !e.gate_ok) {
@@ -450,15 +459,15 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
         e.reason = reason;
         e.fail_detail = std::string(detail);
         e.resolved = true;
-        result.failed.push_back(e.plugin->manifest().id);
-        push_event(e.plugin->manifest().id, PluginPhase::None, PluginStatus::Failed, reason, detail);
+        result.failed.push_back(e.manifest.id);
+        push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed, reason, detail);
     };
 
     // Phase 2: conflicts among still-candidate plugins
     std::unordered_set<std::string> candidates;
     for (const auto &e : entries_) {
         if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.plugin->manifest().id);
+            candidates.insert(e.manifest.id);
         }
     }
 
@@ -468,7 +477,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
         if (!e || e->status != PluginStatus::Registered) {
             continue;
         }
-        for (const auto &other : e->plugin->manifest().conflicts) {
+        for (const auto &other : e->manifest.conflicts) {
             if (!candidates.count(other)) {
                 continue;
             }
@@ -491,7 +500,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
     candidates.clear();
     for (const auto &e : entries_) {
         if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.plugin->manifest().id);
+            candidates.insert(e.manifest.id);
         }
     }
 
@@ -504,7 +513,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
             if (!e || e->status != PluginStatus::Registered) {
                 continue;
             }
-            for (const auto &dep : e->plugin->manifest().depends) {
+            for (const auto &dep : e->manifest.depends) {
                 Entry *d = find(dep);
                 const bool dep_ok = d && d->status == PluginStatus::Registered;
                 if (!dep_ok) {
@@ -521,7 +530,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
     candidates.clear();
     for (const auto &e : entries_) {
         if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.plugin->manifest().id);
+            candidates.insert(e.manifest.id);
         }
     }
     for (const auto &id : std::vector<std::string>(candidates.begin(), candidates.end())) {
@@ -529,7 +538,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
         if (!e || e->status != PluginStatus::Registered) {
             continue;
         }
-        for (const auto &svc : e->plugin->manifest().requires_services) {
+        for (const auto &svc : e->manifest.requires_services) {
             if (lookup_service(svc) == nullptr) {
                 mark_failed(*e, PluginFailReason::MissingService, svc);
                 candidates.erase(id);
@@ -543,7 +552,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
     candidates.clear();
     for (const auto &e : entries_) {
         if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.plugin->manifest().id);
+            candidates.insert(e.manifest.id);
         }
     }
     changed = true;
@@ -554,7 +563,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
             if (!e || e->status != PluginStatus::Registered) {
                 continue;
             }
-            for (const auto &dep : e->plugin->manifest().depends) {
+            for (const auto &dep : e->manifest.depends) {
                 Entry *d = find(dep);
                 const bool dep_ok = d && d->status == PluginStatus::Registered;
                 if (!dep_ok) {
@@ -571,7 +580,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
     candidates.clear();
     for (const auto &e : entries_) {
         if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.plugin->manifest().id);
+            candidates.insert(e.manifest.id);
         }
     }
 
@@ -588,7 +597,7 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
         stack.push_back(u);
         Entry *e = find(u);
         if (e) {
-            for (const auto &dep : e->plugin->manifest().depends) {
+            for (const auto &dep : e->manifest.depends) {
                 if (!candidates.count(dep)) {
                     continue;
                 }
@@ -649,7 +658,7 @@ std::vector<std::string> PluginHost::topo_order_for_phase(PluginPhase phase) con
         if (!e.plugin) {
             continue;
         }
-        const auto &man = e.plugin->manifest();
+        const auto &man = e.manifest;
         if (!has_phase(man.phases, phase)) {
             continue;
         }
@@ -697,7 +706,7 @@ std::vector<std::string> PluginHost::topo_order_for_phase(PluginPhase phase) con
         if (!e) {
             continue;
         }
-        const auto &man = e->plugin->manifest();
+        const auto &man = e->manifest;
         for (const auto &dep : man.depends) {
             if (!is_ready_provider(dep)) {
                 // Should have been Failed at resolve; skip edge
@@ -714,7 +723,7 @@ std::vector<std::string> PluginHost::topo_order_for_phase(PluginPhase phase) con
 
     auto priority_of = [&](const std::string &id) {
         const Entry *e = find(id);
-        return e ? e->plugin->manifest().priority : 100;
+        return e ? e->manifest.priority : 100;
     };
 
     // Min-heap by (priority, id)
@@ -778,7 +787,7 @@ LoadResult PluginHost::load_phase(PluginPhase phase) {
         }
         // Hard dep must be Loaded (or Registered only if not yet required — require Loaded if dep has any phase)
         bool dep_fail = false;
-        for (const auto &dep : e->plugin->manifest().depends) {
+        for (const auto &dep : e->manifest.depends) {
             Entry *d = find(dep);
             if (!d || (d->status != PluginStatus::Loaded && d->status != PluginStatus::Registered)) {
                 e->status = PluginStatus::Failed;
@@ -809,7 +818,7 @@ LoadResult PluginHost::load_phase(PluginPhase phase) {
             PluginContext load_ctx = last_ctx_;
             load_ctx.config = &last_config_;
             load_ctx.services.clear();
-            const auto &man = e->plugin->manifest();
+            const auto &man = e->manifest;
             for (const auto &svc : man.requires_services) {
                 if (void *fn = lookup_service(svc)) {
                     load_ctx.services.emplace(svc, fn);
@@ -840,12 +849,12 @@ LoadResult PluginHost::load_phase(PluginPhase phase) {
                     other.loaded_phases.end()) {
                     continue;
                 }
-                for (const auto &dep : other.plugin->manifest().depends) {
+                for (const auto &dep : other.manifest.depends) {
                     if (dep == id) {
                         other.status = PluginStatus::Failed;
                         other.reason = PluginFailReason::MissingHardDep;
                         other.fail_detail = id;
-                        push_event(other.plugin->manifest().id, phase, PluginStatus::Failed,
+                        push_event(other.manifest.id, phase, PluginStatus::Failed,
                                    PluginFailReason::MissingHardDep, id);
                     }
                 }
@@ -867,7 +876,7 @@ bool PluginHost::unload_plugin(std::string_view id, PluginContext &ctx) {
     if (!e || e->status != PluginStatus::Loaded) {
         return false;
     }
-    if (!e->plugin->manifest().support_reload) {
+    if (!e->manifest.support_reload) {
         return false;
     }
     e->plugin->unload(ctx);

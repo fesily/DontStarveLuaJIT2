@@ -123,51 +123,30 @@ local function HookKleiloadlua(encryptedMods, frostxxMods, injector, ctx)
     end
 end
 
-return {
-    id = "jit.runtime",
-    version = "1.0.0",
-    depends = {},
-    soft_depends = { "jit.tailcall", "debug.profiler" },
-    conflicts = {},
-    phases = "AfterModMain",
-    -- AlwaysOn when has_luajit: ForceJitOpt + EnabledJIT always apply from config.
-    options = { always = true },
-    support_reload = false,
-    priority = 70,
-    when = function(ctx)
-        if not ctx or not ctx.has_luajit then
-            return false
-        end
-        return true
-    end,
-    load = function(ctx)
-        local has_luajit = ctx and ctx.has_luajit
-        ForceJitOpt(has_luajit)
+-- Run with the package loader's context.
+local ctx = ...
+local has_luajit = ctx and ctx.has_luajit
+ForceJitOpt(has_luajit)
 
-        -- EnabledJIT uses GetModConfigData / ctx.config
-        if has_luajit then
-            local jit_mod = ctx.jit
-            if jit_mod and jit_mod.off then
-                jit_mod.off()
+-- EnabledJIT uses GetModConfigData / ctx.config
+if has_luajit then
+    local jit_mod = ctx.jit
+    if jit_mod and jit_mod.off then
+        jit_mod.off()
+    end
+    local enabled_jit = get_config(ctx, "EnabledJIT")
+    if enabled_jit then
+        AddSimPostInit(function()
+            local j = ctx and ctx.jit
+            if j and j.on then
+                j.on()
             end
-            local enabled_jit = get_config(ctx, "EnabledJIT")
-            if enabled_jit then
-                AddSimPostInit(function()
-                    local j = ctx and ctx.jit
-                    if j and j.on then
-                        j.on()
-                    end
-                end)
-            end
-        end
+        end)
+    end
+end
 
-        local injector = ctx and ctx.injector
-        local manager = ctx and ctx.encrypted_mod_manager
-        local encrypted = (manager and manager.EncryptedMods) or {}
-        local frostxx = (ctx and ctx.frostxx_mods) or {}
-        HookKleiloadlua(encrypted, frostxx, injector, ctx)
-    end,
-    unload = function(ctx)
-        -- Sticky by default.
-    end,
-}
+local injector = ctx and ctx.injector
+local manager = ctx and ctx.encrypted_mod_manager
+local encrypted = (manager and manager.EncryptedMods) or {}
+local frostxx = (ctx and ctx.frostxx_mods) or {}
+HookKleiloadlua(encrypted, frostxx, injector, ctx)

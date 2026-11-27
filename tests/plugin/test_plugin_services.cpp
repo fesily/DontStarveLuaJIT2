@@ -12,6 +12,18 @@ const char *hello() { return "ok"; }
 constexpr ds::plugin::ServiceDesc<int (*)(int)> kAddOne{"test.add_one"};
 constexpr ds::plugin::ServiceDesc<const char *(*)()> kHello{"test.hello"};
 
+// The manifest projection is what the loader read out of the package's
+// modinfo.lua; the plugin object carries behavior only.
+ds::plugin::PluginManifest window_manifest(const char *id) {
+    ds::plugin::PluginManifest man;
+    man.id = id;
+    man.version = "1.0.0";
+    man.phases = ds::plugin::PluginPhase::EarlyNative;
+    man.priority = 10;
+    man.options.kind = ds::plugin::OptionRuleKind::AlwaysOn;
+    return man;
+}
+
 } // namespace
 
 // Lifecycle order matters: registration, duplicate rejection and the export
@@ -50,7 +62,7 @@ TEST_CASE("test_plugin_services/all") {
         host.end_module_registration();
         REQUIRE_FALSE(host.register_service("test.hello", &hello));
         REQUIRE_EQ(kHello.request(), nullptr);
-        host.begin_module_registration();
+        host.begin_module_registration(window_manifest("test.hello.module"), false);
         REQUIRE(host.register_service("test.hello", &hello));
         REQUIRE_NE(kHello.request(), nullptr);
         REQUIRE_EQ(kHello.request()()[0], 'o');
@@ -79,17 +91,6 @@ TEST_CASE("test_plugin_services/all") {
 namespace {
 
 struct ExternalWindowPlugin final : ds::plugin::IPlugin {
-    ds::plugin::PluginManifest man{};
-
-    explicit ExternalWindowPlugin(const char *id) {
-        man.id = id;
-        man.version = "1.0.0";
-        man.phases = ds::plugin::PluginPhase::EarlyNative;
-        man.priority = 10;
-        man.options.kind = ds::plugin::OptionRuleKind::AlwaysOn;
-    }
-
-    const ds::plugin::PluginManifest &manifest() const override { return man; }
     bool can_load(const ds::plugin::PluginContext &) const override { return true; }
     void load(ds::plugin::PluginContext &) override {}
     void unload(ds::plugin::PluginContext &) override {}
@@ -111,8 +112,8 @@ TEST_CASE("test_plugin_services/external_window_is_invisible_until_publish") {
     const auto *pre_before = host.option_schema().find("test.preexisting");
     REQUIRE_NE(pre_before, nullptr);
 
-    ExternalWindowPlugin plugin("ext.staged");
-    host.begin_module_registration("ext.staged");
+    ExternalWindowPlugin plugin;
+    host.begin_module_registration(window_manifest("ext.staged"), true);
     REQUIRE(host.register_service("test.ext_window_service", &add_one));
     REQUIRE(host.register_game_injector_export("test.ext_window_export", &add_one));
     REQUIRE(host.register_option_schema(bool_schema("test.ext_window_key")));
@@ -146,8 +147,8 @@ TEST_CASE("test_plugin_services/external_window_conflict_never_removes_existing_
     REQUIRE(host.register_option_schema(bool_schema("test.shared_key")));
     REQUIRE_NE(host.option_schema().find("test.shared_key"), nullptr);
 
-    ExternalWindowPlugin plugin("ext.rejected");
-    host.begin_module_registration("ext.rejected");
+    ExternalWindowPlugin plugin;
+    host.begin_module_registration(window_manifest("ext.rejected"), true);
     // Registering an identical key is still a conflict: this window did not
     // create the entry and must not be able to remove it on rollback.
     REQUIRE_FALSE(host.register_option_schema(bool_schema("test.shared_key")));
