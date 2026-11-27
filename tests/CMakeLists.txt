@@ -1139,6 +1139,9 @@ endif()
 add_test(NAME net_stats_decode COMMAND test_net_stats_decode)
 
 if (UNIX AND NOT APPLE)
+  # src/FunctionRelocation finds libdwarf in its own directory scope, so the
+  # imported target is not visible from this sibling directory; find it here.
+  find_package(libdwarf CONFIG REQUIRED)
   add_executable(test_eh_frame_starts
       ${CMAKE_CURRENT_SOURCE_DIR}/function_relocation/test_eh_frame_starts.cpp)
   target_include_directories(test_eh_frame_starts PRIVATE
