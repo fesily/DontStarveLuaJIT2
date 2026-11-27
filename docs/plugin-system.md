@@ -135,18 +135,10 @@ File pattern: `src/DontStarveInjector/plugins/plugin_my_feature/plugin_my_featur
 namespace {
 using namespace ds::plugin;
 
+// The module carries BEHAVIOR only. Identity, phase, ordering, dependencies and the
+// option gate come from the package's modinfo.lua (see §3.1.1), which the loader
+// parses and hands to PluginHost::begin_module_registration.
 struct MyFeaturePlugin final : IPlugin {
-    PluginManifest man{};
-    MyFeaturePlugin() {
-        man.id = "my.feature";
-        man.version = "1.0.0";
-        man.phases = PluginPhase::EarlyNative;
-        man.support_reload = false;
-        man.priority = 50;
-        man.options.kind = OptionRuleKind::AllOf;
-        man.options.keys = {"EnableMyFeature"};
-    }
-    const PluginManifest &manifest() const override { return man; }
     bool can_load(const PluginContext &ctx) const override { return ctx.is_client; }
     void load(PluginContext &) override { MyFeatureInstall(); /* fail-fast */ }
     void unload(PluginContext &) override {}
@@ -156,7 +148,7 @@ MyFeaturePlugin g_my_feature;
 } // namespace
 
 DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION; // "1"
+    return DS_PLUGIN_ABI_VERSION; // "2"
 }
 
 DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
@@ -212,17 +204,25 @@ Dual-face features live as a **DST mini-mod package** under one directory, not a
 
 1. Create `src/DontStarveInjector/plugins/plugin_<stem>/` for the native MODULE
    (`ds_add_dynamic_plugin`) plus package Lua sources.
-2. Add a **DST-complete** `modinfo.lua` (engine hard fields + private `plugin_id` /
-   `options` / …) and `modmain.lua` (+ optional `scripts/`). See package aggregation
-   design §6 for the engine-compatible field set.
+2. Add a `modinfo.lua` — **the package's only manifest**: shared plugin fields
+   (`plugin_id`, `version`, `priority`, `support_reload`, `configuration_options`
+   with per-row `host_gate`), the Lua-host fields (`phases`, `depends`,
+   `soft_depends`, `conflicts`, `when`, `can_load`), the DST engine fields
+   (required for external packs), and — when the package ships a module — the
+   `native = { … }` face (`phases = "EarlyNative"`, `priority`, `support_reload`,
+   `depends`/`soft_depends`/`conflicts`, `requires_services`, `option_rule`).
+   `modmain.lua` (+ optional `scripts/`) is the Lua entry, run as a lifecycle
+   script with `local ctx = ...`.
 3. **No registry edit needed**: `Mod/plugins/init.lua` discovers packages from disk
-   (`GameInjector.DS_LUAJIT_list_plugin_packages`) and calls `load_package` for
-   each `plugin_*` dir that has `modinfo.lua` (not `load_flat` for dual-face).
-4. Keep identity SSOT in package `modinfo`; native `PluginManifest` must match
-   (`python tools/check_plugin_package_identity.py --source-root .`). The same
-   gate requires `Mod/plugins/<stem>/modinfo.lua` to be byte-identical to src.
-   Prefer regenerating native constants later via optional identity codegen;
-   hand-sync is fine until then.
+   (`GameInjector.DS_LUAJIT_list_plugin_packages`) and calls `load_package` for each
+   `plugin_*` dir that has both `modinfo.lua` and `modmain.lua` (a native-only
+   package stays out of the Lua registry).
+4. Keep identity in that single file. `ds_add_dynamic_plugin` stages the manifest
+   next to the module (appending `plugin_build_config = "<config>"` to the
+   installed copy only), `ds_plugin_modinfo_tool` reads it for the release
+   catalogue and for the built-in identity reservation
+   (`generated/BuiltinPluginIdentities.inc`), and `DynamicPluginLoader` refuses a
+   module whose manifest is missing, unparsable or has no native face.
 5. **Do not** add a flat dual-face face at `Mod/plugins/<face>.lua` or park business
    scripts only under `Mod/scripts/` — they belong in the package directory.
 6. **Windows-only native module** (e.g. `plugin_render_shadow`, which needs the
@@ -318,15 +318,9 @@ simply absent from the list on Linux/macOS instead of aborting the chunk.
 Each package loads under `pcall`, so one broken `modinfo.lua` is logged and the
 rest still register (mirrors the native loader).
 
-Flat Lua faces stay explicit in the same file:
-
-```lua
-local registry = {
-    load_flat("jit_tailcall"),
-    load_flat("network_entity"),
-    load_flat("jit_runtime"),
-}
-```
+There are no flat Lua faces any more: `jit.tailcall`, `network.entity` and
+`jit.runtime` are packages too (`plugins/plugin_jit_tailcall/`, …), each with its
+own `modinfo.lua` + `modmain.lua`.
 
 Without `GameInjector` (not injected, no `core.vm`, unit-test runs) there is no
 Lua bridge and every Lua face would be inert, so `init.lua` returns an **empty**
@@ -335,15 +329,15 @@ There is deliberately no static fallback list — it would reintroduce the secon
 source of truth that drifted from the installed set. New dual-face packages
 therefore need **no** registry edit.
 
-Packages whose `modinfo` sets `luajit_plugin_pack = true` are skipped by the
-built-in registry. The marker only says "this package is a plugin" and carries no
-identity. `plugin_dummy` (id `debug.dummy`) keeps it as a **legacy fixture** so the
-in-tree smoke package is not loaded into this mod's own registry; external packs are
-discovered by `discover_external.lua` instead.
+The registry has no marker special case: a built-in package is whatever carries
+both `modinfo.lua` and `modmain.lua`, and a native-only package (`plugin_dummy`,
+`plugin_core_vm`, `plugin_manager`, `plugin_network_tick`, `plugin_render_*`) has no
+`modmain.lua` so it never enters it. External packs are discovered by
+`discover_external.lua` instead; their root manifest sets
+`luajit_plugin_pack = true` for the C-side admission.
 
-`load_package` loads `plugins/plugin_<stem>/modinfo.lua` (+ modmain rebind).
-`load_flat` uses `kleiloadlua(MODROOT .. "plugins/" .. name .. ".lua")` in-game,
-or `require("plugins." .. name)` under unit tests.
+`load_package` loads `plugins/plugin_<stem>/modinfo.lua` and then runs
+`modmain.lua` as a lifecycle script with `local ctx = ...`.
 
 ### 4.3 Runtime wiring (already in modmain)
 
@@ -587,14 +581,18 @@ When adding a plugin:
 2. **Native hooks needed at inject time?** → dynamic module under
    `src/DontStarveInjector/plugins/plugin_<stem>/` + `ds_add_dynamic_plugin`.
    Register option schema in `ds_plugin_module_init` **before** `register_plugin`. If cascade must parse the key before Host load, also add it to `RegisterBuiltinBusinessOptionSchema` (or the plugin's cascade seed). **Do not** add a new field on `GameJitModConfig`.
-3. **Dual-face / Lua + game API?** → package layout (not flat face):
-   - `modinfo.lua` + `modmain.lua` (+ `scripts/`) next to the native sources
+3. **Dual-face / Lua + game API?** → package layout:
+   - `modinfo.lua` (shared fields + `native = { … }`) + `modmain.lua` (+ `scripts/`)
+     next to the native sources
    - no `Mod/plugins/init.lua` edit — discovery finds the package (§4.2)
-   - Identity gate green vs native `man.id` / `man.version` / option keys
-4. **Lua-only (no native MODULE this round)?** → flat `Mod/plugins/<name>.lua` +
-   `load_flat("<name>")` still OK (`jit.*`, `network.entity`).
-5. Set `plugin_id` / `id`, `options`, `depends` / `soft_depends` / `conflicts`, `priority`, `when`/`can_load`.
-6. Implement package `modmain` (or flat `load`) only; leave `unload` empty unless `support_reload = true`.
+   - `ds_plugin_modinfo_tool inspect <modinfo.lua>` prints the id/version/native/ABI
+     the loader and the release generator will see
+4. **Lua-only (no native MODULE this round)?** → a package too: same
+   `modinfo.lua` + `modmain.lua`, no `native` table (`plugin_jit_runtime`, …).
+5. Set `plugin_id`, `version`, `options` (or `host_gate` rows), `depends` /
+   `soft_depends` / `conflicts`, `priority`, `when`/`can_load`; the native face
+   repeats the subset it needs under `native`.
+6. Implement `modmain.lua` only; leave `unload` out unless `support_reload = true`.
 7. Do not edit `Inject()` / `LoadGameModConfig` / `_M:Main` feature lists beyond host calls already present. Keep `RegisterBuiltinPlugins` empty for business features.
 8. Extend L-A/L-B/L-C/L-E as appropriate; run L-F; L-G when game binary available; identity gate for dual-face packages.
 
@@ -622,10 +620,10 @@ When adding a plugin:
 | `Mod/plugins/host.lua` | Lua host |
 | `Mod/plugins/init.lua` | Lua registry |
 | `Mod/plugins/package_load.lua` | Package load helper (modinfo sandbox + modimport rebind) |
-| `Mod/plugins/plugin_*/` | Dual-face runtime packages (modinfo/modmain/scripts; DLL staged) |
-| `Mod/plugins/*.lua` | Lua-only flat plugins (`load_flat`) |
-| `tools/gen_plugins_manifest.py` | Partial manifests + package zips (DLL + package Lua) |
-| `tools/check_plugin_package_identity.py` | Dual-face modinfo vs native identity gate |
+| `Mod/plugins/plugin_*/` | Installed packages (`modinfo.lua`, `modmain.lua`, `scripts/`, module) |
+| `src/DontStarveInjector/core/PluginModinfo.*` | The one manifest parser (`parse_plugin_modinfo`) |
+| `tools/plugin_modinfo.cpp` | `ds_plugin_modinfo_tool`: `inspect` / `reserve` over that parser |
+| `tools/gen_plugins_manifest.py` | Platform catalogues (`plugin-assets.json`) + package zips (module + modinfo + Lua face) |
 | `Mod/modmain.lua` | AfterModMain host call site |
 | `tests/plugin/*` | L-A/B/C/E/F + `test_config_view_build` / `test_config_schema` |
 | `tests/plugin_server/*` | L-G (+ `--scenario present\|absent\|vm_disabled`) |
@@ -789,15 +787,15 @@ Design: `docs/superpowers/specs/2026-08-05-plugin-manager-design.md` (**Accepted
 | Source | How |
 |---|---|
 | `{platform}_Mod.zip` | Unpack the monorepo release zip; keep `plugins/` under the **mod** root (not game `bin64/plugins`). `install.bat` (Windows) only copies the inject shell `bin64\windows\Winmm.dll` into game `bin64`; `install_linux.sh` stages the Linux stub + launcher. Injector/plugins/deps ship in place. |
-| Per-plugin zip | From the same Release: `plugin_<stem>-<ver>-<platform>.zip` (e.g. `plugin_network_rpc-1.0.0-windows.zip`). Extract module + optional `plugin_*.meta.json` into mod `plugins/`. |
+| Per-plugin zip | From the same Release: `plugin_<stem>-<ver>-<platform>.zip` (e.g. `plugin_network_rpc-1.0.0-windows.zip`). Extract the module **and its `modinfo.lua`** (plus the optional `modmain.lua`/`scripts/`) into `plugins/<stem>/`. There is no identity sidecar. |
 | `plugins/update_pending/` | Drop replacement modules here when the live DLL is locked. L0 `apply_pending_plugin_updates` runs **before** `LoadLibrary` on every inject — no manager needed. |
 
-Also published for humans and tools: `plugins-manifest.json` (catalog of ids, versions, assets, sha256, per-platform `build_config`). CI stages `plugins/` via `install(TARGETS … DESTINATION plugins)` so Mod zips include modules even without the manager.
+Also published for humans and tools: `plugin-assets.json` (`schema_version = 2`; ids, versions, assets, sha256, per-platform `package`/`build_config`, module ABI). CI stages `plugins/` via `install(TARGETS … DESTINATION plugins)` so Mod zips include modules even without the manager.
 
 ```text
 Release assets (manual baseline):
   {platform}_Mod.zip              full mod + shell package + real Injector + plugins/ + deps/
-  plugins-manifest.json           catalog
+  plugin-assets.json              catalog (schema 2 + module ABI)
   plugin_<stem>-<ver>-<platform>.zip   single module package
 ```
 
@@ -932,12 +930,12 @@ Loading a DLL built for another configuration (Release asset into a Debug tree, 
 
 | | |
 |---|---|
-| Stamp | `build_config` in the manifest platform slot **and** in the packaged `<stem>.meta.json`; values `Debug` / `Release` / `RelWithDebInfo` / `MinSizeRel` / `any` (raw CMake config name, for humans) |
+| Stamp | `build_config` in the catalogue platform slot **and** in the installed package's `modinfo.lua` (`plugin_build_config`, appended by the CMake staging step; the source tree stays unstamped); values `Debug` / `Release` / `RelWithDebInfo` / `MinSizeRel` / `any` (raw CMake config name, for humans) |
 | Compatibility | compared as **classes**, not exact names: on Windows/MSVC `Debug` is isolated (debug CRT `ucrtbased.dll`/`msvcp140D.dll`, `/MDd`, `_ITERATOR_DEBUG_LEVEL=2`, `d`-suffixed vcpkg deps) while `Release` / `RelWithDebInfo` / `MinSizeRel` are interchangeable (`/MD`, IDL 0, differing only in optimisation/debug-info flags). POSIX shares one libstdc++/libc++ ABI, so no pair is rejected there |
-| Producer | `tools/gen_plugins_manifest.py --build-config <cfg>` (default: inferred from the plugins dir path, else `any`). CI passes one job-level `PLUGIN_BUILD_CONFIG` that also drives `cmake --build --config`, so the shipped assets and the published stamps cannot drift |
-| Consumer | `plugin_manager` compares the slot stamp with its own `DS_PLUGIN_BUILD_CONFIG` (CMake `$<CONFIG>`; absent ⇒ `any` ⇒ unconstrained, which keeps legacy/unstamped manifests installable) |
+| Producer | `tools/gen_plugins_manifest.py --build-config <cfg> --manifest-tool <exe>`; every installed package's stamp must equal `--build-config` or the run fails. CI passes one job-level `PLUGIN_BUILD_CONFIG` that also drives `cmake --build --config`, so the shipped assets and the published stamps cannot drift |
+| Consumer | `plugin_manager` compares the slot stamp with its own `DS_PLUGIN_BUILD_CONFIG` (CMake `$<CONFIG>`) |
 | Mismatch | an **incompatible class** is refused before any download (see `build_config_compatible`): no bytes fetched, nothing written, counted as `refused` (never as a failure) — `attempted == succeeded + refused` means “nothing failed” |
-| Visible as | `[plugin_manager] apply refused <id>: build mismatch …` (stderr), progress message `refused N/M (build config mismatch)`, boot log `[plugin_manager] refused N update(s): build config mismatch`, `status.build_config` (this build) and per-plugin `status.plugins[].build_config` / `build_mismatch` (from the local meta) |
+| Visible as | `[plugin_manager] apply refused <id>: build mismatch …` (stderr), progress message `refused N/M (build config mismatch)`, boot log `[plugin_manager] refused N update(s): build config mismatch`, `status.build_config` (this build) and per-plugin `status.plugins[].build_config` / `build_mismatch` (from the local `modinfo.lua`) |
 | `any` | explicit opt-out stamp; also the default for ad-hoc/non-CMake builds, so nothing is over-constrained |
 
 ### 13.3 Soft absence / non-core guarantee
@@ -984,10 +982,10 @@ The lock file is never deleted by the code (deleting it while held would let a t
 
 | | |
 |---|---|
-| Manifest | platform slot `package: "<stem>"`; `module` (**must be `<package><ext>`**) and `files[]` are **relative to that dir** (`modinfo.lua`, `scripts/x.lua`). Manifest without `package` ⇒ `package` = module stem (migrates already-published flat manifests); `||` `| Install target | `<plugins_dir>/<package>/<member>` with subdirs preserved; a locked/live target falls back to `<plugins_dir>/update_pending/<package>/<member>`, moved in next boot. A legacy flat pending member (`update_pending/plugin_x.dll`) is translated into its package dir by the mover |
+| Manifest | catalogue `schema_version: 2` + `abi_version` (both must match this build); platform slot needs explicit `package`, `module`, `files[]`, `build_config`; `module` (**must be `<package><ext>`**) and `files[]` are **relative to that dir** and must list the module and `modinfo.lua`; `||` `| Install target | `<plugins_dir>/<package>/<member>` with subdirs preserved; a locked/live target falls back to `<plugins_dir>/update_pending/<package>/<member>`, moved in next boot. A legacy flat pending member (`update_pending/plugin_x.dll`) is translated into its package dir by the mover |
 | Atomicity | a package update moves as **one unit**: if any member cannot be written in place (the module is loaded/locked), every member goes to `update_pending/<package>/`, so a running boot never mixes a new Lua face/meta with the old module |
-| Cleanup | every boot consolidates leftovers (`consolidate_flat_plugin_layout`, under the tree lock): a flat module/meta whose package dir exists is removed (stale flat-install leftover); a flat module without a package dir is kept but warned about — move it into `plugins/<stem>/` |
-| Inventory | scans package dirs only (flat modules are invisible), so status/version/stamps match what the loader loads |
+| Inventory | a package is a `plugins/<stem>/` dir with a current-platform module and a valid `modinfo.lua` (native face required); a missing/unreadable manifest or an id two packages declare keeps it out of the updatable list |
+| Verified apply | after extraction the zip's own `modinfo.lua` must match the catalogue (id, version, native, `build_config`); otherwise nothing is written and the staging copy is dropped |
 | Generator | emits `package`; when a build tree holds both layouts, one entry per stem (package preferred) |
 
 Safety is unchanged: `package` must be a single safe segment and every member is validated as a safe relative path (no absolute/drive/`..`/backslash), so a hostile manifest cannot write outside `<plugins_dir>/<package>/`.

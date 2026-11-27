@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- Changed: **one manifest per package (`modinfo.lua`), module ABI bumped to 2.** Every package —
+  built-in, Lua-only or external — has exactly one hand-written manifest: shared `plugin_id` +
+  `version`, and the native face in the same file as
+  `native = { phases = "EarlyNative", priority, support_reload, depends/soft_depends/conflicts,
+  requires_services, option_rule }`. `IPlugin::manifest()` and each module's `man` table are gone
+  (a module carries behavior only), the installed `<stem>.meta.json` identity sidecar is gone, and
+  the flat `Mod/plugins/*.lua` faces are gone (`jit.tailcall`/`network.entity`/`jit.runtime` are now
+  `plugin_jit_*`/`plugin_network_entity` packages). `DynamicPluginLoader` reads the adjacent manifest
+  before mapping and reports `modinfo:<parse_error>` / `modinfo:missing_native`;
+  `begin_module_registration(manifest, external)` opens the window with that projected identity and
+  does not open it at all (so `init` never runs, `registration_rejected`) when the id is taken;
+  publishing requires exactly one `IPlugin` and no key conflicts. `ds_plugin_module_abi_version()`
+  is now mandatory: missing or not `"2"` is `abi_mismatch` (the forced `plugin_core_vm` mapping path
+  validates it too). The C parser `PluginModinfo` (formerly `ExternalPluginModinfo`) serves both
+  built-in and external packages, supports the helpers the built-in manifests already use
+  (`translate`/`toggle`/`AddSection`/`disable_by_*`/`platform_info = nil`) and refuses precompiled
+  PUC/LuaJIT chunks.
+- Changed: **install, release and rollback are driven by that manifest.** `ds_add_dynamic_plugin`
+  requires the source manifest and uses `file(GENERATE)` to stage `modinfo.lua` (with
+  `plugin_build_config = "<config>"` appended) plus `modmain.lua`/`scripts/*.lua` next to the module,
+  installing the same bytes (the source tree stays unstamped); Lua-only packages use the same
+  `ds_stage_plugin_package`. New `ds_plugin_modinfo_tool` (`inspect` / `reserve`) compiles the same
+  parser: `reserve` generates `generated/BuiltinPluginIdentities.inc` (replacing
+  `tools/check_plugin_package_identity.py` and the hand-written identity table), `inspect` feeds
+  `tools/gen_plugins_manifest.py` id/version/ABI/stamp per package, and the catalogue is now
+  `plugin-assets.json` (`schema_version = 2` with the module ABI) whose zip members are the module +
+  `modinfo.lua` + the package's Lua face. `PluginLocalInventory` lists only packages with a
+  current-platform module and a valid manifest carrying a native face (both entries are excluded on a
+  duplicate id); `apply_one_plugin` verifies the extracted manifest against the catalogue
+  (`apply: modinfo mismatch for <id>`, nothing written); `PluginPendingUpdates` only applies
+  `update_pending/<package>/` members and leaves root-level legacy flat entries alone.
+- Verification: `plugin_release_catalog` (`test_gen_plugins_manifest.py --manifest-tool …`) covers
+  catalogue/zip/version-stamp/duplicate-id/ABI-drift; `plugin_dynamic_loader` uses two
+  self-contained MODULE fixtures to prove `abi_mismatch` skips init, `modinfo:missing_native` skips
+  mapping, and a duplicate id yields `registration_rejected` while the earlier registration stays;
+  `external_plugin_modinfo` adds identity/version/native/option-rule/dense-array cases;
+  `plugin_local_inventory`/`plugin_apply_offline` (including "a manifest mismatch leaves the
+  installed bytes untouched")/`plugin_pending_updates` are rewritten; `plugin_host_lua` and
+  `plugin_package_load` now load the real packages from `src/DontStarveInjector/plugins` and split
+  built-in vs external required fields; `plugin_option_bake_check` passes (the `NetworkOptEntity`
+  row is generated from `plugin_network_entity`). All 21 gate tests green; real-game
+  `plugin_external_pack_server`/`_client` pass (`core.vm` registers and 11 Lua packages are
+  discovered; the four markers fire once when enabled and stay zero after a disabled restart).
+
 - Changed: **external pack Lua faces load when the owning env is registered.** `discover_external`
   now only records candidates (`modname/root/plugin_id/stem`); `modmain` installs a
   `surface:add_env_hook` callback from its own `Main()` and loads `plugin_main.lua` after the

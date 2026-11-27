@@ -102,7 +102,21 @@ mods/MyPack/plugin_myfeature.dylib   -- macOS（macOS 同时识别 .dylib 与 .s
   `ambiguous_module`，两个面都被拒绝。
 - 原生模块只能读取**根目录**里的文件；不允许符号链接/重解析点。
 
-最小 C++ 模块（导出两个符号）：
+身份写在根 `modinfo.lua` 的 `native` 表里（模块自己不带身份）：
+
+```lua
+luajit_plugin_pack = true
+plugin_id = "vendor.feature"
+version = "1.0.0"
+
+native = {
+    phases = "EarlyNative",       -- 唯一支持的原生阶段
+    priority = 10,
+    option_rule = "host_gate",    -- 或 { all_of = { "EnableFeature" } } / { string_eq = {…} }
+}
+```
+
+最小 C++ 模块（只导出两个符号，只提供行为）：
 
 ```cpp
 #include "core/PluginModuleAbi.hpp"
@@ -110,14 +124,6 @@ mods/MyPack/plugin_myfeature.dylib   -- macOS（macOS 同时识别 .dylib 与 .s
 
 namespace {
 struct MyPlugin final : ds::plugin::IPlugin {
-    ds::plugin::PluginManifest man{};
-    MyPlugin() {
-        man.id = "vendor.feature";      // 必须与 modinfo 的 plugin_id 逐字节相等
-        man.version = "1.0.0";
-        man.phases = ds::plugin::PluginPhase::EarlyNative;
-        man.options.kind = ds::plugin::OptionRuleKind::AlwaysOn;
-    }
-    const ds::plugin::PluginManifest &manifest() const override { return man; }
     bool can_load(const ds::plugin::PluginContext &) const override { return true; }
     void load(ds::plugin::PluginContext &) override { /* 初始化钩子等 */ }
     void unload(ds::plugin::PluginContext &) override {}
@@ -126,18 +132,19 @@ MyPlugin g_plugin;
 } // namespace
 
 DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
+    return DS_PLUGIN_ABI_VERSION;   // "2"；缺失或不符 → abi_mismatch，init 不执行
 }
 
 DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
     if (host == nullptr) return false;
     host->register_plugin(&g_plugin);
-    return true;   // 恰好 1 个 IPlugin；多于 1 个或 id 不符会整体回滚
+    return true;   // 恰好 1 个 IPlugin；0 个、多于 1 个或键冲突都会整体回滚
 }
 ```
 
-原生登记是一个全有或全无的事务：恰好提交 1 个 `IPlugin`、`manifest().id` 与声明一致、
-option schema / service / GameInjector export / signature provider 无键冲突，才会发布；
+原生登记是一个全有或全无的事务：恰好提交 1 个 `IPlugin`，option schema / service /
+GameInjector export / signature provider 无键冲突，才会发布；投影 id 已被占用时窗口根本
+不打开（`registration_rejected`），`ds_plugin_module_init` 不执行；
 失败时全部回滚（进入过 `ds_plugin_module_init` 的模块保持映射，不会 `dlclose`）。
 
 ---
@@ -340,8 +347,8 @@ mods/MyPack/
 1. **根映射**：mod 是否在 `<game>/mods/<name>` 或 Workshop content 根下？名字是否含非法字符？
 2. **档案**：客户端当前账号的 `client_save/modindex(_dev)` 是否有该条目且 `enabled=true`？
    专用服选中的 `modoverrides.lua` 是否正确？（`-force_enable_mods` 不算授权）
-3. **清单**：根 `modinfo.lua` 是否在沙箱中能跑完？`plugin_id` 是否合法、是否与原生模块
-   `man.id` 逐字节相等？
+3. **清单**：根 `modinfo.lua` 是否在沙箱中能跑完？`plugin_id` 是否合法、`version` 是否非空？
+   原生包是否声明了 `native = { phases = "EarlyNative", … }`？（缺 native 表 → `modinfo:missing_native`）
 4. **模块数**：当前平台根目录是否为 0 或 1 个 `plugin_*.<ext>`？
 5. **身份**：是否与内置插件或其他已发布外部插件撞 id/stem？
 6. **Lua 面**：`plugin_main.lua` 是否存在、`when` 是否为真、host 选项是否关闭？
@@ -369,7 +376,8 @@ harness 用真实 `modoverrides.lua` / `client_save/modindex(_dev)` 授权（不
 ## 9. 禁止事项速查
 
 - ❌ 根目录放 2 个以上当前平台原生模块 → `ambiguous_module`，两个面都拒绝。
-- ❌ 原生模块 `man.id` 与 `plugin_id` 不一致 → 整包拒绝。
+- ❌ 原生包缺 `native` 表 / `version` / `plugin_id` → 整包拒绝（`modinfo:*`），模块不映射。
+- ❌ 模块不导出 `ds_plugin_module_abi_version` 或返回旧 ABI → `abi_mismatch`，init 不执行。
 - ❌ 在清单里访问 `TheNet`/`TheWorld`/`io`/`os`/`pcall` 等 → 清单解析失败。
 - ❌ 用 `plugin_id` 之外的目录名另起身份；或让 `<mod>/plugins/` 承载插件。
 - ❌ 客户端原生依赖 `-force_enable_mods`/`modsettings.lua`/临时启用 → 不会获得原生权限。
