@@ -127,22 +127,16 @@ local function normalize_modimport_name(name)
     return rel
 end
 
--- External packs are read through the C admission table (pack_readfile); the
--- returned text is compiled by this VM. No path is ever joined here, and the
--- loader never falls back to this mod's MODROOT.
-local function external_reader(api)
-    local read = api.readfile
-    return function(rel)
-        if type(read) ~= "function" then
-            return "external package readfile is missing"
-        end
-        local source, err = read(rel)
-        if type(source) ~= "string" then
-            return "cannot read " .. tostring(rel) .. ": " .. tostring(err)
-        end
-        local chunk, compile_err = (loadstring or load)(source, "@" .. tostring(rel))
+-- Both internal and external packages are read with the engine loader (kleiloadlua); the
+-- external C admission now only decides identity/root, not how the Lua face is read.
+local function package_loader(api)
+    if type(api.kleiloadlua) == "function" then
+        return api.kleiloadlua
+    end
+    return function(path)
+        local chunk, err = loadfile(path)
         if not chunk then
-            return tostring(compile_err)
+            return err
         end
         return chunk
     end
@@ -179,64 +173,12 @@ local function build_plugin_table(env, package_root, stem, api)
         priority = rawget(env, "priority") or 100,
         when = rawget(env, "when"),  -- rawget: parent may be strict.lua (no bare when)
         can_load = rawget(env, "can_load"),
-        -- External package marker: host.lua strips this plugin's context for it.
+        -- External package marker: kept for diagnostics; the loader path is the same.
         external = external,
         entry_file = entry_file,
         load = function(ctx)
-            local modmain_path = package_root .. entry_file
-            -- External (other mod's) packages keep the host-granted injector tables but never
-            -- this plugin's mod env or controller; generic config lookups stay available.
-            if external and type(ctx) == "table" then
-                local stripped = {}
-                for key, value in pairs(ctx) do
-                    if key ~= "mod_env" and key ~= "controller" then
-                        stripped[key] = value
-                    end
-                end
-                ctx = stripped
-            end
-            local parent_modimport = api.modimport
             local parent_env = api.parent_env or _G
-            local reader = external and external_reader(api) or nil
-            -- An external package's modimport must stay inside its own pack root: this mod's
-            -- modimport resolves relative to its own MODROOT, which would load the wrong file.
-            local package_modimport = api.package_modimport
-            if external and type(package_modimport) ~= "function" then
-                package_modimport = function(root, rel, package_env)
-                    local chunk = reader(rel .. ".lua")
-                    if type(chunk) ~= "function" then
-                        error("package modimport failed: " .. rel .. ".lua " .. tostring(chunk), 2)
-                    end
-                    setfenv(chunk, package_env or parent_env)
-                    return chunk()
-                end
-            end
-            local mod_env
-            local bound_modimport
-            bound_modimport = function(name)
-                -- Prefer package-root relative paths (DST-style scripts/...).
-                local rel = normalize_modimport_name(name)
-                if package_modimport then
-                    return package_modimport(package_root, rel, mod_env)
-                end
-                if parent_modimport then
-                    -- Fallback: call parent with package-relative path string for tests.
-                    return parent_modimport(rel)
-                end
-                error("modimport not available in package load")
-            end
-            -- Host gate_ctx supplies injector/config for this mod's own packages. An external
-            -- package gets only the explicit host grant carried on the discovery api
-            -- (api.injector / api.game_lua_injector): never ctx, never its parent env.
-            local injector, game_lua_injector
-            if external then
-                injector = api.injector
-                game_lua_injector = api.game_lua_injector
-            else
-                injector = (ctx and ctx.injector) or rawget(_G, "GameInjector")
-                game_lua_injector = (ctx and ctx.game_lua_injector)
-                    or rawget(_G, "GameLuaInjector")
-            end
+            local loader = package_loader(api)
             local get_config = config_lookup or api.GetModConfigData
             if type(get_config) ~= "function" and ctx and type(ctx.config) == "function" then
                 get_config = ctx.config
@@ -246,9 +188,19 @@ local function build_plugin_table(env, package_root, stem, api)
                     return cfg[key]
                 end
             end
+            -- An external pack only gets the explicit host grant; the gate ctx and the engine
+            -- GLOBAL must not supply injector tables for it.
+            local injector, game_lua_injector
+            if external then
+                injector = api.injector
+                game_lua_injector = api.game_lua_injector
+            else
+                injector = (ctx and ctx.injector) or rawget(_G, "GameInjector")
+                game_lua_injector = (ctx and ctx.game_lua_injector)
+                    or rawget(_G, "GameLuaInjector")
+            end
             local env_fields = {
-                modimport = bound_modimport,
-                MODROOT = package_root, -- package-local for this chunk only
+                MODROOT = package_root,
                 print = api.print or print,
                 GetModConfigData = get_config,
                 AddGamePostInit = api.AddGamePostInit or function(fn) fn() end,
@@ -260,34 +212,39 @@ local function build_plugin_table(env, package_root, stem, api)
                 env_fields.GameLuaInjector = game_lua_injector
             end
             if not external then
-                -- The host's thin chunk env owns the mod hooks; packages get them through the
-                -- discovery api (the face no longer carries them, so GLOBAL stays clean).
                 env_fields.AddSimPostInit = api.AddSimPostInit
                 env_fields.AddPlayerPostInit = api.AddPlayerPostInit
                 env_fields.AddPrefabPostInit = api.AddPrefabPostInit
             end
-            -- The owning mod may carry its own bound injector tables; the parent env still
-            -- may not answer these names (an external package only sees the host grant).
-            local function parent_lookup(_, key)
-                if external and (key == "GameInjector" or key == "GameLuaInjector") then
-                    return nil
+            local mod_env
+            env_fields.modimport = function(name)
+                local rel = normalize_modimport_name(name)
+                if type(api.package_modimport) == "function" then
+                    return api.package_modimport(package_root, rel, mod_env)
                 end
-                return parent_env[key]
+                local chunk = loader(package_root .. rel .. ".lua")
+                if type(chunk) ~= "function" then
+                    error("package modimport failed: " .. tostring(chunk or (rel .. ".lua")), 2)
+                end
+                setfenv(chunk, mod_env or parent_env)
+                return chunk()
+            end
+            -- The owning mod's env is the parent, but an external pack may not borrow the
+            -- injector tables from it (nor from the engine GLOBAL behind it).
+            local parent_index = parent_env
+            if external then
+                parent_index = function(_, key)
+                    if key == "GameInjector" or key == "GameLuaInjector" then
+                        return nil
+                    end
+                    return parent_env[key]
+                end
             end
             mod_env = setmetatable(env_fields, {
-                __index = external and parent_lookup or parent_env,
+                __index = parent_index,
                 __newindex = parent_env,
             })
-            if external then
-                load_chunk(entry_file, mod_env, reader)
-            else
-                local loader = api.kleiloadlua or function(p)
-                    local f, err = loadfile(p)
-                    if not f then return err end
-                    return f
-                end
-                load_chunk(modmain_path, mod_env, loader)
-            end
+            load_chunk(package_root .. entry_file, mod_env, loader)
         end,
         unload = function(ctx) end,
     }
@@ -329,16 +286,7 @@ function M.load_package_from_root(package_root, stem, api)
     local env = make_modinfo_env(stem, package_root, api)
     M.last_modinfo_env = env
     local external = api.external == true
-    if external then
-        load_chunk("modinfo.lua", env, external_reader(api))
-    else
-        local loader = api.kleiloadlua or function(p)
-            local f, err = loadfile(p)
-            if not f then return err end
-            return f
-        end
-        load_chunk(package_root .. "modinfo.lua", env, loader)
-    end
+    load_chunk(package_root .. "modinfo.lua", env, package_loader(api))
     local ok, err
     if external then
         ok, err = M.validate_external_modinfo(env, api.expected_plugin_id)

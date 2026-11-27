@@ -66,7 +66,15 @@ TOKEN_PLUGIN = "EP_PLUGIN_ONCE"
 TOKEN_IMPORT = "EP_IMPORT_ONCE"
 TOKEN_INJECTOR = "EP_INJECTOR"
 TOKEN_GAMELUA = "EP_GAMELUA"
-TOKENS = (TOKEN_NATIVE, TOKEN_DSTMOD, TOKEN_PLUGIN, TOKEN_IMPORT, TOKEN_INJECTOR, TOKEN_GAMELUA)
+TOKEN_RAW_FN = "EP_RAW_FN"
+TOKEN_RAW_SAME = "EP_RAW_SAME"
+TOKEN_RAW_VIEW = "EP_RAW_VIEW"
+TOKEN_RAW_PEN = "EP_RAW_PEN"
+TOKENS = (TOKEN_NATIVE, TOKEN_DSTMOD, TOKEN_PLUGIN, TOKEN_IMPORT, TOKEN_INJECTOR, TOKEN_GAMELUA,
+          TOKEN_RAW_FN, TOKEN_RAW_SAME, TOKEN_RAW_VIEW, TOKEN_RAW_PEN)
+# Plain marker tokens that must accompany every Lua face (the injected tables use the
+# "\ttable:" needle above; the raw accessor checks are unconditional marker lines).
+RAW_TOKENS = (TOKEN_RAW_FN, TOKEN_RAW_SAME, TOKEN_RAW_VIEW, TOKEN_RAW_PEN)
 # Tokens that must be followed by a Lua table rendering ("table: 0x..."): the host-granted
 # GameInjector/GameLuaInjector objects, not a placeholder value.
 TABLE_TOKENS = (TOKEN_INJECTOR, TOKEN_GAMELUA)
@@ -106,6 +114,16 @@ PLUGIN_MAIN_BODY = """\
 print("[external_pack_probe] TOKEN EP_PLUGIN_ONCE plugin_main")
 print("[external_pack_probe] TOKEN EP_INJECTOR", GameInjector)
 print("[external_pack_probe] TOKEN EP_GAMELUA", GameLuaInjector)
+-- The pack env's parent is its surface face: GLOBAL is that proxy and rawget/rawset are the
+-- surface wrappers installed by the shared declared/installer bundle.
+if rawget ~= nil then print("[external_pack_probe] TOKEN EP_RAW_FN") end
+if rawget ~= nil and rawget == GLOBAL.rawget then print("[external_pack_probe] TOKEN EP_RAW_SAME") end
+if rawget ~= nil and rawget(GLOBAL, "jit") == jit then
+    print("[external_pack_probe] TOKEN EP_RAW_VIEW")
+end
+if rawget ~= nil and rawget(GLOBAL, "_G") ~= nil then
+    print("[external_pack_probe] TOKEN EP_RAW_PEN")
+end
 modimport("scripts/extra")
 """
 
@@ -202,7 +220,7 @@ def assert_counts(counts: dict[str, int], with_native: bool, stage: str) -> bool
         print(f"[ep] FAIL: {stage}: Lua face must run once per modmain state "
               f"({fmt_counts(counts)})", file=sys.stderr)
         ok = False
-    for token in TABLE_TOKENS:
+    for token in TABLE_TOKENS + RAW_TOKENS:
         if counts[token] != counts[TOKEN_PLUGIN]:
             print(f"[ep] FAIL: {stage}: {token} was not a game table once per Lua face "
                   f"({fmt_counts(counts)})", file=sys.stderr)

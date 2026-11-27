@@ -698,14 +698,10 @@ local function main()
 			end)
 		end
 		-- Path A Lua PluginHost (AfterModMain). M4+ features load from plugins/init.
-		-- kleiloadlua chunks do NOT inherit the mod env (strict.lua treats MODROOT as undeclared).
-		-- Plugin chunks run in the state's authorised view (see grant_plugin_view): raw
-		-- MODROOT/loaders here, granted jit/ffi/package and the injector tables through it.
+		-- Plugin chunks run in this mod's own (installer) env: it already carries the shared
+		-- installer grant (GLOBAL proxy, jit/ffi/package, injector tables), MODROOT/loaders and
+		-- the engine's Add*PostInit, so no second view or rebinding is needed.
 		do
-			-- Our own Lua faces are not game mods: they run in this mod's authorised view,
-			-- unconditionally (the engine GLOBAL stays scrubbed).
-			local plugin_view = manager and manager:grant_plugin_view() or nil
-			local plugin_parent = plugin_view or main_fenv
 			local function run_mod_chunk(relpath)
 				local path = MODROOT .. relpath
 				local chunk = kleiloadlua(path)
@@ -715,20 +711,7 @@ local function main()
 				if type(chunk) ~= "function" then
 					error(string.format("expected function chunk for %s, got %s", path, type(chunk)), 2)
 				end
-				-- Thin per-chunk env with raw MODROOT/loaders; everything else resolves
-				-- through the authorised view (which falls through to the real GLOBAL).
-				local plugin_env = setmetatable({
-					MODROOT = MODROOT,
-					modname = modname,
-					kleiloadlua = kleiloadlua,
-					modimport = modimport,
-					GetModConfigData = GetModConfigData,
-					AddGamePostInit = AddGamePostInit,
-					AddSimPostInit = AddSimPostInit,
-					print = print,
-					parent_env = plugin_parent,
-				}, { __index = plugin_parent, __newindex = plugin_parent })
-				setfenv(chunk, plugin_env)
+				setfenv(chunk, env)
 				return chunk()
 			end
 			local function config_for_mod(owning_modname, key)
@@ -764,15 +747,12 @@ local function main()
 			do
 				local ok_disc, discover = pcall(run_mod_chunk, "plugins/discover_external.lua")
 				if ok_disc and type(discover) == "table" and type(discover.run) == "function" then
-					local package_load = run_mod_chunk("plugins/package_load.lua")
 					local install_admissions = runtime and runtime.root
 						and rawget(runtime.root, "_install_external_pack_admissions")
 					local pack_root = GameInjector.DS_LUAJIT_external_pack_root
-					local pack_readfile = GameInjector.DS_LUAJIT_pack_readfile
 					local external_modnames = {}
 					local pack_io_ready = type(install_admissions) == "function"
 						and type(pack_root) == "function"
-						and type(pack_readfile) == "function"
 					if pack_io_ready then
 						local function add_modname(candidate)
 							if type(candidate) ~= "string" or candidate == "" then
@@ -823,46 +803,92 @@ local function main()
 						-- Old core.vm or a state without the hand-off: no external Lua faces.
 						print("[luajit][plugin-discover] skip reason=no_pack_io")
 					end
-					local api = {
-						this_modname = modname,
-						modnames = external_modnames,
-						is_client = not TheNet:IsDedicated(),
-						MODROOT = MODROOT,
-						kleiloadlua = kleiloadlua,
-						modimport = modimport,
-						parent_env = plugin_parent,
-						-- Real GLOBAL for external packages whose owner env is not known yet:
-						-- they must never inherit our authorised view.
-						engine_global = _G,
-						GetModConfigData = GetModConfigData,
-						config_for_mod = config_for_mod,
-						package_load = package_load,
-						pack_root = pack_root,
-						pack_readfile = pack_readfile,
-						-- Explicit host grant for external pack faces: they never inherit this
-						-- mod's env, so the injector tables travel as api fields and are handed
-						-- to when()/can_load()/load() plus the chunk env as raw globals.
-						injector = GameInjector,
-						game_lua_injector = GameLuaInjector,
-						-- The owning mod's authorised local env: an external package never
-						-- inherits this mod's env (its injector tables are the explicit grant
-						-- above, not this env).
-						external_env_for = function(m)
-							if runtime and runtime.manager then
-								return runtime.manager:mod_env(m)
-							end
-							return nil
-						end,
-					}
+					-- Candidate registration only; the Lua face loads when the owner env is
+					-- known. The env hook below is installed before any other mod's modmain.
+					local pending_external = {}
 					if pack_io_ready then
-						local ok_run, external = pcall(discover.run, api)
-						if ok_run and type(external) == "table" then
-							for i = 1, #external do
-								registry[#registry + 1] = external[i]
+						local ok_run, candidates = pcall(discover.run, {
+							this_modname = modname,
+							modnames = external_modnames,
+							pack_root = pack_root,
+						})
+						if ok_run and type(candidates) == "table" then
+							for i = 1, #candidates do
+								local candidate = candidates[i]
+								if type(candidate) == "table"
+									and type(candidate.modname) == "string" then
+									pending_external[candidate.modname] = candidate
+								end
 							end
 						elseif not ok_run then
-							print("[luajit][plugin-discover] run failed: " .. tostring(external))
+							print("[luajit][plugin-discover] run failed: " .. tostring(candidates))
 						end
+					end
+					local package_load = run_mod_chunk("plugins/package_load.lua")
+					local function load_external_face(candidate, owner_env)
+						local function config_lookup(key)
+							return config_for_mod(candidate.modname, key)
+						end
+						local pack_api = {
+							MODROOT = candidate.root,
+							kleiloadlua = kleiloadlua,
+							config_modname = candidate.modname,
+							config_for_mod = config_for_mod,
+							external = true,
+							entry_file = "plugin_main.lua",
+							expected_plugin_id = candidate.plugin_id,
+							parent_env = owner_env,
+							injector = GameInjector,
+							game_lua_injector = GameLuaInjector,
+							GetModConfigData = config_lookup,
+							print = print,
+							AddGamePostInit = owner_env and owner_env.AddGamePostInit or nil,
+						}
+						local ok, plugin = pcall(package_load.load_package_from_root,
+							candidate.root, candidate.stem, pack_api)
+						if not ok or type(plugin) ~= "table" then
+							print("[luajit][plugin] external face failed mod="
+								.. tostring(candidate.modname) .. ": " .. tostring(plugin))
+							return
+						end
+						local ctx = {
+							injector = GameInjector,
+							game_lua_injector = GameLuaInjector,
+							has_luajit = hasluajit,
+							is_client = not TheNet:IsDedicated(),
+							is_windows = os_is_windows,
+							config = config_lookup,
+							config_for_mod = config_for_mod,
+						}
+						local gate_ok = true
+						if type(plugin.can_load) == "function" then
+							gate_ok = plugin.can_load(ctx) and true or false
+						end
+						if gate_ok and type(plugin.when) == "function" then
+							gate_ok = plugin.when(ctx) and true or false
+						end
+						if not gate_ok then
+							print("[luajit][plugin] external face disabled mod="
+								.. tostring(candidate.modname))
+							return
+						end
+						local load_ok, err = pcall(plugin.load, ctx)
+						if not load_ok then
+							print("[luajit][plugin] external face error mod="
+								.. tostring(candidate.modname) .. ": " .. tostring(err))
+						else
+							print("[luajit][plugin] external face loaded mod="
+								.. tostring(candidate.modname))
+						end
+					end
+					if manager then
+						manager:add_env_hook(function(name, hooked_env)
+							local candidate = pending_external[name]
+							if candidate ~= nil then
+								pending_external[name] = nil
+								load_external_face(candidate, hooked_env)
+							end
+						end)
 					end
 				end
 			end
@@ -929,13 +955,7 @@ local hand_off_env = _G.getfenv(1)
 -- modrequire (scripts/env.lua) is how the hand-off loads its modules; the worldgen entry
 -- point takes the same step before bootstrap.
 modimport("scripts/env")
-local bootstrap_path = hand_off_env.MODROOT .. "scripts/luajit_env_bootstrap.lua"
-local bootstrap = _G.kleiloadlua(bootstrap_path)
-if _G.type(bootstrap) ~= "function" then
-	error("[luajit] Cannot load " .. bootstrap_path .. ": " .. _G.tostring(bootstrap), 0)
-end
-_G.setfenv(bootstrap, hand_off_env)
-runtime = bootstrap()
+runtime = modrequire("scripts/luajit_env_bootstrap")
 
 env = _G.getfenv(main)
 -- `_G` stays the real GLOBAL from line 1: the chunk env resolves `GLOBAL` through the manager's

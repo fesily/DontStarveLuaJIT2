@@ -158,20 +158,19 @@ modimport("scripts/biz")
     write_fixture(dir .. "/scripts", "biz.lua", [[
 _G.BIZ_LOADED = true
 ]])
-    local imported = {}
+    local paths = {}
     _G.BIZ_LOADED = nil
     local plugin = PL.load_package_from_root(dir, "plugin_test_rebind", {
         config_modname = "luajit2",
-        modimport = function(name)
-            imported[#imported + 1] = name
-            local path = dir .. "/" .. name .. ".lua"
-            local c = assert(loadfile(path))
-            c()
+        kleiloadlua = function(path)
+            paths[#paths + 1] = path
+            return loadfile(path)
         end,
     })
     plugin.load({})
     assert_true(_G.BIZ_LOADED == true, "biz loaded")
-    assert_true(imported[1] == "scripts/biz", "modimport path")
+    assert_true(paths[#paths] == dir .. "/scripts/biz.lua",
+        "modimport path: " .. tostring(paths[#paths]))
     print("PASS: modimport_rebind_on_load")
 end
 local function test_when_sees_thenet_from_g()
@@ -224,20 +223,9 @@ end
     print("PASS: when_sees_thenet_from_g")
 end
 
--- An external (another mod's) package must not inherit this plugin's injector or context:
--- its parent is the owning mod's authorised env, so capability follows that env only.
-local function readfile_from(dir)
-    return function(rel)
-        local f = io.open(dir .. "/" .. rel, "rb")
-        if not f then
-            return nil, "not found: " .. rel
-        end
-        local source = f:read("*a")
-        f:close()
-        return source
-    end
-end
-
+-- An external (another mod's) package gets only the explicit host grant and whatever parent
+-- it is given here; production wires the pack's own surface face as the parent, while these
+-- cases pin the loader's precedence rules with a plain parent env.
 local function test_external_package_isolation()
     local dir = tmp_dir("ds_pkg_external")
     -- External packs need only the marker + plugin ids: the old DS/RoG/role
@@ -268,7 +256,7 @@ print("jitcopy", tostring(GLOBAL.jit ~= nil))
     end
     local base = {
         MODROOT = dir .. "/",
-        readfile = readfile_from(dir),
+        kleiloadlua = function(p) return loadfile(p) end,
         external = true,
         expected_plugin_id = "pack.external",
         entry_file = "plugin_main.lua",
@@ -389,7 +377,7 @@ when = function(ctx) return true end
     write_fixture(dir, "plugin_main.lua", "-- empty")
     local api = {
         MODROOT = dir .. "/",
-        readfile = readfile_from(dir),
+        kleiloadlua = function(p) return loadfile(p) end,
         external = true,
         expected_plugin_id = "pack.gate",
         entry_file = "plugin_main.lua",

@@ -6,18 +6,19 @@
 --   back. GLOBAL keeps its own package table identity and DST's `bit` (the engine uses it);
 --   every ordinary mod env gets private stock copies of debug/table/string plus the safe
 --   package and the stock require. Nothing on that side can reach the captured modules.
--- inject: a mod that declares `modinfo.luajit_compatible` (and this mod's own faces) gets a
---   per-env grant: private containers pointing at the same function objects, the real
---   package overlay, and the private jit.* loader. The installing mod also sees the real
---   registry; our own faces (grant_plugin_view) see a view whose writes land in the real
---   GLOBAL. `GLOBAL` is the one granted surface; `_G` is not written into any env (a stock mod
---   env does not define it, and relying on it would be guessing the engine's semantics).
+-- inject: a mod that declares `modinfo.luajit_compatible` (or ships an external
+--   `luajit_plugin_pack`) shares the one `declared` grant of this state: the same containers,
+--   package overlay, private jit.* loader and `GLOBAL` proxy. The installing mod shares the
+--   one `installer` grant instead, which adds the real registry and the injector tables.
+--   Plugin chunks run inside the installer env itself, so they need no second view. `GLOBAL`
+--   is the one granted surface; `_G` is not written into any env (a stock mod env does not
+--   define it, and relying on it would be guessing the engine's semantics).
 --
--- No module above this one owns a per-mod dump policy: `declares_compat` is the only grant
--- rule and `register_env` is the one place that decides grant vs scrub. All grants instantiate
--- one capability template (Surface:capabilities) through the LAYERS masks below. A mod env
--- attaches one `GLOBAL` proxy beside its own fields; a face (our Lua plugin surfaces) IS that
--- proxy, so `GLOBAL` resolves to the face itself -- one forwarding layer either way.
+-- No module above this one owns a per-mod dump policy: `declares_compat`/`declares_pack` and
+-- `register_env` decide grant vs scrub. All grants instantiate one capability template
+-- (`Surface:capabilities`) into at most two bundles (LAYERS below), and every env of a layer
+-- references the same objects -- writes through `GLOBAL` or the family tables are shared
+-- between the mods of that layer.
 --
 -- Chunk env: the mod env (loaded through modrequire), so privileged APIs come from the api
 -- table the caller built; only `type` and the string/table methods are read from the chunk env.
@@ -67,18 +68,18 @@ end
 local Surface = {}
 Surface.__index = Surface
 
--- Capability layers. Every consumer instantiates the single descriptor
--- Surface:capabilities() returns; these masks decide what reaches its env:
---   declared  - the LuaJIT surface only (a mod that declares `luajit_compatible`)
---   installer - the same surface plus the real registry and the injector tables, attached to
---               a mod env (this mod's own env)
---   plugin    - the same grants in the face shape (the face is the proxy; our own Lua faces)
--- A stock PUC state has no LuaJIT surface: installer/plugin then receive only the injector slice.
+-- Two capability layers, one shared grant each per state:
+--   declared  - the LuaJIT surface (a mod that declares `luajit_compatible`, and a mod that
+--               ships an external `luajit_plugin_pack`); no registry, no injector tables
+--   installer - the same surface plus the real registry and the injector tables (this mod)
+-- All envs of a layer reference the same containers, GLOBAL proxy and raw wrappers; the DST
+-- env table stays per mod (it owns MODROOT/modinfo/Add*PostInit). Plugin chunks run inside
+-- the installer env itself, so they need no second view.
+-- A stock PUC state has no LuaJIT surface: the injector slice is the only part installed.
 -- Ordinary mods take scrub_env: a stock base, not a trimmed copy of the full surface.
 local LAYERS = {
-	declared = { registry = false, injector = false },
-	installer = { registry = true, injector = true },
-	plugin = { registry = true, injector = true },
+	declared = { name = "declared", registry = false, injector = false },
+	installer = { name = "installer", registry = true, injector = true },
 }
 
 -- api: the privileged-API table the caller built from the real GLOBAL.
@@ -94,6 +95,8 @@ function Surface.new(api, opts)
 		modules = {},
 		loaders = {},
 		envs = {},
+		bundles = {},
+		env_hooks = {},
 		roots = {},
 		env_owner = api.setmetatable({}, { __mode = "k" }),
 		compat = api.setmetatable({}, { __mode = "k" }),
@@ -190,8 +193,7 @@ function Surface:capabilities()
 end
 
 -- The injector slice is VM-independent (a stock PUC state still runs the Lua faces), so it is
--- installed by itself when there is no LuaJIT surface to hand out. Mod envs receive it as raw
--- fields; a face (see grant_face) answers it from view_fields instead.
+-- installed by itself when there is no LuaJIT surface to hand out.
 function Surface:grant_injector(env, layer, cap)
 	if not layer.injector then
 		return
@@ -205,10 +207,12 @@ function Surface:grant_injector(env, layer, cap)
 	end
 end
 
--- Per-env containers: private family copies (same function objects, own tables), the `luajit`
--- container and the package overlay. Shared by both attachment shapes below.
-function Surface:build_containers(layer, cap)
+-- One shared grant per layer: private family copies (same function objects, own tables), the
+-- `luajit` container, the package overlay, and the single GLOBAL proxy with its raw wrappers.
+-- Every env of that layer references these same objects.
+function Surface:build_bundle(layer)
 	local api = self.api
+	local cap = self:capabilities()
 	local copies = {}
 	for _, name in api.pairs({"jit", "bit", "ffi", "debug", "table", "string"}) do
 		local source = cap.modules[name]
@@ -257,6 +261,7 @@ function Surface:build_containers(layer, cap)
 		luajit.registry = cap.registry
 	end
 
+	local package_copy = cap.package
 	local loaded = {}
 	local preload = {}
 	for _, name in api.pairs({"jit", "bit", "ffi", "table.new", "table.clear",
@@ -266,7 +271,6 @@ function Surface:build_containers(layer, cap)
 			loaded[name] = value
 		end
 	end
-	local package_copy = cap.package
 	if api.type(package_copy) == "table" then
 		if api.type(package_copy.loaded) == "table" then
 			api.setmetatable(loaded, { __index = package_copy.loaded })
@@ -275,38 +279,26 @@ function Surface:build_containers(layer, cap)
 			api.setmetatable(preload, { __index = package_copy.preload })
 		end
 	end
-	return {
-		copies = copies,
-		luajit = luajit,
-		package = package_copy,
-		loaded = loaded,
-		loading = {},
-	}
-end
 
--- One forwarding table (the proxy). `target` lets a face be that table itself; a mod env
--- leaves it out and receives the proxy as `env.GLOBAL`. Writes follow scripts/strict.lua's
--- caller rule; reads answer view-owned names first (raw accessors, injector tables), then
--- `"GLOBAL"` returns the view itself, then the real GLOBAL.
-function Surface:build_view(state, layer, cap, target)
-	local api = self.api
+	-- The single forwarding table for this layer. `view_fields` are the names the view answers
+	-- itself (raw accessors, and the injector tables on the installer layer); ownership is kept
+	-- separately so a raw nil write cannot fall through to the engine table. `"GLOBAL"` resolves
+	-- to the proxy itself, and its raw contents stay the family copies + package.
 	local view_fields = {}
-	-- Ownership is separate from the value: a view-owned name stays local even after a raw
-	-- write of nil, so a later raw write cannot fall through and clobber the engine's object.
 	local view_owned = {}
 	local rawget_view, rawset_view
-	target = target or {}
+	local proxy = {}
 	local function occupy(key, value)
 		api.rawset(view_owned, key, true)
 		api.rawset(view_fields, key, value)
 	end
-	api.setmetatable(target, {
+	api.setmetatable(proxy, {
 		__index = function(_, key)
 			if api.rawget(view_owned, key) then
 				return api.rawget(view_fields, key)
 			end
 			if key == "GLOBAL" then
-				return target
+				return proxy
 			end
 			return self.global[key]
 		end,
@@ -326,24 +318,21 @@ function Surface:build_view(state, layer, cap, target)
 		end,
 	})
 	for _, name in api.pairs({"jit", "bit", "ffi", "debug", "table", "string"}) do
-		if state.copies[name] ~= nil then
-			api.rawset(target, name, state.copies[name])
+		if copies[name] ~= nil then
+			api.rawset(proxy, name, copies[name])
 		end
 	end
-	api.rawset(target, "package", state.package)
+	api.rawset(proxy, "package", package_copy)
 
-	-- rawget/rawset have no metamethods, so the real functions a granted env resolves would
-	-- read and write the proxy's own raw table: `rawget(GLOBAL, "TheWorld")` came back nil and
-	-- `rawset(GLOBAL, "x", v)` never reached the game table. This env gets wrappers for the one
-	-- GLOBAL view it owns: a view field answers first, then a key the proxy stores raw (the
-	-- extension copies, package), every other key is raw access to the real GLOBAL -- same
-	-- split as the metatable path above, still without metamethods. Other tables stay stock.
+	-- rawget/rawset have no metamethods, so the real functions an env resolves would read and
+	-- write the proxy's own raw table. These wrappers answer the view's owned names first, then
+	-- a key the proxy stores raw, then the real GLOBAL; other tables keep the stock functions.
 	rawget_view = function(t, key)
-		if t == target then
+		if t == proxy then
 			if api.rawget(view_owned, key) then
 				return api.rawget(view_fields, key)
 			end
-			if api.rawget(target, key) == nil then
+			if api.rawget(proxy, key) == nil then
 				return api.rawget(self.global, key)
 			end
 		end
@@ -351,14 +340,12 @@ function Surface:build_view(state, layer, cap, target)
 	end
 	rawset_view = function(t, key, value)
 		local write_target = t
-		if t == target then
-			-- View fields belong to this env: replacing (or clearing) one changes this GLOBAL
-			-- only, and ownership survives a nil value.
+		if t == proxy then
 			if api.rawget(view_owned, key) then
 				api.rawset(view_fields, key, value)
 				return t
 			end
-			if api.rawget(target, key) == nil then
+			if api.rawget(proxy, key) == nil then
 				write_target = self.global
 			end
 		end
@@ -374,17 +361,38 @@ function Surface:build_view(state, layer, cap, target)
 	end
 	self.own_functions[rawget_view] = true
 	self.own_functions[rawset_view] = true
-	return target, view_fields, view_owned
+
+	return {
+		name = layer.name,
+		copies = copies,
+		luajit = luajit,
+		package = package_copy,
+		loaded = loaded,
+		loading = {},
+		proxy = proxy,
+		view_fields = view_fields,
+	}
 end
 
-function Surface:build_require(env, state)
+function Surface:get_bundle(layer)
+	local bundle = self.bundles[layer.name]
+	if bundle == nil then
+		bundle = self:build_bundle(layer)
+		self.bundles[layer.name] = bundle
+	end
+	return bundle
+end
+
+-- The require wrapper is per env only for MODROOT attribution (scripts/jit/*.lua of the
+-- calling mod); the cache and the loaded modules are the bundle's.
+function Surface:make_require(env, bundle)
 	local function require_wrapper(name, ...)
-		local module = self:require_extension(name, state)
+		local module = self:require_extension(name, bundle)
 		if module ~= nil then
 			return module
 		end
 		if is_luajit_module(name) then
-			return self:require_lua_extension(name, env, state)
+			return self:require_lua_extension(name, env, bundle)
 		end
 		return self.real_require(name, ...)
 	end
@@ -392,8 +400,8 @@ function Surface:build_require(env, state)
 	return require_wrapper
 end
 
--- Mod env shape: the env keeps its own fields (MODROOT, modinfo, Add*PostInit, ...); GLOBAL is
--- the proxy table built above.
+-- Attach one layer's shared grant to a mod env. Every env of the layer references the same
+-- proxy and containers; `env` keeps its own MODROOT/modinfo/Add*PostInit.
 function Surface:grant(env, layer)
 	layer = layer or LAYERS.declared
 	local api = self.api
@@ -403,72 +411,21 @@ function Surface:grant(env, layer)
 		self:grant_injector(env, layer, cap)
 		return true
 	end
-	local state = self:build_containers(layer, cap)
-	local proxy, view_fields = self:build_view(state, layer, cap)
-	state.proxy = proxy
-	self.compat[env] = state
-	local require_wrapper = self:build_require(env, state)
-
-	api.rawset(env, "luajit", state.luajit)
-	api.rawset(env, "GLOBAL", proxy)
+	local bundle = self:get_bundle(layer)
+	self.compat[env] = bundle
+	api.rawset(env, "luajit", bundle.luajit)
+	api.rawset(env, "GLOBAL", bundle.proxy)
 	for _, name in api.pairs({"jit", "bit", "ffi", "debug", "table", "string"}) do
-		if state.copies[name] ~= nil then
-			api.rawset(env, name, state.copies[name])
+		if bundle.copies[name] ~= nil then
+			api.rawset(env, name, bundle.copies[name])
 		end
 	end
-	api.rawset(env, "package", state.package)
-	api.rawset(env, "require", require_wrapper)
-	api.rawset(env, "rawget", view_fields.rawget)
-	api.rawset(env, "rawset", view_fields.rawset)
+	api.rawset(env, "package", bundle.package)
+	api.rawset(env, "require", self:make_require(env, bundle))
+	api.rawset(env, "rawget", bundle.view_fields.rawget)
+	api.rawset(env, "rawset", bundle.view_fields.rawset)
 	self:grant_injector(env, layer, cap)
 	return true
-end
-
--- Face shape (our own Lua faces): the returned table is the proxy itself, so a chunk runs in
--- it and `GLOBAL` resolves to the same table -- one forwarding layer, no separate view.
--- Add*PostInit stay in the thin chunk env the host builds, never on GLOBAL.
-function Surface:grant_face(layer)
-	layer = layer or LAYERS.plugin
-	local api = self.api
-	local cap = self:capabilities()
-	local face = {}
-	if not self.has_luajit then
-		-- No LuaJIT surface, but the face is still the chunk/parent env: keep the engine
-		-- fallthrough the old view had (a table-based __newindex preserves strict attribution).
-		self:grant_injector(face, layer, cap)
-		api.setmetatable(face, {
-			__index = self.global,
-			__newindex = self.global,
-		})
-		return face
-	end
-	local state = self:build_containers(layer, cap)
-	local _, view_fields, view_owned = self:build_view(state, layer, cap, face)
-	state.proxy = face
-	-- View-owned names are served by __index: a plain read, a wrapped raw read and a raw write
-	-- all see the same storage, while `pairs(GLOBAL)` only lists the family copies and package.
-	api.rawset(view_owned, "luajit", true)
-	api.rawset(view_fields, "luajit", state.luajit)
-	api.rawset(view_owned, "require", true)
-	api.rawset(view_fields, "require", self:build_require(face, state))
-	return face
-end
-
--- The authorised view our own Lua faces run in (Mod/plugins/*, plugin packages and the
--- scripts loaded next to them). Same grant as the installing mod, plus the two injector
--- tables: plain names resolve to the granted surface (jit/ffi/.../GameInjector), `GLOBAL` is the
--- proxy whose reads and writes reach the real GLOBAL, and `_G` is not defined here (it resolves
--- to the real GLOBAL through the fallthrough, exactly like every other engine name). Built once
--- per state.
-function Surface:grant_plugin_view()
-	if self.plugin_view ~= nil then
-		return self.plugin_view
-	end
-	-- The face is the proxy itself (one forwarding layer); the host's thin chunk env adds
-	-- MODROOT/modimport/Add*PostInit, which therefore never appear on GLOBAL.
-	local face = self:grant_face(LAYERS.plugin)
-	self.plugin_view = face
-	return face
 end
 
 -- Ordinary mods keep the stock PUC surface: copies of the whitelisted libraries with every
@@ -657,10 +614,47 @@ function Surface:declares_compat(env)
 	return flag == true or api.type(flag) == "table"
 end
 
+-- A plugin-pack owner is granted the shared `declared` layer too: its own modmain and the
+-- external packs it hosts then share one GLOBAL proxy and one set of containers.
+function Surface:declares_pack(env)
+	local api = self.api
+	local info = api.rawget(env, "modinfo")
+	if api.type(info) ~= "table" then
+		local ok, value = api.pcall(function()
+			return env.modinfo
+		end)
+		if ok then
+			info = value
+		end
+	end
+	if api.type(info) ~= "table" then
+		return false
+	end
+	local flag = api.rawget(info, "luajit_plugin_pack")
+	if flag == nil then
+		local ok, value = api.pcall(function()
+			return info.luajit_plugin_pack
+		end)
+		if ok then
+			flag = value
+		end
+	end
+	return flag == true
+end
+
 -- Registers a mod env. Attribution (frames + MODROOT prefix) is recorded for every mod;
 -- then the env either gets the LuaJIT access environment (a mod that declared
 -- `modinfo.luajit_compatible`) or the stock surface scrub (everyone else). This runs from the
 -- one InitializeModMain hook, before the engine executes the mod's own modmain.
+-- Callbacks run after an env has been routed to its layer (grant or scrub), before the engine
+-- executes that mod's modmain. External pack faces use this to load while the owner env is
+-- known.
+function Surface:add_env_hook(fn)
+	if self.api.type(fn) == "function" then
+		self.env_hooks[#self.env_hooks + 1] = fn
+	end
+end
+
 function Surface:register_env(modname, env)
 	if not is_valid_modname(modname) or self.api.type(env) ~= "table" then
 		return false
@@ -668,23 +662,27 @@ function Surface:register_env(modname, env)
 	self.env_owner[env] = modname
 	self.envs[modname] = env
 	self:remember_root(modname, env)
-	if self.compat[env] ~= nil then
-		return true
+	local result = true
+	if self.compat[env] == nil then
+		if modname == self.installing_modname then
+			-- This mod's own env is where the installer lives: the full capability set
+			-- (LuaJIT surface, real registry, injector tables).
+			result = self:grant(env, LAYERS.installer)
+		elseif self:declares_compat(env) or self:declares_pack(env) then
+			-- One shared declared grant: same surface without the registry/injector tables.
+			result = self:grant(env, LAYERS.declared)
+		elseif self.has_luajit then
+			-- The classic VM has nothing to scrub for an ordinary mod.
+			result = self:scrub_env(env)
+		end
 	end
-	if modname == self.installing_modname then
-		-- This mod's own env is where the installer lives: the full capability set (LuaJIT
-		-- surface, real registry, injector tables).
-		return self:grant(env, LAYERS.installer)
+	for index = 1, #self.env_hooks do
+		local ok, err = self.api.pcall(self.env_hooks[index], modname, env)
+		if not ok then
+			self.api.print("[luajit] env hook failed for " .. modname .. ": " .. self.api.tostring(err))
+		end
 	end
-	if self:declares_compat(env) then
-		-- Same surface without the injector tables (and without the registry).
-		return self:grant(env, LAYERS.declared)
-	end
-	if not self.has_luajit then
-		-- The classic VM has nothing to scrub for an ordinary mod.
-		return true
-	end
-	return self:scrub_env(env)
+	return result
 end
 
 -- The authorised local env of a registered mod (discovery hands it to that mod's external

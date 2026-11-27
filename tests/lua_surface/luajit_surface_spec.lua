@@ -242,29 +242,28 @@ local function test_state_without_strict_accepts_function_writes()
     assert_eq(rawget(global, "spec_plain"), 5, "write did not reach the real GLOBAL")
 end
 
--- The plugin view forwards plain-name writes with `__newindex = real GLOBAL` (table form), so
--- the caller frame survives untouched: a function still fails, a main chunk still declares.
-local function test_plugin_view_keeps_caller_attribution()
+-- Plugin chunks run in the installer env itself (no second view): the env already carries the
+-- shared installer grant, so a plugin chunk sees GLOBAL/jit/luajit/injector without rebinding.
+local function test_installer_env_is_the_plugin_phase_env()
     local global = make_global()
     local surface = new_surface(global)
-    local view = surface:grant_plugin_view()
-    assert_eq(type(view), "table", "no plugin view")
-    local ok, err = run(view, "local function f() spec_view_key = 1 end f()")
-    assert_eq(ok, false, "a function declared a global through the plugin view")
-    assert_contains(err, "assign to undeclared variable 'spec_view_key'",
-        "wrong refusal message")
-    ok, err = run(view, "spec_view_key = 2")
-    assert_eq(ok, true, "main chunk declaration through the plugin view failed: "
-        .. tostring(err))
-    assert_eq(rawget(global, "spec_view_key"), 2, "view write did not reach the real GLOBAL")
-    -- The view's own GLOBAL proxy must penetrate raw reads too.
-    rawset(global, "spec_view_engine", 11)
-    local read_ok, value = run(view, [[
-        local function f() return rawget(GLOBAL, "spec_view_engine") end
+    local installer = { modinfo = {} }
+    assert_eq(surface:register_env("spec_installer", installer), true,
+        "installer env registration failed")
+    local ok, same = run(installer, [[
+        local function f()
+            return GLOBAL.jit == jit and GLOBAL.rawget == rawget
+                and GameInjector == GLOBAL.GameInjector
+        end
         return f()
     ]])
-    assert_eq(read_ok, true, "view rawget(GLOBAL, ...) failed: " .. tostring(value))
-    assert_eq(value, 11, "view rawget(GLOBAL, ...) did not reach the real GLOBAL")
+    assert_eq(ok, true, "installer env lost the shared grant: " .. tostring(same))
+    assert_eq(same, true, "installer env grant is not self-consistent")
+
+    -- A declared mod shares the declared grant but never the installer one.
+    local declared = grant_env(surface, "spec_declared_plugin")
+    assert_eq(rawget(declared, "GLOBAL") == rawget(installer, "GLOBAL"), false,
+        "declared env reused the installer proxy")
 end
 
 -- rawget has no metamethods: without the env wrapper it reads only the proxy's raw table, so
@@ -387,66 +386,60 @@ local function test_raw_access_on_other_tables_is_stock()
     assert_eq(returned, true, "rawset did not return its table")
 end
 
--- One capability descriptor, three layers: declared = LuaJIT surface only; installer adds the
--- real registry and the injector tables; the plugin view gets the superset. The injector slice
--- is VM-independent, so a stock PUC state still installs it (only without the proxy surface).
+-- Two shared grants per state: every declared env (declaring mods and plugin-pack owners)
+-- references the same containers/proxy/raw wrappers, and the installer env has its own.
 local function test_capability_layers()
     local surface = new_surface(make_global())
     assert_eq(surface.injector, INJECTOR, "surface did not read the private-root injector")
     assert_eq(surface.game_lua_injector, FRAMEWORK, "surface did not read GameLuaInjector")
 
-    local declared = grant_env(surface, "spec_declared")
-    assert_eq(rawget(declared, "GameInjector"), nil, "declared mod env got the injector")
-    assert_eq(rawget(declared, "GameLuaInjector"), nil,
-        "declared mod env got GameLuaInjector")
-    assert_eq(rawget(declared, "luajit").registry, nil,
-        "declared mod env got the real registry")
-    local declared_proxy = rawget(declared, "GLOBAL")
-    assert_eq(declared_proxy.GameInjector, nil,
-        "declared GLOBAL proxy leaked the injector")
+    local d1 = grant_env(surface, "spec_declared_one")
+    local d2 = grant_env(surface, "spec_declared_two")
+    assert_eq(d1.GLOBAL, d2.GLOBAL, "declared envs do not share the GLOBAL proxy")
+    assert_eq(d1.jit, d2.jit, "declared envs do not share the jit copy")
+    assert_eq(d1.luajit, d2.luajit, "declared envs do not share the luajit container")
+    assert_eq(d1.package, d2.package, "declared envs do not share the package view")
+    assert_eq(d1.rawget, d2.rawget, "declared envs do not share the raw wrapper")
+    assert_eq(d1.luajit.registry, nil, "declared env got the real registry")
+    assert_eq(rawget(d1, "GameInjector"), nil, "declared env got the injector")
+    assert_eq(rawget(d1, "GameLuaInjector"), nil, "declared env got GameLuaInjector")
+    assert_eq(d1.GLOBAL.GameInjector, nil, "declared GLOBAL leaked the injector")
 
+    -- Shared writes: one declared mod's GLOBAL write is visible to the other (same proxy).
+    assert_eq(run(d1, 'GLOBAL.spec_shared = 7'), true, "shared declaration failed")
+    local read_ok, read_value = run(d2, [[
+        local function f() return GLOBAL.spec_shared end
+        return f()
+    ]])
+    assert_eq(read_ok, true, "cross-env read failed: " .. tostring(read_value))
+    assert_eq(read_value, 7, "declared envs do not share the GLOBAL proxy")
+
+    -- A plugin-pack owner is granted the same shared declared layer.
+    local pack_owner = { modinfo = { luajit_plugin_pack = true } }
+    assert_eq(surface:register_env("spec_pack_owner", pack_owner), true,
+        "plugin-pack owner registration failed")
+    assert_eq(pack_owner.GLOBAL, d1.GLOBAL, "plugin-pack owner got a different proxy")
+    assert_eq(pack_owner.jit, d1.jit, "plugin-pack owner got a different jit copy")
+
+    -- Installer: its own grant, plus the real registry and the injector tables.
     local installer = { modinfo = {} }
     assert_eq(surface:register_env("spec_installer", installer), true,
         "installer env registration failed")
+    assert_eq(installer.GLOBAL ~= d1.GLOBAL, true, "installer reused the declared proxy")
     assert_eq(rawget(installer, "GameInjector"), INJECTOR, "installer env lost the injector")
     assert_eq(rawget(installer, "GameLuaInjector"), FRAMEWORK,
         "installer env lost GameLuaInjector")
-    assert_eq(rawget(installer, "luajit").registry, surface.registry,
+    assert_eq(installer.luajit.registry, surface.registry,
         "installer env lost the real registry")
-    local installer_proxy = rawget(installer, "GLOBAL")
-    assert_eq(rawget(installer_proxy, "GameInjector"), nil,
+    assert_eq(rawget(installer.GLOBAL, "GameInjector"), nil,
         "the injector polluted the proxy's raw contents")
-    assert_eq(installer_proxy.GameInjector, INJECTOR,
-        "GLOBAL proxy did not resolve the injector")
+    assert_eq(installer.GLOBAL.GameInjector, INJECTOR,
+        "installer GLOBAL did not resolve the injector")
     local raw_ok, raw_value = run(installer, 'return rawget(GLOBAL, "GameInjector")')
     assert_eq(raw_ok, true, "rawget(GLOBAL, 'GameInjector') failed: " .. tostring(raw_value))
     assert_eq(raw_value, INJECTOR, "rawget(GLOBAL, 'GameInjector') did not resolve")
 
-    local view = surface:grant_plugin_view()
-    -- The face is the proxy: GLOBAL resolves to the same table, one forwarding layer, and
-    -- nothing extra is stored raw (so pairs(GLOBAL) stays the view's own data).
-    assert_eq(view.GLOBAL, view, "the face is not its own GLOBAL proxy")
-    assert_eq(rawget(view, "GLOBAL"), nil, "the face stored GLOBAL as a raw field")
-    assert_eq(view.GameInjector, INJECTOR, "plugin view lost the injector")
-    assert_eq(view.GameLuaInjector, FRAMEWORK, "plugin view lost GameLuaInjector")
-    assert_eq(rawget(view, "AddGamePostInit"), nil,
-        "Add*PostInit leaked onto GLOBAL")
-    assert_eq(rawget(view, "GameInjector"), nil,
-        "the injector became raw data on the face")
-    local raw_ok, raw_grant = run(view, 'return rawget(GLOBAL, "GameInjector")')
-    assert_eq(raw_ok, true, "wrapped raw read of GameInjector failed: " .. tostring(raw_grant))
-    assert_eq(raw_grant, INJECTOR, "wrapped raw read did not resolve the injector")
-    -- Replacing an accessor through the wrapped rawset must move the plain read too (one
-    -- storage location for view-owned names).
-    local repl_ok = run(view, [[
-        rawset(GLOBAL, "rawget", function() return "replaced" end)
-    ]])
-    assert_eq(repl_ok, true, "replacing a view accessor failed")
-    local plain_ok, plain_value = run(view, 'return GLOBAL.rawget()')
-    assert_eq(plain_ok, true, "reading the replaced accessor failed: " .. tostring(plain_value))
-    assert_eq(plain_value, "replaced", "plain read still used the old accessor")
-
-    -- Stock PUC: no LuaJIT surface, injector slice still installed.
+    -- Stock PUC: no LuaJIT surface; installer gets the injector slice, declared gets nothing.
     local puc = new_surface(make_global({ jit = false }))
     local puc_installer = {}
     assert_eq(puc:register_env("spec_installer", puc_installer), true,
@@ -454,13 +447,27 @@ local function test_capability_layers()
     assert_eq(rawget(puc_installer, "GameInjector"), INJECTOR,
         "PUC installer env lost the injector")
     assert_eq(rawget(puc_installer, "GLOBAL"), nil, "PUC installer env got a GLOBAL proxy")
-    local puc_view = puc:grant_plugin_view()
-    assert_eq(puc_view.GameInjector, INJECTOR, "PUC plugin view lost the injector")
-    assert_eq(rawget(puc_view, "GLOBAL"), nil, "PUC view got a GLOBAL proxy")
-    -- The PUC face keeps the engine fallthrough of the old view (declared names only; a plain
-    -- read of an undeclared name is strict's business, so use a declared engine field).
-    assert_eq(puc_view.table, table, "PUC face lost the engine fallthrough")
-    assert_eq(rawget(puc_view, "require"), nil, "PUC face gained a LuaJIT require wrapper")
+    local puc_declared = grant_env(puc, "spec_puc_declared")
+    assert_eq(rawget(puc_declared, "GLOBAL"), nil, "PUC declared env got a GLOBAL proxy")
+    assert_eq(rawget(puc_declared, "GameInjector"), nil, "PUC declared env got the injector")
+end
+
+-- Env hooks run after the env has been routed to its layer, so a hook sees the granted
+-- containers (external pack faces rely on this: they load against the owner env).
+local function test_env_hook_runs_after_grant()
+    local surface = new_surface(make_global())
+    local seen = {}
+    surface:add_env_hook(function(name, env)
+        seen[#seen + 1] = { name = name, env = env, global = env.GLOBAL, luajit = env.luajit }
+    end)
+    local env = grant_env(surface, "spec_hooked")
+    assert_eq(#seen, 1, "env hook did not run")
+    assert_eq(seen[1].name, "spec_hooked", "hook got the wrong modname")
+    assert_eq(seen[1].env, env, "hook got the wrong env")
+    assert_eq(seen[1].global, env.GLOBAL, "hook ran before the grant")
+    assert_eq(seen[1].global ~= nil, true, "granted env has no GLOBAL")
+    assert_eq(seen[1].luajit ~= nil, true, "hook ran before the surface grant")
+    print("PASS: env_hook_runs_after_grant")
 end
 
 -- A stock PUC state has no `jit` global at all; strict must not turn that probe into an error.
@@ -498,8 +505,9 @@ test_main_chunk_declares_through_proxy()
 test_function_cannot_declare_through_proxy()
 test_declared_global_accepts_function_writes()
 test_raw_field_without_declaration_is_still_undeclared()
+test_env_hook_runs_after_grant()
 test_state_without_strict_accepts_function_writes()
-test_plugin_view_keeps_caller_attribution()
+test_installer_env_is_the_plugin_phase_env()
 test_rawget_penetrates_to_real_global()
 test_rawset_penetrates_to_real_global()
 test_global_raw_functions_resolve_to_wrappers()

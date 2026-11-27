@@ -1,5 +1,6 @@
--- External pack discovery: the C admission owns roots/identity; this spec pins the
--- Lua contract only (pack_root/pack_readfile tuple, entry file, owner env fallback).
+-- External pack discovery: the C admission owns roots/identity; discovery only hands
+-- back candidates. The Lua face loads later, from the InitializeModMain env hook, when
+-- the owner env is known.
 -- Runner: tests/plugin/run_discover_external.py
 
 local function repo_root()
@@ -33,8 +34,6 @@ local function base_api(overrides)
     local api = {
         this_modname = this_mod,
         modnames = {},
-        package_load = {},
-        engine_global = { require = function() end },
     }
     for k, v in pairs(overrides or {}) do
         api[k] = v
@@ -43,15 +42,12 @@ local function base_api(overrides)
 end
 
 local function test_skips_when_not_admitted()
-    local calls = 0
     local api = base_api({
         modnames = { "other_mod" },
         pack_root = function() return nil, "not_admitted" end,
-        pack_readfile = function() error("must not read") end,
     })
     local out = discover.run(api)
-    assert_true(#out == 0, "not-admitted mod produced a plugin")
-    calls = calls + 1
+    assert_true(#out == 0, "not-admitted mod produced a candidate")
     print("PASS: skips_when_not_admitted")
 end
 
@@ -61,120 +57,34 @@ local function test_skips_native_only()
         pack_root = function(name)
             return "/mods/" .. name .. "/", "vendor.native", "vendor_native", false
         end,
-        pack_readfile = function() error("must not read") end,
-        package_load = {
-            load_package_from_root = function() error("native-only must not load Lua face") end,
-        },
     })
     local out = discover.run(api)
-    assert_true(#out == 0, "native-only mod loaded a Lua face")
+    assert_true(#out == 0, "native-only mod produced a Lua candidate")
     print("PASS: skips_native_only")
 end
 
-local function test_loads_lua_face_with_expected_identity()
-    local captured
-    local owner_env = { owner = true, GameInjector = { leaked = true } }
-    local host_injector = { marker = "host" }
-    local host_framework = { marker = "framework" }
+local function test_returns_candidate_tuple()
     local api = base_api({
         modnames = { "pack_mod" },
-        injector = host_injector,
-        game_lua_injector = host_framework,
         pack_root = function(name)
             assert_true(name == "pack_mod", "wrong modname")
             return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
         end,
-        pack_readfile = function(name, rel)
-            return "source of " .. name .. ":" .. rel
-        end,
-        external_env_for = function(name)
-            assert_true(name == "pack_mod", "owner env queried for wrong mod")
-            return owner_env
-        end,
-        package_load = {
-            load_package_from_root = function(root, stem, pack_api)
-                captured = { root = root, stem = stem, api = pack_api }
-                return { id = "vendor.feature" }
-            end,
-        },
     })
     local out = discover.run(api)
-    assert_true(#out == 1, "Lua face not registered")
-    assert_true(captured.root == "/mods/pack_mod/" and captured.stem == "vendor_feature",
-        "root/stem not forwarded")
-    assert_true(captured.api.external == true, "external flag missing")
-    assert_true(captured.api.entry_file == "plugin_main.lua", "entry_file must be plugin_main.lua")
-    assert_true(captured.api.expected_plugin_id == "vendor.feature", "expected id missing")
-    assert_true(captured.api.config_modname == "pack_mod", "config_modname must be the mod folder")
-    assert_true(captured.api.parent_env == owner_env, "owner env not used")
-    assert_true(captured.api.injector == host_injector, "host injector not forwarded")
-    assert_true(captured.api.injector ~= owner_env.GameInjector,
-        "owner env injector fabricated the grant")
-    assert_true(captured.api.game_lua_injector == host_framework,
-        "host GameLuaInjector not forwarded")
-    assert_true(captured.api.readfile("plugin_main.lua") == "source of pack_mod:plugin_main.lua",
-        "readfile not delegated to pack_readfile")
-    print("PASS: loads_lua_face_with_expected_identity")
-end
-
-local function test_no_grant_is_forwarded_as_nil()
-    -- The host grant is the only source: an owner env carrying leaked injector fields must not
-    -- become the pack grant when the host forwards nothing.
-    local captured
-    local owner_env = {
-        owner = true,
-        GameInjector = { leaked = true },
-        GameLuaInjector = { leaked = true },
-    }
-    local api = base_api({
-        modnames = { "pack_mod" },
-        pack_root = function()
-            return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
-        end,
-        pack_readfile = function() return "x" end,
-        external_env_for = function() return owner_env end,
-        package_load = {
-            load_package_from_root = function(root, stem, pack_api)
-                captured = pack_api
-                return { id = "vendor.feature" }
-            end,
-        },
-    })
-    discover.run(api)
-    assert_true(captured.injector == nil, "owner env fabricated the injector grant")
-    assert_true(captured.game_lua_injector == nil,
-        "owner env fabricated the GameLuaInjector grant")
-    print("PASS: no_grant_is_forwarded_as_nil")
-end
-
-local function test_owner_env_fallback_is_engine_global()
-    local captured
-    local engine = { require = function() end, marker = 7 }
-    local api = base_api({
-        modnames = { "pack_mod" },
-        pack_root = function()
-            return "/mods/pack_mod/", "vendor.feature", "vendor_feature", true
-        end,
-        pack_readfile = function() return "x" end,
-        engine_global = engine,
-        external_env_for = function() return nil end,
-        package_load = {
-            load_package_from_root = function(root, stem, pack_api)
-                captured = pack_api
-                return { id = "vendor.feature" }
-            end,
-        },
-    })
-    discover.run(api)
-    assert_true(captured.parent_env.GLOBAL == engine, "fallback parent env is not the engine GLOBAL")
-    print("PASS: owner_env_fallback_is_engine_global")
+    assert_true(#out == 1, "admitted Lua face not returned")
+    local c = out[1]
+    assert_true(c.modname == "pack_mod", "modname not forwarded")
+    assert_true(c.root == "/mods/pack_mod/", "root not forwarded")
+    assert_true(c.plugin_id == "vendor.feature", "plugin_id not forwarded")
+    assert_true(c.stem == "vendor_feature", "stem not forwarded")
+    print("PASS: returns_candidate_tuple")
 end
 
 local function test_skips_this_mod()
     local api = base_api({
         modnames = { this_mod },
         pack_root = function() error("this mod must never be queried") end,
-        pack_readfile = function() error("must not read") end,
     })
     local out = discover.run(api)
     assert_true(#out == 0, "this mod registered itself")
@@ -185,27 +95,29 @@ local function test_bad_identity_skips()
     local api = base_api({
         modnames = { "pack_mod" },
         pack_root = function() return "/mods/pack_mod/", "", "vendor_feature", true end,
-        pack_readfile = function() error("must not read") end,
-        package_load = { load_package_from_root = function() error("must not load") end },
     })
     local out = discover.run(api)
     assert_true(#out == 0, "empty plugin_id was accepted")
+    local api2 = base_api({
+        modnames = { "pack_mod" },
+        pack_root = function() return "/mods/pack_mod/", "vendor.feature", "", true end,
+    })
+    local out2 = discover.run(api2)
+    assert_true(#out2 == 0, "empty stem was accepted")
     print("PASS: bad_identity_skips")
 end
 
-local function test_missing_pack_io()
+local function test_missing_pack_root()
     local api = base_api({ modnames = { "pack_mod" } })
     local out = discover.run(api)
-    assert_true(#out == 0, "missing pack io still produced plugins")
-    print("PASS: missing_pack_io")
+    assert_true(#out == 0, "missing pack_root still produced candidates")
+    print("PASS: missing_pack_root")
 end
 
 test_skips_when_not_admitted()
 test_skips_native_only()
-test_loads_lua_face_with_expected_identity()
-test_no_grant_is_forwarded_as_nil()
-test_owner_env_fallback_is_engine_global()
+test_returns_candidate_tuple()
 test_skips_this_mod()
 test_bad_identity_skips()
-test_missing_pack_io()
+test_missing_pack_root()
 print("ALL PASS discover_external_spec")
