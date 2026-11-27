@@ -437,12 +437,17 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         // core.vm is required: force-load plugin_core_vm and run signature/replace.
         // Missing module/export aborts inject. Soft skip only for intentional VM disable
         // (server DisableJITWhenServer / DS_LUAJIT_FORCE_DISABLE_VM) or soft miss.
+        bool plugins_have_luajit = false;
         {
             ds::core_vm::BootstrapArgs args{};
             args.is_client = isClient;
             args.lua_module_base = 0;
             args.main_path = nullptr;
-            if (!ds::core_vm::ForceRunSignatureAndReplace(args)) {
+            // The result IS the Lua host's `has_luajit`: the manifest `requires`
+            // gate means the same thing on both faces only if the native side uses
+            // the same fact (the Lua face reads `type(jit) == "table"`).
+            plugins_have_luajit = ds::core_vm::ForceRunSignatureAndReplace(args);
+            if (!plugins_have_luajit) {
                 spdlog::warn("core.vm signature/replace soft-skipped — continuing inject");
                 std::fprintf(stderr, "[core.vm] signature/replace soft-skipped — continuing inject\n");
             }
@@ -456,6 +461,12 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         PluginContext gate_ctx;
         gate_ctx.injector = InjectorCtx::instance();
         gate_ctx.is_client = isClient;
+#if defined(_WIN32)
+        gate_ctx.is_windows = true;
+#else
+        gate_ctx.is_windows = false;
+#endif
+        gate_ctx.has_luajit = plugins_have_luajit;
         gate_ctx.config = &plugin_cfg;
         (void) g_plugin_host.resolve(plugin_cfg, gate_ctx);
         (void) g_plugin_host.load_phase(PluginPhase::EarlyNative);

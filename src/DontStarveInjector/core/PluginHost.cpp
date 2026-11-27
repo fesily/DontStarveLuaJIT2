@@ -440,7 +440,8 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
     for (auto &e : entries_) {
         const auto &man = e.manifest;
         e.option_enabled = EvaluateOptionRule(man.options, last_config_);
-        e.gate_ok = e.option_enabled && e.plugin->can_load(last_ctx_);
+        e.gate_ok = e.option_enabled && man.role.satisfied_by(last_ctx_) &&
+                    e.plugin->can_load(last_ctx_);
         if (!e.option_enabled || !e.gate_ok) {
             e.status = PluginStatus::Disabled;
             e.resolved = true;

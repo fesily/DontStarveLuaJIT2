@@ -20,17 +20,6 @@ using namespace ds::plugin;
 
 struct SimLagcompPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &ctx) const override {
-#ifdef _WIN32
-        // Lua face also requires mastersim; native APIs are Win-only.
-        (void) ctx;
-        return true;
-#else
-        (void) ctx;
-        return false;
-#endif
-    }
-
     void load(PluginContext &ctx) override {
         // DI: Host injects requires_services; cache for FFI hot path (GameSimHook).
         if (!ds::core_vm::BindGameLuaContextService(&ctx)) {

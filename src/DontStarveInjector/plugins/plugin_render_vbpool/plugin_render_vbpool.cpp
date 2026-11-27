@@ -23,15 +23,6 @@ using namespace ds::plugin;
 
 struct RenderVbpoolPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &ctx) const override {
-#ifdef _WIN32
-        return ctx.is_client;
-#else
-        (void) ctx;
-        return false;
-#endif
-    }
-
     void load(PluginContext &) override {
         // Static-lib copy of function_relocation needs per-DLL capstone/ctx init.
         (void) function_relocation::init_ctx();

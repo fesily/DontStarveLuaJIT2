@@ -165,7 +165,8 @@ std::string pack_manifest(const char *plugin_id, bool client_only, bool with_nat
     text += std::string("client_only_mod = ") + (client_only ? "true" : "false") + "\n";
     text += "name = \"x\"\n";
     if (with_native) {
-        text += "native = { phases = \"EarlyNative\", priority = 10 }\n";
+        text += "phases = { \"EarlyNative\" }\n";
+        text += "native = {}\n";
     }
     return text;
 }

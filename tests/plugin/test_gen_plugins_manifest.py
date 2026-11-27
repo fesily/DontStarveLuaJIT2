@@ -69,7 +69,8 @@ def _manifest(
 ) -> str:
     text = f'plugin_id = "{plugin_id}"\nversion = "{version}"\n'
     if native:
-        text += 'native = { phases = "EarlyNative", priority = 10 }\n'
+        text += 'phases = { "EarlyNative" }\n'
+        text += 'native = {}\n'
     if stamp is not None:
         text += f'plugin_build_config = "{stamp}"\n'
     return text
@@ -248,6 +249,49 @@ class GenPluginsManifestTest(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             partial = json.loads(completed.out_path.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
             self.assertEqual(partial["plugins"], [])
+
+    def test_reserve_validates_dependency_id_spaces(self) -> None:
+        """The generated identity list is also the config-time dependency gate."""
+        def reserve(root: Path, *manifests: str) -> subprocess.CompletedProcess:
+            out = root / "ids.inc"
+            return subprocess.run(
+                [str(manifest_tool()), "reserve", str(out)] + list(manifests),
+                capture_output=True,
+                text=True,
+            )
+
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            (td / "plugin_a").mkdir()
+            (td / "plugin_b").mkdir()
+            (td / "plugin_b" / "modinfo.lua").write_text(
+                'plugin_id = "x.b"\nversion = "1.0.0"\nphases = { "EarlyNative" }\nnative = {}\n',
+                encoding="utf-8")
+            a = td / "plugin_a" / "modinfo.lua"
+            b = td / "plugin_b" / "modinfo.lua"
+
+            # native.depends -> a package that has a native face: accepted
+            a.write_text(
+                'plugin_id = "x.a"\nversion = "1.0.0"\nphases = { "EarlyNative" }\n'
+                'native = { depends = { "x.b" } }\n', encoding="utf-8")
+            completed = reserve(td, str(a), str(b))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+
+            # native.depends -> a Lua-only package: refused (the edge would vanish)
+            (td / "plugin_b" / "modinfo.lua").write_text(
+                'plugin_id = "x.b"\nversion = "1.0.0"\nphases = { "AfterModMain" }\n',
+                encoding="utf-8")
+            completed = reserve(td, str(a), str(b))
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("which has no native face", completed.stderr)
+
+            # top-level depends -> an unknown package: refused
+            a.write_text(
+                'plugin_id = "x.a"\nversion = "1.0.0"\nphases = { "EarlyNative" }\n'
+                'depends = { "x.nope" }\nnative = {}\n', encoding="utf-8")
+            completed = reserve(td, str(a), str(b))
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("names unknown package 'x.nope'", completed.stderr)
 
     def _partial(self, platform: str, **overrides) -> dict:
         data = {

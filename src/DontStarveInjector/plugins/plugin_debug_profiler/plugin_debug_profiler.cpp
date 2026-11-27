@@ -25,11 +25,6 @@ void profiler_lua_listener(LUA_EVENT ev, lua_State *L);
 
 struct DebugProfilerPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &ctx) const override {
-        (void) ctx;
-        return true;
-    }
-
     void load(PluginContext &ctx) override {
         // Soft DI: cache GameLuaContext when core.vm present; hot paths use cache/lookup.
         if (ds::core_vm::BindGameLuaContextService(&ctx)) {

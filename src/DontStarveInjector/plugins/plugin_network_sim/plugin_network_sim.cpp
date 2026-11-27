@@ -22,16 +22,6 @@ using namespace ds::plugin;
 
 struct NetworkSimPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &ctx) const override {
-#ifdef _WIN32
-        (void) ctx;
-        return true;
-#else
-        (void) ctx;
-        return false;
-#endif
-    }
-
     void load(PluginContext &) override {
         // function_relocation is static-linked into this DLL; init local capstone/ctx.
         // Gum is process-global via Injector re-exports. Hooks install lazily on

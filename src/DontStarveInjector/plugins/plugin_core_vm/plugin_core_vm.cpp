@@ -116,8 +116,6 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
 
 struct CoreVmPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &) const override { return true; }
-
     void load(PluginContext &) override {
         // Shared function_relocation ctx (refcounted). Signature path also inits.
         (void) function_relocation::init_ctx();

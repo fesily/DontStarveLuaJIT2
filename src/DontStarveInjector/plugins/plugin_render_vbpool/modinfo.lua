@@ -18,25 +18,36 @@ all_clients_require_mod = false
 
 -- Shared plugin fields (no Lua face in this package).
 plugin_id = "render.vbpool"
-phases = "AfterModMain"
+phases = { "EarlyNative" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { is_client = true, is_windows = true }
 priority = 36
 
+configuration_options = {
+    {
+        name = "EnableVBPool",
+        label = translate({ en = "Vertex buffer pool", zh = "顶点缓冲池" }),
+        hover = translate({
+            en = "Reuse GPU vertex buffers to reduce allocation overhead. Preview feature.",
+            zh = "复用GPU顶点缓冲区以减少分配开销。预览功能。",
+        }),
+        options = toggle,
+        default = false,
+        disabled_value = false,
+        require_restart = true,
+        disabled_by = disable_by_non_win,
+        host_gate = true,
+    },
+}
+
 native = {
-    phases = "EarlyNative",
-    -- The EnableVBPool row stays hand-written in Mod/modinfo.lua (it is a
-    -- release-channel feature switch, not a package-local option), so the gate is
-    -- an explicit condition instead of the "host_gate" row scan.
     -- render.angle sideloads ds_* ANGLE and rebinds the engine's GL IAT slots; GL
     -- entry points must be resolved after that rebind. Soft dep: when the angle
     -- plugin is absent the engine keeps its own ANGLE module and the IAT still
     -- resolves to the live renderer.
     soft_depends = { "render.angle" },
     -- After render.angle (30) / render.shadow (35), before network.rpc (40).
-    priority = 36,
-    support_reload = false,
-    option_rule = { all_of = { "EnableVBPool" } },
 }

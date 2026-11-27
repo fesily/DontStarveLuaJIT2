@@ -153,7 +153,8 @@ static std::string modinfo_lua(const std::string &plugin_id, const std::string &
                               const std::string &stamp) {
     std::string text = "plugin_id = \"" + plugin_id + "\"\n";
     text += "version = \"" + version + "\"\n";
-    text += "native = { phases = \"EarlyNative\", priority = 10 }\n";
+    text += "phases = { \"EarlyNative\" }\n";
+    text += "native = {}\n";
     if (!stamp.empty()) {
         text += "plugin_build_config = \"" + stamp + "\"\n";
     }

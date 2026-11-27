@@ -127,7 +127,7 @@ fs::path make_lua_pack(const Sandbox &box, const std::string &modname, const std
     // native face — the manifest is the module's only identity.
     write_file(mod / "modinfo.lua",
                "luajit_plugin_pack = true\nplugin_id = \"" + plugin_id +
-                   "\"\nversion = \"1.0.0\"\nnative = { phases = \"EarlyNative\", priority = 10 }\n"
+                   "\"\nversion = \"1.0.0\"\nphases = { \"EarlyNative\" }\nnative = {}\n"
                    "name = \"x\"\n");
     if (with_lua_face) {
         write_file(mod / "plugin_main.lua", "return { id = \"" + plugin_id + "\" }\n");
@@ -225,7 +225,7 @@ TEST_CASE("test_external_pack_lua_io/lua_only_tuple_and_reads") {
                1);
     REQUIRE_EQ(stack_string(vm.L, 1),
                "luajit_plugin_pack = true\nplugin_id = \"vendor.lua\"\nversion = \"1.0.0\"\n"
-               "native = { phases = \"EarlyNative\", priority = 10 }\nname = \"x\"\n");
+               "phases = { \"EarlyNative\" }\nnative = {}\nname = \"x\"\n");
 
     REQUIRE_EQ(call_export(vm.L, &ds::core_vm::detail::pack_readfile_export,
                            {"lua_pack", "scripts/nested.lua"}),
@@ -310,7 +310,7 @@ TEST_CASE("test_external_pack_lua_io/native_pack_never_becomes_lua_only") {
     write_file(module, "x");
     write_file(mod / "modinfo.lua",
                "luajit_plugin_pack = true\nplugin_id = \"vendor.changed\"\nversion = \"1.0.0\"\n"
-               "native = { phases = \"EarlyNative\", priority = 10 }\n");
+               "native = {}\n");
     LuaVm vm2;
     REQUIRE_EQ(bind_vm(vm2, {"native_pack"}).report.bound_mods, 0);
 }
@@ -350,13 +350,13 @@ TEST_CASE("test_external_pack_lua_io/modinfo_read_uses_reviewed_bytes") {
     // that were reviewed, never a re-execution of the new file.
     write_file(mod / "modinfo.lua",
                "luajit_plugin_pack = true\nplugin_id = \"vendor.changed\"\nversion = \"1.0.0\"\n"
-               "native = { phases = \"EarlyNative\", priority = 10 }\n");
+               "native = {}\n");
     REQUIRE_EQ(call_export(vm.L, &ds::core_vm::detail::pack_readfile_export,
                            {"lua_pack", "modinfo.lua"}),
                1);
     REQUIRE_EQ(stack_string(vm.L, 1),
                "luajit_plugin_pack = true\nplugin_id = \"vendor.lua\"\nversion = \"1.0.0\"\n"
-               "native = { phases = \"EarlyNative\", priority = 10 }\nname = \"x\"\n");
+               "phases = { \"EarlyNative\" }\nnative = {}\nname = \"x\"\n");
 }
 
 TEST_CASE("test_external_pack_lua_io/ambiguous_and_builtin_conflicts_refused") {
@@ -483,7 +483,7 @@ TEST_CASE("test_external_pack_lua_io/sandbox_budget_errors_are_reported") {
     // The manifest sandbox is the only place a pack's Lua runs on the C side.
     write_file(mod / "modinfo.lua",
                "luajit_plugin_pack = true\nplugin_id = \"vendor.slow\"\nversion = \"1.0.0\"\n"
-               "native = { phases = \"EarlyNative\", priority = 10 }\nwhile true do end\n");
+               "native = {}\nwhile true do end\n");
     set_external_admission_role(true);
     LuaVm vm;
     const auto bound = bind_vm(vm, {"slow_pack"});
@@ -497,7 +497,7 @@ TEST_CASE("test_external_pack_lua_io/sandbox_budget_errors_are_reported") {
 
     write_file(mod / "modinfo.lua",
                "luajit_plugin_pack = true\nplugin_id = \"vendor.slow\"\nversion = \"1.0.0\"\n"
-               "native = { phases = \"EarlyNative\", priority = 10 }\n"
+               "native = {}\n"
                "local x = string.rep('x', 32 * 1024 * 1024)\n");
     clear_external_admission_state_for_test();
     const auto bound2 = bind_vm(vm, {"slow_pack"});

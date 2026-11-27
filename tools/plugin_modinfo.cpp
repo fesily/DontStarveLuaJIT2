@@ -155,6 +155,67 @@ int reserve(const fs::path &output, const std::vector<fs::path> &manifests) {
         id_to_stem.emplace(info.plugin_id, path_text(manifest));
         rows.push_back(Row{stem, info.plugin_id});
     }
+    // Dependency id spaces must match the faces that declare them: the top-level
+    // lists name packages (any face), `native.depends`/`soft_depends`/`conflicts`
+    // name packages that actually carry a native face. A name in the wrong space is
+    // a silent no-op at runtime, so it fails here instead.
+    {
+        struct Parsed {
+            std::string stem;
+            ds::plugin::PluginModinfo info;
+        };
+        std::vector<Parsed> parsed;
+        for (const auto &manifest : manifests) {
+            parsed.push_back(Parsed{path_text(manifest.parent_path().filename()),
+                                    ds::plugin::parse_plugin_modinfo(manifest)});
+        }
+        auto is_lua_package = [&](const std::string &id) {
+            for (const auto &entry : parsed) {
+                if (entry.info.plugin_id == id) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto is_native_package = [&](const std::string &id) {
+            for (const auto &entry : parsed) {
+                if (entry.info.plugin_id == id && entry.info.native.has_value()) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (const auto &entry : parsed) {
+            for (const char *field : {"depends", "soft_depends"}) {
+                const auto &list = std::string_view{field} == "depends" ? entry.info.depends
+                                                                       : entry.info.soft_depends;
+                for (const auto &id : list) {
+                    if (!is_lua_package(id)) {
+                        return fail(entry.stem + ": " + field + " names unknown package '" + id +
+                                    "'");
+                    }
+                }
+            }
+            if (!entry.info.native.has_value()) {
+                continue;
+            }
+            const auto &man = *entry.info.native;
+            const std::pair<const char *, const std::vector<std::string> *> native_lists[] = {
+                {"native.depends", &man.depends},
+                {"native.soft_depends", &man.soft_depends},
+                {"native.conflicts", &man.conflicts},
+            };
+            for (const auto &[field, list] : native_lists) {
+                for (const auto &id : *list) {
+                    if (!is_native_package(id)) {
+                        return fail(entry.stem + ": " + field + " names '" + id +
+                                    "', which has no native face");
+                    }
+                }
+            }
+        }
+    }
+
     std::sort(rows.begin(), rows.end(),
               [](const Row &a, const Row &b) { return a.stem < b.stem; });
 

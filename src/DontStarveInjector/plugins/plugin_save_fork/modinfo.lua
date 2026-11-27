@@ -21,11 +21,12 @@ priority = 60
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "save.fork"
-phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
+phases = { "EarlyNative", "AfterModMain" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { has_luajit = true, is_client = false }
 
 configuration_options = {
     {
@@ -43,20 +44,5 @@ configuration_options = {
     },
 }
 
-when = function(ctx)
-    -- Called only by package Host, never by KnownModIndex.
-    if not ctx or not ctx.has_luajit then
-        return false
-    end
-    if ctx.is_client ~= nil then
-        return not ctx.is_client
-    end
-    return TheNet:IsDedicated()
-end
 
-native = {
-    phases = "EarlyNative",
-    priority = 60,
-    support_reload = false,
-    option_rule = "host_gate",
-}
+native = {}

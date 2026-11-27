@@ -17,11 +17,6 @@ using namespace ds::plugin;
 
 struct PluginManagerPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &) const override {
-        // Cross-platform skeleton (HTTP later Task 8).
-        return true;
-    }
-
     void load(PluginContext &) override {
         // Reload pin config from disk, then run ONE background release check
         // (reload → fetch manifest → apply plan). It owns the cross-process tree

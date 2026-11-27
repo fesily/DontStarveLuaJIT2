@@ -192,6 +192,8 @@ local function build_plugin_table(env, package_root, stem, api)
         -- registry (see plugins/init.lua).
         luajit_plugin_pack = rawget(env, "luajit_plugin_pack") and true or false,
         priority = rawget(env, "priority") or 100,
+        -- Declarative role gate, shared with the native host (same table, same keys).
+        requires = rawget(env, "requires"),
         when = rawget(env, "when"),  -- rawget: parent may be strict.lua (no bare when)
         can_load = rawget(env, "can_load"),
         -- External package marker: kept for diagnostics; the loader path is the same.

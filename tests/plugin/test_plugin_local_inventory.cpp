@@ -32,7 +32,8 @@ static std::string manifest_for(const char *plugin_id, const char *version,
                                 const char *stamp = nullptr) {
     std::string text = std::string("plugin_id = \"") + plugin_id + "\"\n";
     text += std::string("version = \"") + version + "\"\n";
-    text += "native = { phases = \"EarlyNative\", priority = 10 }\n";
+    text += "phases = { \"EarlyNative\" }\n";
+    text += "native = {}\n";
     if (stamp != nullptr) {
         text += std::string("plugin_build_config = \"") + stamp + "\"\n";
     }

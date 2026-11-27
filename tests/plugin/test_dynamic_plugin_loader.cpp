@@ -432,12 +432,14 @@ version = "1.0.0"
 
 const char *kAbi1Manifest = R"LUA(plugin_id = "loader.fixture.abi1"
 version = "1.0.0"
-native = { phases = "EarlyNative", priority = 10 }
+phases = { "EarlyNative" }
+native = {}
 )LUA";
 
 const char *kCurrentAbiManifest = R"LUA(plugin_id = "loader.fixture.abi2"
 version = "1.0.0"
-native = { phases = "EarlyNative", priority = 10 }
+phases = { "EarlyNative" }
+native = {}
 )LUA";
 
 bool skipped_with(const DynamicLoadReport &report, const char *reason) {

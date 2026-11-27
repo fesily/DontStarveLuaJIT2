@@ -221,19 +221,6 @@ configuration_options = {
         default = false,
     },
     {
-        name = "EnableVBPool",
-        label = translate({ en = "VB Pool (Preview)", zh = "顶点缓冲池" }),
-        hover = translate({
-            en = "Reuse GPU vertex buffers to reduce allocation overhead. Preview feature.",
-            zh = "复用GPU顶点缓冲区以减少分配开销。预览功能。"
-        }),
-        options = toggle,
-        default = false,
-        disabled_value = false,
-        require_restart = true,
-        disabled_by = disable_by_non_win,
-    },
-    {
         name = "AngleBackend",
         label = translate({ en = "Rendering Engine", zh = "渲染后端" }),
         hover = translate({
@@ -296,6 +283,59 @@ configuration_options = {
         default = "off",
         host_gate = "any_of",
     },
+    AddSection("Render Shadow (Sun Drive)"),
+    {
+        name = "ShadowSunDrive",
+        label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
+        options = {
+            { description = translate({ en = "Off", zh = "关闭" }), data = false },
+            { description = translate({ en = "On", zh = "开启" }), data = true },
+        },
+        default = false,
+    },
+    {
+        name = "ShadowSilhouetteBatch",
+        label = translate({ en = "Silhouette batch shadows", zh = "剪影批阴影" }),
+        hover = translate({ en = "Exclusive with sun-driven ellipses; both on → silhouette wins.", zh = "与太阳驱动椭圆互斥；同时开启时以剪影为准。" }),
+        options = {
+            { description = translate({ en = "Off", zh = "关闭" }), data = false },
+            { description = translate({ en = "On", zh = "开启" }), data = true },
+        },
+        default = false,
+    },
+    {
+        name = "ShadowLengthBoost",
+        label = translate({ en = "Shadow length boost", zh = "阴影长度增强" }),
+        options = {
+            { description = "0.5", data = 0.5 },
+            { description = "1.0", data = 1 },
+            { description = "1.5", data = 1.5 },
+            { description = "2.0", data = 2 },
+        },
+        default = 1,
+    },
+    {
+        name = "ShadowHemisphere",
+        label = translate({ en = "Shadow hemisphere", zh = "阴影半球" }),
+        hover = translate({ en = "Northern: dawn shadow SE, dusk NW (TL). Southern: mirrored.", zh = "北半球：黎明影子朝东南、黄昏朝西北（晨昏线）。南半球取反。" }),
+        options = {
+            { description = translate({ en = "Northern", zh = "北半球" }), data = "north" },
+            { description = translate({ en = "Southern", zh = "南半球" }), data = "south" },
+        },
+        default = "north",
+    },
+    AddSection("Render VBPool"),
+    {
+        name = "EnableVBPool",
+        label = translate({ en = "Vertex buffer pool", zh = "顶点缓冲池" }),
+        hover = translate({ en = "Reuse GPU vertex buffers to reduce allocation overhead. Preview feature.", zh = "复用GPU顶点缓冲区以减少分配开销。预览功能。" }),
+        options = toggle,
+        default = false,
+        disabled_by = disable_by_non_win,
+        disabled_value = false,
+        require_restart = true,
+        host_gate = true,
+    },
     AddSection("Network Entity"),
     {
         name = "NetworkOptEntity",
@@ -348,47 +388,6 @@ configuration_options = {
         },
         default = 60,
         host_gate = true,
-    },
-    AddSection("Render Shadow (Sun Drive)"),
-    {
-        name = "ShadowSunDrive",
-        label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
-        options = {
-            { description = translate({ en = "Off", zh = "关闭" }), data = false },
-            { description = translate({ en = "On", zh = "开启" }), data = true },
-        },
-        default = false,
-    },
-    {
-        name = "ShadowSilhouetteBatch",
-        label = translate({ en = "Silhouette batch shadows", zh = "剪影批阴影" }),
-        hover = translate({ en = "Exclusive with sun-driven ellipses; both on → silhouette wins.", zh = "与太阳驱动椭圆互斥；同时开启时以剪影为准。" }),
-        options = {
-            { description = translate({ en = "Off", zh = "关闭" }), data = false },
-            { description = translate({ en = "On", zh = "开启" }), data = true },
-        },
-        default = false,
-    },
-    {
-        name = "ShadowLengthBoost",
-        label = translate({ en = "Shadow length boost", zh = "阴影长度增强" }),
-        options = {
-            { description = "0.5", data = 0.5 },
-            { description = "1.0", data = 1 },
-            { description = "1.5", data = 1.5 },
-            { description = "2.0", data = 2 },
-        },
-        default = 1,
-    },
-    {
-        name = "ShadowHemisphere",
-        label = translate({ en = "Shadow hemisphere", zh = "阴影半球" }),
-        hover = translate({ en = "Northern: dawn shadow SE, dusk NW (TL). Southern: mirrored.", zh = "北半球：黎明影子朝东南、黄昏朝西北（晨昏线）。南半球取反。" }),
-        options = {
-            { description = translate({ en = "Northern", zh = "北半球" }), data = "north" },
-            { description = translate({ en = "Southern", zh = "南半球" }), data = "south" },
-        },
-        default = "north",
     },
     AddSection("Network Sim"),
     {

@@ -19,15 +19,11 @@ all_clients_require_mod = false
 
 -- Shared plugin fields (no Lua face in this package).
 plugin_id = "debug.dummy"
-phases = "AfterModMain"
+phases = { "EarlyNative" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
 priority = 1000
 
-native = {
-    phases = "EarlyNative",
-    priority = 1000,
-    support_reload = false,
-}
+native = {}

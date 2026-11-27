@@ -17,15 +17,6 @@ using namespace ds::plugin;
 
 struct RenderAnglePlugin final : IPlugin {
 
-    bool can_load(const PluginContext &ctx) const override {
-#ifdef _WIN32
-        return ctx.is_client;
-#else
-        (void) ctx;
-        return false;
-#endif
-    }
-
     void load(PluginContext &ctx) override {
         // Backend string is already in ConfigView / GameJitModConfig; InitGameOpenGl
         // reads the resolved singleton (same cascade the bridge mirrors).

@@ -18,7 +18,7 @@ all_clients_require_mod = false
 
 -- Shared plugin fields (no Lua face in this package).
 plugin_id = "plugin.manager"
-phases = "AfterModMain"
+phases = { "EarlyNative" }
 depends = {}
 soft_depends = {}
 conflicts = {}
@@ -26,8 +26,4 @@ support_reload = false
 -- Non-critical; inventory/UI only. No other plugin depends on us.
 priority = 50
 
-native = {
-    phases = "EarlyNative",
-    priority = 50,
-    support_reload = false,
-}
+native = {}

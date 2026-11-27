@@ -19,15 +19,6 @@ using namespace ds::plugin;
 using ds::config::keys::kTargetRenderFPS;
 
 struct FpsRenderPlugin final : IPlugin {
-    bool can_load(const PluginContext &ctx) const override {
-#ifdef _WIN32
-        (void)ctx;
-        return true;
-#else
-        (void)ctx;
-        return false;
-#endif
-    }
     void load(PluginContext &) override {
         std::fprintf(stderr, "[plugin_fps_render] fps.render APIs ready\n");
     }

@@ -22,11 +22,12 @@ priority = 50
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "fps.render"
-phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
+phases = { "EarlyNative", "AfterModMain" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { is_windows = true }
 
 -- Number options: host is_bool_on treats non-zero as on (default 60fps is enabled).
 -- Native OptionRuleKind is AlwaysOn (identity gate skips AllOf/AnyOf key match).
@@ -54,15 +55,5 @@ configuration_options = {
     },
 }
 
-when = function(ctx)
-    if ctx and ctx.is_windows == false then
-        return false
-    end
-    return true
-end
 
-native = {
-    phases = "EarlyNative",
-    priority = 50,
-    support_reload = false,
-}
+native = {}

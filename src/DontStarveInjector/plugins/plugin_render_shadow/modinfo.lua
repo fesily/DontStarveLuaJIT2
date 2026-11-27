@@ -18,15 +18,16 @@ server_only_mod = false
 all_clients_require_mod = false
 
 -- Optional engine
-priority = 50
+priority = 35
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "render.shadow"
-phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
+phases = { "EarlyNative", "AfterModMain" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { is_client = true, is_windows = true }
 -- Native OptionRuleKind is AlwaysOn; no host_gate (widgets display-only).
 
 configuration_options = {
@@ -79,15 +80,5 @@ configuration_options = {
     },
 }
 
-when = function(ctx)
-    if ctx and ctx.is_windows == false then
-        return false
-    end
-    return true
-end
 
-native = {
-    phases = "EarlyNative",
-    priority = 35,
-    support_reload = false,
-}
+native = {}

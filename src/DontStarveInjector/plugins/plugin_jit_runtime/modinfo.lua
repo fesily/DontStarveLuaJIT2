@@ -17,18 +17,13 @@ server_only_mod = false
 all_clients_require_mod = false
 
 plugin_id = "jit.runtime"
-phases = "AfterModMain"
+phases = { "AfterModMain" }
 depends = {}
 soft_depends = { "jit.tailcall", "debug.profiler" }
 conflicts = {}
 support_reload = false
+requires = { has_luajit = true }
 priority = 70
 -- AlwaysOn when has_luajit: ForceJitOpt + EnabledJIT always apply from config.
 configuration_options = {}
 
-when = function(ctx)
-    if not ctx or not ctx.has_luajit then
-        return false
-    end
-    return true
-end

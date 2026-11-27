@@ -92,17 +92,14 @@ client_only_mod = {client_only}
 server_only_mod = {server_only}
 all_clients_require_mod = false
 priority = 100
+phases = {{ "EarlyNative", "AfterModMain" }}
 
 luajit_plugin_pack = true
 plugin_id = "{plugin_id}"
 
 -- Native face of the same package (the module carries behavior only). The Lua
 -- priority above stays 100: the two faces are independent.
-native = {{
-    phases = "EarlyNative",
-    priority = 10,
-    support_reload = false,
-}}
+native = {{}}
 
 when = function(ctx)
     -- Host grant: both injector tables reach when()/can_load() for external packs.

@@ -17,7 +17,7 @@ server_only_mod = false
 all_clients_require_mod = false
 
 plugin_id = "network.entity"
-phases = "AfterModMain"
+phases = { "AfterModMain" }
 depends = { "network.rpc" }
 soft_depends = {}
 conflicts = {}

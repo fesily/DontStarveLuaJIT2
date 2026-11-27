@@ -104,9 +104,30 @@ struct OptionRule {
 struct PluginContext {
     void *injector = nullptr;
     bool is_client = true;
+    // Host-filled role facts the manifest's `requires` is evaluated against.
+    bool is_windows = false;
+    bool has_luajit = false;
     const ConfigView *config = nullptr;
     // Host-filled before load(): requires_services (hard) + soft_requires present only.
     std::unordered_map<std::string, void *> services;
+};
+
+// Declarative gate shared by both hosts (`requires` in the package manifest).
+// A value of -1 means "not constrained"; 0/1 mean "must be false/true".
+struct PluginRequires {
+    int8_t is_client = -1;
+    int8_t is_windows = -1;
+    int8_t has_luajit = -1;
+
+    bool satisfied_by(const PluginContext &ctx) const {
+        return matches(is_client, ctx.is_client) && matches(is_windows, ctx.is_windows) &&
+               matches(has_luajit, ctx.has_luajit);
+    }
+
+private:
+    static bool matches(int8_t want, bool actual) {
+        return want < 0 || (want != 0) == actual;
+    }
 };
 
 struct PluginManifest {
@@ -122,15 +143,18 @@ struct PluginManifest {
     bool support_reload = false;
     int priority = 100; // lower first within phase when topo-tied
     OptionRule options{};
+    // `requires` in the manifest; `requires` itself is a C++ keyword.
+    PluginRequires role{};
 };
 
-// Plugin object committed by a module. Identity, phases, dependencies, priority
-// and the option gate all come from the package manifest (`modinfo.lua`) the
-// loader hands to PluginHost::begin_module_registration; the object only carries
-// behavior.
+// Plugin object committed by a module. Identity, phases, dependencies, priority,
+// the option gate and the declarative `requires` all come from the package manifest
+// (`modinfo.lua`) the loader hands to PluginHost::begin_module_registration; the
+// object carries behavior only. Override `can_load` for a condition no manifest
+// field can express (e.g. an instruction-set requirement).
 struct IPlugin {
     virtual ~IPlugin() = default;
-    virtual bool can_load(const PluginContext &) const = 0;
+    virtual bool can_load(const PluginContext &) const { return true; }
     virtual void load(PluginContext &) = 0;
     virtual void unload(PluginContext &) = 0;
 };

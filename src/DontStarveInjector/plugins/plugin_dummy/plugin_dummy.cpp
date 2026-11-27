@@ -10,7 +10,6 @@ namespace {
 using namespace ds::plugin;
 
 struct DummyPlugin final : IPlugin {
-    bool can_load(const PluginContext &) const override { return true; }
     void load(PluginContext &) override {
         std::fprintf(stderr, "[plugin_dummy] dynamic plugin dummy load\n");
         // fprintf is enough for smoke (no spdlog dep)

@@ -22,11 +22,12 @@ priority = 20
 
 -- Private Host fields (additive; Host invokes `when` later with real ctx)
 plugin_id = "debug.profiler"
-phases = "AfterModMain"   -- Lua face only; the native face is the `native` table below
+phases = { "EarlyNative", "AfterModMain" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { has_luajit = true }
 
 -- User-facing keys (Lua gate); native OptionRuleKind is AlwaysOn (identity gate skips AllOf/AnyOf key match).
 configuration_options = {
@@ -80,17 +81,8 @@ configuration_options = {
     },
 }
 
-when = function(ctx)
-    if not ctx or not ctx.has_luajit then
-        return false
-    end
-    return true
-end
 
 native = {
-    phases = "EarlyNative",
-    priority = 20,
-    support_reload = false,
     soft_depends = { "core.vm" },
     soft_requires_services = {
         "ds_core_vm_get_game_lua_context",

@@ -20,7 +20,6 @@ namespace {
 using namespace ds::plugin;
 
 struct NetworkRpcPlugin final : IPlugin {
-    bool can_load(const PluginContext &) const override { return true; }
 
     void load(PluginContext &) override {
         // Shared function_relocation ctx (refcounted). Gum via Injector re-exports.

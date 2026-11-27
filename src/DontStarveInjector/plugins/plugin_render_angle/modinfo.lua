@@ -18,15 +18,12 @@ all_clients_require_mod = false
 
 -- Shared plugin fields (no Lua face in this package).
 plugin_id = "render.angle"
-phases = "AfterModMain"
+phases = { "EarlyNative" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { is_client = true, is_windows = true }
 priority = 30
 
-native = {
-    phases = "EarlyNative",
-    priority = 30,
-    support_reload = false,
-}
+native = {}

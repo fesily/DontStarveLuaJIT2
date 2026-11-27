@@ -18,11 +18,6 @@ using namespace ds::plugin;
 
 struct SaveForkPlugin final : IPlugin {
 
-    bool can_load(const PluginContext &) const override {
-        // Native fork/clone is implemented for Win x64 + Linux (+ mac stubs in TU).
-        return true;
-    }
-
     void load(PluginContext &) override {
         // No eager hooks — APIs are called from Lua scripts/fork_save.lua.
         std::fprintf(stderr, "[plugin_save_fork] native fork_save APIs ready\n");

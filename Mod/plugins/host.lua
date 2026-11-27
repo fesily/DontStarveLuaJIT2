@@ -328,8 +328,47 @@ local function external_ctx(plugin, ctx)
     return stripped
 end
 
+-- Declarative role gate, shared with the native host: `requires` in modinfo.lua.
+-- A key the host cannot observe is skipped (only portable keys are offered there).
+local function requires_ok(plugin, ctx)
+    local req = plugin_field(plugin, "requires", nil)
+    if type(req) ~= "table" then
+        return true
+    end
+    local function actual(name)
+        -- `ctx[name]` may legitimately be false: do not fold it into "unknown".
+        local v = nil
+        if type(ctx) == "table" then
+            v = ctx[name]
+        end
+        if v ~= nil then
+            return v and true or false
+        end
+        if name == "is_windows" then
+            return (_G.IsWin32 and _G.IsWin32()) or false
+        end
+        if name == "is_mastersim" then
+            return TheWorld ~= nil and TheWorld.ismastersim and true or false
+        end
+        return nil -- not observable here
+    end
+    for name, want in pairs(req) do
+        if type(want) ~= "boolean" then
+            error("requires." .. tostring(name) .. " must be a boolean", 2)
+        end
+        local got = actual(name)
+        if got ~= nil and got ~= want then
+            return false
+        end
+    end
+    return true
+end
+
 local function can_load_plugin(plugin, ctx)
     ctx = external_ctx(plugin, ctx)
+    if not requires_ok(plugin, ctx) then
+        return false
+    end
     if type(plugin.can_load) == "function" then
         return plugin.can_load(ctx) and true or false
     end

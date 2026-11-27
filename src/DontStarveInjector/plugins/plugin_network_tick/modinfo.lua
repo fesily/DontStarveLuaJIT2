@@ -18,15 +18,12 @@ all_clients_require_mod = false
 
 -- Shared plugin fields (no Lua face in this package).
 plugin_id = "network.tick"
-phases = "AfterModMain"
+phases = { "EarlyNative" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
+requires = { is_windows = true }
 priority = 45
 
-native = {
-    phases = "EarlyNative",
-    priority = 45,
-    support_reload = false,
-}
+native = {}

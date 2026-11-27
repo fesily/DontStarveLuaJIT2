@@ -19,16 +19,11 @@ all_clients_require_mod = false
 
 -- Shared plugin fields (no Lua face in this package).
 plugin_id = "core.vm"
-phases = "AfterModMain"
+phases = { "EarlyNative" }
 depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
 priority = 10
 
-native = {
-    phases = "EarlyNative",
-    -- High priority (low number): native VM face before feature plugins.
-    priority = 10,
-    support_reload = false,
-}
+native = {}

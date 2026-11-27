@@ -26,6 +26,10 @@ struct PluginModinfo {
     bool client_only_mod = false;
     std::string plugin_id;
     std::string version;
+    // Top-level dependency lists: the Lua plugin id space (a Lua-only package may be
+    // named there). The native face's id space lives in `native.depends`.
+    std::vector<std::string> depends;
+    std::vector<std::string> soft_depends;
     // Present when the manifest declares `native = { ... }`.
     std::optional<PluginManifest> native;
     // `plugin_build_config` stamp (written by the install/staging step only).

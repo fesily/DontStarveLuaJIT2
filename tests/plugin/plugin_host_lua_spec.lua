@@ -516,7 +516,7 @@ local function test_save_fork_enable_matrix()
         host_client:load_phase(PHASE.AfterModMain)
         assert_eq(host_client:status("save.fork"), STATUS.Disabled, "save.fork disabled on client")
 
-        -- when gate: no luajit disables
+        -- role gate: no luajit disables
         local host_nojit = PluginHost.new()
         host_nojit:register(save_fork)
         host_nojit:resolve(
@@ -564,7 +564,7 @@ local function test_sim_lagcomp_enable_matrix()
         host_on:register_all(list)
         host_on:resolve(
             { EnableLagCompensation = true },
-            { has_luajit = true, is_windows = true, is_mastersim = true }
+            { has_luajit = true, is_windows = true, is_client = false }
         )
         local lr_on = host_on:load_phase(PHASE.AfterModMain)
         assert_true(lr_on.ok, "sim.lagcomp on load ok")
@@ -581,7 +581,7 @@ local function test_sim_lagcomp_enable_matrix()
         host_off:register_all(list)
         host_off:resolve(
             { EnableLagCompensation = false },
-            { has_luajit = true, is_windows = true, is_mastersim = true }
+            { has_luajit = true, is_windows = true, is_client = false }
         )
         local lr_off = host_off:load_phase(PHASE.AfterModMain)
         assert_true(lr_off.ok, "sim.lagcomp off resolve ok")
@@ -591,32 +591,32 @@ local function test_sim_lagcomp_enable_matrix()
         assert_eq(e_off.load_count or 0, 0, "sim.lagcomp load_count off")
         assert_eq(#modimports, 0, "no modimport when off")
 
-        -- when gate: not mastersim
+        -- role gate: client process
         local host_client = PluginHost.new()
         host_client:register_all(list)
         host_client:resolve(
             { EnableLagCompensation = true },
-            { has_luajit = true, is_windows = true, is_mastersim = false }
+            { has_luajit = true, is_windows = true, is_client = true }
         )
         host_client:load_phase(PHASE.AfterModMain)
-        assert_eq(host_client:status("sim.lagcomp"), STATUS.Disabled, "sim.lagcomp disabled when not mastersim")
+        assert_eq(host_client:status("sim.lagcomp"), STATUS.Disabled, "sim.lagcomp disabled on a client process")
 
-        -- when gate: non-windows
+        -- role gate: non-windows
         local host_nowin = PluginHost.new()
         host_nowin:register_all(list)
         host_nowin:resolve(
             { EnableLagCompensation = true },
-            { has_luajit = true, is_windows = false, is_mastersim = true }
+            { has_luajit = true, is_windows = false, is_client = false }
         )
         host_nowin:load_phase(PHASE.AfterModMain)
         assert_eq(host_nowin:status("sim.lagcomp"), STATUS.Disabled, "sim.lagcomp disabled without windows")
 
-        -- when gate: no luajit
+        -- role gate: no luajit
         local host_nojit = PluginHost.new()
         host_nojit:register_all(list)
         host_nojit:resolve(
             { EnableLagCompensation = true },
-            { has_luajit = false, is_windows = true, is_mastersim = true }
+            { has_luajit = false, is_windows = true, is_client = false }
         )
         host_nojit:load_phase(PHASE.AfterModMain)
         assert_eq(host_nojit:status("sim.lagcomp"), STATUS.Disabled, "sim.lagcomp disabled without luajit")
@@ -658,7 +658,7 @@ local function test_network_sim_enable_matrix()
         host_on:register_all(list)
         host_on:resolve(
             { EnableNetSim = true },
-            { has_luajit = true, is_windows = true, is_mastersim = false }
+            { has_luajit = true, is_windows = true, is_client = true }
         )
         local lr_on = host_on:load_phase(PHASE.AfterModMain)
         assert_true(lr_on.ok, "network.sim on load ok")
@@ -675,7 +675,7 @@ local function test_network_sim_enable_matrix()
         host_off:register_all(list)
         host_off:resolve(
             { EnableNetSim = false },
-            { has_luajit = true, is_windows = true, is_mastersim = false }
+            { has_luajit = true, is_windows = true, is_client = true }
         )
         local lr_off = host_off:load_phase(PHASE.AfterModMain)
         assert_true(lr_off.ok, "network.sim off resolve ok")
@@ -690,27 +690,27 @@ local function test_network_sim_enable_matrix()
         host_master:register_all(list)
         host_master:resolve(
             { EnableNetSim = true },
-            { has_luajit = true, is_windows = true, is_mastersim = true }
+            { has_luajit = true, is_windows = true, is_client = false }
         )
         host_master:load_phase(PHASE.AfterModMain)
         assert_eq(host_master:status("network.sim"), STATUS.Disabled, "network.sim disabled on mastersim")
 
-        -- when gate: non-windows
+        -- role gate: non-windows
         local host_nowin = PluginHost.new()
         host_nowin:register_all(list)
         host_nowin:resolve(
             { EnableNetSim = true },
-            { has_luajit = true, is_windows = false, is_mastersim = false }
+            { has_luajit = true, is_windows = false, is_client = true }
         )
         host_nowin:load_phase(PHASE.AfterModMain)
         assert_eq(host_nowin:status("network.sim"), STATUS.Disabled, "network.sim disabled without windows")
 
-        -- when gate: no luajit
+        -- role gate: no luajit
         local host_nojit = PluginHost.new()
         host_nojit:register_all(list)
         host_nojit:resolve(
             { EnableNetSim = true },
-            { has_luajit = false, is_windows = true, is_mastersim = false }
+            { has_luajit = false, is_windows = true, is_client = true }
         )
         host_nojit:load_phase(PHASE.AfterModMain)
         assert_eq(host_nojit:status("network.sim"), STATUS.Disabled, "network.sim disabled without luajit")
