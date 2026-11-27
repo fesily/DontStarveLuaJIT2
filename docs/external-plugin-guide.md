@@ -163,9 +163,10 @@ option schema / service / GameInjector export / signature provider 无键冲突�
   `GLOBAL.GameInjector` 仅 installer 面（本 mod 自己的插件）可用。
 - 授予是整张原生桥（`GameInjector` 含 `DS_LUAJIT_readfile_abs`、VM 切换等）：外部包等同于
   被信任的第三方代码，启用前请自行确认作者与内容。
-- 包内相对文件请用 `modimport("scripts/xxx")`（自动去掉 `.lua`、相对包根）：它直接调用本 VM 的
-  `kleiloadlua` 读包根下的文件，不再经过 `pack_readfile`。不要拼 `MODROOT` 做文件 IO：
-  `MODROOT` 只是包根的显示字符串。
+- 包内相对文件请用 `modimport("scripts/xxx")`（自动去掉 `.lua`、相对包根）：它经注入器的
+  `pack_readfile` 按包内相对路径读取（root identity 钉扎，`modinfo.lua` 返回审核时的字节）。
+  不要在包 env 里拼 `MODROOT` 或绝对路径做文件 IO：`MODROOT` 只是包根的显示字符串，而引擎的
+  `kleiloadlua` 只解析 `../mods/<目录名>/…` 形式的虚拟路径，绝对路径会被 `[Mods] refused path` 拒绝。
 
 ---
 

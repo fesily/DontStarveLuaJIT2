@@ -8,17 +8,21 @@
   owning `InitializeModMain` env has been granted, before that mod's modmain, then applies
   `can_load`/`when` and `plugin.load(ctx)`. Packs no longer enter the Lua `PluginHost`
   AfterModMain registry/phase table.
-- Changed: **external and built-in packages share one Lua read path.** `package_load` loads
-  `modinfo.lua`, the entry file and `modimport` targets through `api.kleiloadlua` (falling back
-  to `loadfile`); built-in packages still prefer `api.package_modimport` so the deferred
-  `AddGamePostInit` modimport rebind survives. The runtime Lua face no longer calls
-  `DS_LUAJIT_pack_readfile` (the export and its C tests remain); an external parent env still
-  masks `GameInjector`/`GameLuaInjector`.
+- Changed: **built-in packages read through the engine `kleiloadlua`, external packs through the
+  injector's `pack_readfile`.** `package_load` still loads `modinfo.lua`, the entry file and
+  `modimport` targets through `api.kleiloadlua`, but an external pack's api now supplies the
+  injector reader (`DS_LUAJIT_pack_readfile`: root identity pinned, pack-relative paths,
+  `modinfo.lua` served from the reviewed bytes, binary chunks refused). The admission hands Lua a
+  canonical realpath while the engine loader only resolves DST virtual paths (`../mods/<dir>/...`)
+  and refuses a leading `/` or `\` with `[Mods] refused path`. Built-in packages keep the engine
+  loader plus `api.package_modimport` so the deferred `AddGamePostInit` modimport rebind survives;
+  an external parent env still masks `GameInjector`/`GameLuaInjector`.
 - Verified: `plugin_discover_external` pins the candidate contract; `plugin_package_load`
   external/rebind cases use `kleiloadlua`; `lua_surface` asserts env hooks see the granted env;
   `plugin_host_lua` covers built-in `modimport`; real-game `plugin_external_pack_server` passes
   (one `plugin_main` and nested `modimport` per state, injector/GLOBAL penetration tokens
-  complete). `plugin_external_pack_client` was not run because Steam is not running here.
+  complete), and so does `plugin_external_pack_client` (the disabled restart runs nothing,
+  `bound=0`).
 
 - Changed: **two shared grants per state, and plugin phases run in the installer env.**
   `register_env` has two layers only: `declared` (a `luajit_compatible` mod, or a mod shipping

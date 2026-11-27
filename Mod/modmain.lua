@@ -790,9 +790,11 @@ local function main()
 					local install_admissions = runtime and runtime.root
 						and rawget(runtime.root, "_install_external_pack_admissions")
 					local pack_root = GameInjector.DS_LUAJIT_external_pack_root
+					local pack_readfile = GameInjector.DS_LUAJIT_pack_readfile
 					local external_modnames = {}
 					local pack_io_ready = type(install_admissions) == "function"
 						and type(pack_root) == "function"
+						and type(pack_readfile) == "function"
 					if pack_io_ready then
 						local function add_modname(candidate)
 							if type(candidate) ~= "string" or candidate == "" then
@@ -865,13 +867,47 @@ local function main()
 						end
 					end
 					local package_load = run_mod_chunk("plugins/package_load.lua")
+					-- The engine's kleiloadlua resolves DST virtual paths (`../mods/<dir>/...`) and
+					-- refuses absolute ones, while the admission hands a canonical realpath. Read
+					-- pack files through the injector instead: pack_readfile is scoped to the
+					-- admitted root (identity pinned) and takes a pack-relative path, so the face
+					-- loads the same bytes the manifest review saw, wherever the pack lives.
+					local function pack_chunk_loader(candidate)
+						local root = candidate.root
+						local modname = candidate.modname
+						local raw_loadstring = rawget(_G, "loadstring") or loadstring
+						return function(path)
+							if type(path) ~= "string" then
+								return "pack read: path must be a string"
+							end
+							if path:sub(1, #root) ~= root then
+								return "pack read: outside the pack root: " .. path
+							end
+							local rel = path:sub(#root + 1):gsub("^/+", "")
+							if rel == "" then
+								return "pack read: empty path"
+							end
+							local bytes, reason = pack_readfile(modname, rel)
+							if type(bytes) ~= "string" then
+								return "pack read " .. rel .. ": " .. tostring(reason)
+							end
+							if bytes:sub(1, 1) == "\27" then
+								return "pack read " .. rel .. ": binary chunks are not accepted"
+							end
+							local chunk, err = raw_loadstring(bytes, "@" .. path)
+							if chunk == nil then
+								return tostring(err)
+							end
+							return chunk
+						end
+					end
 					local function load_external_face(candidate, owner_env)
 						local function config_lookup(key)
 							return config_for_mod(candidate.modname, key)
 						end
 						local pack_api = {
 							MODROOT = candidate.root,
-							kleiloadlua = kleiloadlua,
+							kleiloadlua = pack_chunk_loader(candidate),
 							config_modname = candidate.modname,
 							config_for_mod = config_for_mod,
 							external = true,
