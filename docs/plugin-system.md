@@ -204,13 +204,29 @@ Dual-face features live as a **DST mini-mod package** under one directory, not a
 
 1. Create `src/DontStarveInjector/plugins/plugin_<stem>/` for the native MODULE
    (`ds_add_dynamic_plugin`) plus package Lua sources.
-2. Add a `modinfo.lua` — **the package's only manifest**: shared plugin fields
-   (`plugin_id`, `version`, `priority`, `support_reload`, `configuration_options`
-   with per-row `host_gate`), the Lua-host fields (`phases`, `depends`,
-   `soft_depends`, `conflicts`, `when`, `can_load`), the DST engine fields
-   (required for external packs), and — when the package ships a module — the
-   `native = { … }` face (`phases = "EarlyNative"`, `priority`, `support_reload`,
-   `depends`/`soft_depends`/`conflicts`, `requires_services`, `option_rule`).
+2. Add a `modinfo.lua` — **the package's only manifest**, and the same fields mean
+   the same thing on both faces:
+   - `plugin_id`, `version` — identity (injected into the native projection).
+   - `phases` — one list for both hosts: the Lua host runs the Lua phases, the
+     native host runs `EarlyNative`. A package with a module must list
+     `"EarlyNative"`; a name neither host implements is a parse error.
+   - `priority` — one ordering number for both faces; a package with a module must
+     be integer-representable (no silent fallback).
+   - `support_reload` — one flag for both faces.
+   - `requires` — one declarative role gate evaluated by BOTH hosts:
+     `is_client` / `is_windows` / `has_luajit` (portable keys only; a key a host
+     cannot observe is not offered).
+   - the option gate — always derived from the package's own
+     `configuration_options` `host_gate` rows, so "turn this option off" means the
+     same thing on both faces. There is no per-face gate override.
+   - `depends`/`soft_depends` (top level) — the Lua id space;
+     `native.depends`/`soft_depends`/`conflicts` — the native id space;
+     `native.requires_services`/`soft_requires_services` — service deps (no Lua
+     counterpart). `ds_plugin_modinfo_tool reserve` rejects an id in the wrong
+     space.
+   - `when`/`can_load` — escape hatch for a dynamic predicate; every condition the
+     `requires` table can state is expected to live there instead.
+   DST engine fields are required for external packs.
    `modmain.lua` (+ optional `scripts/`) is the Lua entry, run as a lifecycle
    script with `local ctx = ...`.
 3. **No registry edit needed**: `Mod/plugins/init.lua` discovers packages from disk
@@ -271,7 +287,7 @@ return {
     depends = {},              -- hard; missing → Failed / MissingHardDep
     soft_depends = {},         -- order only if present
     conflicts = {},
-    phases = "AfterModMain",   -- default if omitted
+    phases = { "AfterModMain" },  -- default if omitted; add "EarlyNative" for a module
     options = { all_of = { "EnableMyFeature" } },
     support_reload = false,
     priority = 60,             -- see §5 priority bands

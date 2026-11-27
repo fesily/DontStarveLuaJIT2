@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- Changed: **one meaning per manifest field.** `phases` is now one list for both
+  hosts (`{ "EarlyNative", "AfterModMain" }`; a package with a module must include
+  `"EarlyNative"`, and a name neither host implements is a parse error), `priority` is
+  one number (integer-representable when the package ships a module — no silent
+  `2e53 -> 100` fallback; `render.shadow` is 35 on both faces), `support_reload` is one
+  boolean, and `native` keeps only what has no Lua counterpart (`depends`/
+  `soft_depends`/`conflicts` in the native id space, `requires_services`).
+  `native.phases`/`priority`/`support_reload`/`option_rule` are gone.
+- Changed: **one gate source.** The option gate is always derived from the
+  package's own `configuration_options` `host_gate` rows (the Lua host already did
+  this), so `fps.render`/`debug.profiler` no longer say "gated by the option" on one
+  face and "always on" on the other; the `EnableVBPool` row moved into
+  `plugin_render_vbpool` (the hand-written `Mod/modinfo.lua` row is gone; the baker
+  regenerates it).
+- Changed: **one role gate, no duplicated predicates.** New top-level
+  `requires = { is_client, is_windows, has_luajit }`, evaluated by `host.lua`
+  (`requires_ok`) and by `PluginHost::resolve` from the same table (native
+  `is_windows` is the build platform; native `has_luajit` is the
+  `ForceRunSignatureAndReplace` result — the same fact as the Lua side's
+  `type(jit) == "table"`). The `when` bodies and C++ `can_load` overrides of
+  fps.render/network.tick/render.angle/render.shadow/render.vbpool/network.sim/
+  sim.lagcomp/save.fork/debug.profiler/jit.* are replaced by that table, and
+  `IPlugin::can_load` gained a default implementation (only `network.stats` keeps an
+  x86-64 condition no manifest field can state). `is_mastersim` is not a portable
+  key (the native host cannot observe the shard role), so the master-shard conditions
+  of network.sim/sim.lagcomp are expressed as the process role `is_client`; on a
+  caves shard sim.lagcomp's Lua face now loads, matching its native face.
+- Changed: **dependency id spaces are validated.** `ds_plugin_modinfo_tool reserve`
+  now also checks that `native.depends`/`soft_depends`/`conflicts` name packages with
+  a native face and that top-level `depends`/`soft_depends` name known packages — a
+  name in the wrong space fails at configure time instead of silently dropping the
+  edge.
+- Verification: `plugin_release_catalog` gained reserve id-space cases;
+  `external_plugin_modinfo` was rewritten to the new contract (phase list, strict
+  integer priority, derived gate, the three `requires` keys, reduced `native`);
+  `plugin_host_lua`/`package_load` assert the role gate (including the `false` is not
+  "unknown" regression); the external probe's pack manifest uses top-level phases +
+  `native = {}`; the 21-test gate is green and real-game
+  `plugin_external_pack_server`/`_client` pass.
+
 - Changed: **one manifest per package (`modinfo.lua`), module ABI bumped to 2.** Every package —
   built-in, Lua-only or external — has exactly one hand-written manifest: shared `plugin_id` +
   `version`, and the native face in the same file as

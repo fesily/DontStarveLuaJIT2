@@ -102,17 +102,21 @@ mods/MyPack/plugin_myfeature.dylib   -- macOS（macOS 同时识别 .dylib 与 .s
   `ambiguous_module`，两个面都被拒绝。
 - 原生模块只能读取**根目录**里的文件；不允许符号链接/重解析点。
 
-身份写在根 `modinfo.lua` 的 `native` 表里（模块自己不带身份）：
+身份与两个面共用的字段都在根 `modinfo.lua` 顶层（模块自己不带身份）；`native`
+只写没有 Lua 对应物的东西：
 
 ```lua
 luajit_plugin_pack = true
 plugin_id = "vendor.feature"
 version = "1.0.0"
+phases = { "EarlyNative", "AfterModMain" }   -- 有模块就必须含 "EarlyNative"
+priority = 10                                -- 一个数，两个面同一顺序
+requires = { is_windows = true, is_client = true }   -- 声明式角色闸门，两面都评
+configuration_options = { … }                -- 行上的 host_gate 就是原生面的闸门
 
 native = {
-    phases = "EarlyNative",       -- 唯一支持的原生阶段
-    priority = 10,
-    option_rule = "host_gate",    -- 或 { all_of = { "EnableFeature" } } / { string_eq = {…} }
+    depends = {},                -- 原生 id 空间（顶层 depends 是 Lua id 空间）
+    requires_services = {},
 }
 ```
 
