@@ -283,7 +283,7 @@ gate:
 - `src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContextJit.cpp`：
   `lua_loadx` **仅 dump**（`LuaModDumpShouldDump` / `LuaModDumpReader`），且只有 `LuaModDumpEnabled()` 时安装；gate 的 peek/replay 已删除；无运行时开关；
 - `Mod/scripts/luajit_env_runtime.lua`：环境半部（`missing_apis`、api 表、surface、发布 `private_root.controller`、`InitializeModMain` hook、安装者 env 注册），返回 `{api, surface, root, registry, global, modmanager}`；`bootstrap -> runtime`；没有下游账本/策略模块，`string.dump` 不记录调用方；
-- `Mod/scripts/luajit_surface.lua`：隐藏（`safe_package`/共享 GLOBAL/registry 清理）与注入（per-env grant、`real_package`、私有 jit.* loader、`grant_plugin_view`）两面，及 env 注册；
+- `Mod/scripts/luajit_surface.lua`：隐藏（`safe_package`/共享 GLOBAL/registry 清理）与注入（两份共享 grant（`declared`/`installer`）、`real_package`、私有 jit.* loader；plugin 阶段直接跑在 installer env）两面，及 env 注册；
 - `luajit/src/lib_base.c`、`lib_debug.c`、`lj_debug.c`、`lj_arch.h`：
   `LJ_DS_NEW_PROXY_PATCH` 已移除。
 

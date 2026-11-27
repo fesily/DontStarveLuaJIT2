@@ -2,26 +2,45 @@
 
 ## Unreleased
 
-- Changed: **plugin faces are now a single forwarding layer: the face is the proxy.**
-  `grant_face` hands `build_view` the face table itself as its `target`; `GLOBAL` is resolved
-  by `__index` back to that table (never a raw field), so `face.GLOBAL == face` and
-  `rawget(face, "GLOBAL") == nil`. The internal chain shrinks from "thin env -> view -> proxy
-  -> real GLOBAL" to "thin env/package env -> face(=proxy) -> real GLOBAL".
-  `grant_plugin_view` no longer raw-sets `Add*PostInit` on the face (they stay in the host's
-  thin chunk env and reach internal packages through the discovery api; `init.lua:get_api`
-  late-binds all four). Mod envs keep the distinct
-  "env + GLOBAL proxy" pair because the env owns MODROOT/modinfo and other private fields.
+- Changed: **external pack Lua faces load when the owning env is registered.** `discover_external`
+  now only records candidates (`modname/root/plugin_id/stem`); `modmain` installs a
+  `surface:add_env_hook` callback from its own `Main()` and loads `plugin_main.lua` after the
+  owning `InitializeModMain` env has been granted, before that mod's modmain, then applies
+  `can_load`/`when` and `plugin.load(ctx)`. Packs no longer enter the Lua `PluginHost`
+  AfterModMain registry/phase table.
+- Changed: **external and built-in packages share one Lua read path.** `package_load` loads
+  `modinfo.lua`, the entry file and `modimport` targets through `api.kleiloadlua` (falling back
+  to `loadfile`); built-in packages still prefer `api.package_modimport` so the deferred
+  `AddGamePostInit` modimport rebind survives. The runtime Lua face no longer calls
+  `DS_LUAJIT_pack_readfile` (the export and its C tests remain); an external parent env still
+  masks `GameInjector`/`GameLuaInjector`.
+- Verified: `plugin_discover_external` pins the candidate contract; `plugin_package_load`
+  external/rebind cases use `kleiloadlua`; `lua_surface` asserts env hooks see the granted env;
+  `plugin_host_lua` covers built-in `modimport`; real-game `plugin_external_pack_server` passes
+  (one `plugin_main` and nested `modimport` per state, injector/GLOBAL penetration tokens
+  complete). `plugin_external_pack_client` was not run because Steam is not running here.
 
-- Refactor: **the surface authorization layers now come from one capability template plus three masks.** `Surface.new` reads `GameInjector`/`GameLuaInjector` from the private root once; `prepare_shared` builds `capabilities` (extension modules, package overlay, real registry, injector refs) at its end; `grant(env, layer)` instantiates `LAYERS` — `declared` (LuaJIT surface only), `installer` (same surface + real registry + injector tables, in the mod-env shape), `plugin` (the same grants in the face shape); a stock PUC state installs only the injector slice. The injector tables are served through `view_fields` (the same path as `GLOBAL.__index`/`rawget`) and never enter the proxy raw contents; `grant_plugin_view` uses `LAYERS.plugin`; `register_env` no longer short-circuits on a missing LuaJIT surface, so the VM-independent injector slice is installed on stock PUC too; `modmain` takes both tables from `manager:capabilities()` first, with the env binding as fallback. External packs keep the explicit discovery-api grant, and `parent_lookup` still masks both names.
+- Changed: **two shared grants per state, and plugin phases run in the installer env.**
+  `register_env` has two layers only: `declared` (a `luajit_compatible` mod, or a mod shipping
+  an external `luajit_plugin_pack`) and `installer` (this mod). Each layer owns one shared
+  bundle (containers, `GLOBAL` proxy, `rawget`/`rawset` wrappers, package overlay, jit.*
+  loader) and every env of that layer references it; the DST env table stays per mod
+  (MODROOT/modinfo/Add*PostInit). The Lua plugin phase no longer builds
+  `plugin_env`/`grant_plugin_view`/`pack_view`/`grant_face`: chunks run with
+  `setfenv(chunk, env)` inside the installer env, and an external pack's `parent_env` is its
+  owning mod's env (pack owners are granted `declared`); the Lua face is loaded from the
+  `InitializeModMain` env hook after that env has been routed, so packs share the host's
+  `GLOBAL`/wrappers; the injector tables are still granted explicitly by the runtime.
 
-- Verified: the `lua_surface` layer case asserts the self-proxy shape
-  (`view.GLOBAL == view`, `rawget(view, "GLOBAL")`/`rawget(view, "AddGamePostInit")` are nil,
-  the injector resolves through `view.GameInjector`) on bare LuaJIT, PUC 5.1 and the fork VM.
-  Teeth: dropping the `__index` `"GLOBAL"` branch makes `view.GLOBAL` raise `variable
-  'GLOBAL' is not declared`. Full `ctest -C RelWithDebInfo`: 110/110 (incl.
-  `plugin_external_pack_{server,client}`, `plugin_package_load`, `plugin_host_lua`).
+- Verified: the `lua_surface` layer case now pins the two shared bundles (two declared envs
+  share `GLOBAL`/`jit`/`luajit`/`package`/`rawget`, a cross-env write is visible; a plugin-pack
+  owner gets the same declared proxy; the installer has its own grant plus registry/injector;
+  on stock PUC the installer gets only the injector slice and declared gets no proxy);
+  `discover_external_spec` covers the owner-env and shared-declared-proxy fallbacks; the real-game harness emits
+  `EP_RAW_FN`/`EP_RAW_SAME`/`EP_RAW_VIEW`/`EP_RAW_PEN` (penetration via `rawget(GLOBAL, "_G")`) once per Lua
+  face. Full `ctest -C RelWithDebInfo` below.
 
-- Verified: `lua_surface` grows to 13 cases (layer matrix: `declared` has no injector/registry; `installer` has the registry and both tables, and on stock PUC the case asserts `GameInjector` plus no `GLOBAL` proxy; the plugin face has both; `GLOBAL.GameInjector` equals `rawget(GLOBAL,"GameInjector")` and the proxy raw contents stay clean; on stock PUC installer/view still get the tables without a `GLOBAL` proxy). Bare LuaJIT / PUC 5.1 / fork VM pass. Teeth: flipping `LAYERS.declared.injector` on fails the declared assertions; removing `grant_injector` from grant fails the installer one. The real-game `plugin_external_pack_{server,client}` and `plugin_package_load`/`plugin_discover_external`/`plugin_host_lua` stay green.
+- Refactor: **the surface authorization layers now come from one capability template plus two shared masks.** `Surface.new` reads `GameInjector`/`GameLuaInjector` from the private root once; `prepare_shared` builds `capabilities` (extension modules, package overlay, real registry, injector refs) at its end; `grant(env, layer)` instantiates `LAYERS` — `declared` (one shared grant, LuaJIT surface only) and `installer` (one shared grant, same surface + real registry + injector tables); a stock PUC state installs only the installer injector slice. The injector tables are served through `view_fields` (the same path as `GLOBAL.__index`/`rawget`) and never enter the proxy raw contents; `register_env` no longer short-circuits on a missing LuaJIT surface, so the VM-independent injector slice is installed on stock PUC too; `modmain` takes both tables from `manager:capabilities()` first, with the env binding as fallback. External packs keep the explicit discovery-api grant, and `parent_lookup` still masks both names.
 
 - Changed: **external pack Lua faces now receive `GameInjector`/`GameLuaInjector`.** The host grants both explicitly on the discovery api (`modmain` takes them from this mod env binding; `discover_external` copies them into every `pack_api`), and `package_load` uses that grant only for `external = true` — never the parent env or the gate ctx. The `plugin_main.lua` env sees raw globals `GameInjector`/`GameLuaInjector`, and `when`/`can_load`/`load` see `ctx.injector`/`ctx.game_lua_injector`; `mod_env`/`controller` stay stripped and the parent lookup still masks both names so an owning mod env leak cannot fabricate the grant. This hands the whole native bridge (including `DS_LUAJIT_readfile_abs` and VM switching) to third-party pack code. After the hand-off install the shared `GameInjector` table also loses `InitializeModEnvironment`/`GetFunctionEnvironment` (the installer keeps a private copy in its mod env for a same-state second install), so packs get the bridge without the entry points that return the private root and the real registry.
 
@@ -65,7 +84,7 @@
 - Verified: the stub's dynamic symbol table has zero `u` entries (four before the change); `game_mod_throw_abort` and `game_puc_string_dump` pass against the same shell.
 - The test harness `stage_inject_shell` now refreshes the game-dir shell by content hash: an existing target is overwritten when its hash differs from the packaged copy and left alone when it matches (existence alone no longer skips the update). This covers Windows `Winmm.dll` and the Linux `lib64/libInjector.so`.
 
-- Changed: **our own Lua faces now run in an authorised view (`Manager:grant` + `grant_plugin_view`).** `install_access_env` became `Manager:grant(env, is_installer)`, plus one per-state `Manager:grant_plugin_view()`. `Mod/plugins/*`, plugin packages and `run_mod_chunk` no longer take `main_fenv` as their parent: they get the view, which unconditionally holds private `jit/bit/ffi/debug/table/string` copies, the `luajit` container, the real-package overlay and `GameInjector`/`GameLuaInjector`. The view's `_G` is the view itself with `__index` falling through to the real GLOBAL, so `jit` / `require("ffi")` resolve as ordinary names and engine globals stay reachable, while the engine GLOBAL keeps its scrub (`jit`, `debug.upvalueid`, `table.new/clear`, `string.buffer`, the package extension entries, the refusing `loadlib`). The installing mod's env goes through the same grant, so `modmain` derives `hasluajit` / `puc_dump_clear` from `env.jit` again and `manager.modules` is only used while building a view.
+- Changed: **our own Lua faces now run in an authorised view (`Manager:grant` + `grant_plugin_view`; later superseded by the two shared grants above).** `install_access_env` became `Manager:grant(env, is_installer)`, plus one per-state `Manager:grant_plugin_view()`. `Mod/plugins/*`, plugin packages and `run_mod_chunk` no longer take `main_fenv` as their parent: they get the view, which unconditionally holds private `jit/bit/ffi/debug/table/string` copies, the `luajit` container, the real-package overlay and `GameInjector`/`GameLuaInjector`. The view's `_G` is the view itself with `__index` falling through to the real GLOBAL, so `jit` / `require("ffi")` resolve as ordinary names and engine globals stay reachable, while the engine GLOBAL keeps its scrub (`jit`, `debug.upvalueid`, `table.new/clear`, `string.buffer`, the package extension entries, the refusing `loadlib`). The installing mod's env goes through the same grant, so `modmain` derives `hasluajit` / `puc_dump_clear` from `env.jit` again and `manager.modules` is only used while building a view.
 - Changed: **the parent env of external packages is clamped.** When the owning mod is not registered yet, `discover_external` falls back to the explicitly passed real `engine_global`, never to this plugin's authorised view; `init.lua` prefers the host-bound view for `parent_env`, and the thin env supplies `MODROOT` / `modname` / `Add*PostInit` directly.
 - Changed: **where plugin writes to engine globals land.** `_G` is the view, so `rawset(_G, …)` no longer hits the real GLOBAL; `jit.runtime`'s `kleiloadlua`, `debug.profiler`'s `ProfilerJitEx`/`ProfilerJit` and `netsim`'s `NetSim` now write through `GLOBAL` (the proxy's `__newindex` forwards to the real table). Our faces' `rawget(_G, "jit"/"GameInjector"/…)` lookups became ordinary name resolution.
 - Verified: `plugin_mod_blacklist(_arenagc)` gains a `plugin_view` case (one view per state, `view._G == view`, `view.jit` is the real table and `require("jit")` returns the same object, `GameInjector` comes from the root, engine `GLOBAL.jit == nil`, `view.ModManager` still resolves); `plugin_package_load` gains `internal_parent_view` (a package env whose parent is the view: `jit`/`GameInjector` reachable, `_G` is the view, engine names still resolve); `plugin_host_lua`, `plugin_injector_file_hijack(_puc51)`, `game_puc_string_dump` and `game_mod_throw_abort` pass.

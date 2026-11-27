@@ -18,12 +18,12 @@ opt-in，并用 `plugin_id` 声明**插件自己的唯一身份**。没有“包
 mods/<你的mod>/
   modinfo.lua                     -- 必需：引擎字段 + marker + plugin_id（插件清单）
   modmain.lua                     -- 可选：DST 游戏入口（游戏执行，不是插件入口）
-  plugin_main.lua                 -- 可选：Lua 插件面（由本 mod 的 Lua PluginHost 执行）
+  plugin_main.lua                 -- 可选：Lua 插件面（在拥有者 env 注册时由运行时钩子执行）
   plugin_<任意名>.<dll|so|dylib>  -- 可选：原生插件（当前平台最多 1 个）
   scripts/                        -- 可选：Lua 插件面自己的 modimport 根
 ```
 
-一个 mod 最多同时提供同一插件的**两个面**：原生（EarlyNative）与 Lua（AfterModMain）。
+一个 mod 最多同时提供同一插件的**两个面**：原生（EarlyNative）与 Lua（拥有者 env 注册时的钩子）。
 两个面共用 `modinfo.lua` 里声明的同一个 `plugin_id`。
 
 ---
@@ -53,18 +53,17 @@ priority = 2e53
 luajit_plugin_pack = true
 plugin_id = "vendor.feature"   -- 插件唯一身份，见 §5 字符集
 
--- 可选 host 字段（与内置包一致，从根清单读取）
--- depends / soft_depends / conflicts
--- phases = "AfterModMain"
--- support_reload = false
--- configuration_options = { ... }   -- 选项规则见 docs/plugin-system.md §5
+-- 可选字段（从根清单读取）
+-- when / can_load                     -- 宿主在加载前门控
+-- configuration_options = { ... }     -- 选项规则见 docs/plugin-system.md §5
+-- 外部包不进入 PluginHost 阶段表：phases / depends / soft_depends / conflicts 不参与加载
 -- when = function(ctx) return ctx.is_mastersim ~= false end
 ```
 
 `plugin_main.lua`（Lua 插件面）
 
 ```lua
--- 由 Lua PluginHost 在本 mod 的隔离环境里执行；每个 modmain 状态执行一次。
+-- 拥有者 env 注册后、其 modmain 之前，由运行时钩子执行；每个 modmain 状态执行一次。
 -- 这里只返回/定义插件体；when / phases / depends / configuration_options 全部来自
 -- 根 modinfo.lua（host 字段），不要在这个文件里定义。print 等引擎函数可用；
 -- GameInjector / GameLuaInjector 由宿主显式授予（本 env 的 raw 全局，且 when/can_load
@@ -76,7 +75,7 @@ modimport("scripts/extra")   -- 相对于**本包根**解析
 `modmain.lua`（DST 入口，可选）
 
 ```lua
--- 由游戏执行（每次 mod 脚本装载一次）；不会被 Lua PluginHost 执行。
+-- 由游戏执行（每次 mod 脚本装载一次）；不会被运行时钩子执行。
 print("[my pack] dst modmain")
 ```
 
@@ -148,21 +147,25 @@ option schema / service / GameInjector export / signature provider 无键冲突�
 | 文件 | 谁执行 | 次数 |
 |---|---|---|
 | `modmain.lua` | DST 游戏 | 每个 mod 脚本装载状态一次（专用服一次启动会有前端/脚本状态 + shard 状态两次） |
-| `plugin_main.lua` | 本 mod 的 Lua PluginHost | 每个跑 modmain 的 `lua_State` 一次；host 门控关闭/`when` 为假时**零次** |
+| `plugin_main.lua` | 运行时的 `InitializeModMain` 环境钩子 | 拥有者 env 注册后、该 mod 的 modmain 之前一次；每个跑 modmain 的 `lua_State` 一次；`when` 为假时**零次** |
 | `scripts/**.lua` | 你的 `plugin_main.lua` 通过 `modimport` | 由你控制；每个面执行一次时通常一次 |
 
-- `plugin_main.lua` **不会**被 DST 执行；`modmain.lua` **不会**被 PluginHost 执行。
+- `plugin_main.lua` **不会**被 DST 执行；`modmain.lua` **不会**被运行时钩子执行。
   两个入口可以并存，各自执行一次。
 - `worldgen` 状态不跑 `modmain.lua`，也不会建立准入表；在那里调用读取 API 一律被拒绝。
 - Lua 面在隔离环境中执行：`external = true`。`when`/`can_load`/`load` 三个阶段都能拿到
   宿主**显式授予**的 `injector`/`game_lua_injector`（`plugin_main.lua` 的 env 里是
   `GameInjector`/`GameLuaInjector` raw 全局），但拿不到本运行时的 `mod_env`/`controller`。
-  `GLOBAL` 只来自**拥有该 mod 的**本地环境；拥有环境不可用时只提供引擎 `GLOBAL` 的共享
-  视图，绝不继承本运行时自己的授权视图。
+  包 env 的父是**拥有者 mod 的 env**：Lua 面在 `InitializeModMain` 钩子里、拥有者 env 已路由到
+  共享 `declared` 授权之后加载，因此 `GLOBAL` 就是那份共享 proxy，`GLOBAL.rawget`/
+  `rawget(GLOBAL, …)`/`rawset` 与宿主一致，且不拿 `luajit.registry`。注入器两表只作为
+  本 env 的 raw 全局（以及 `when`/`can_load` 的 ctx 字段）；父 env 对这两个名字的查找被屏蔽，
+  `GLOBAL.GameInjector` 仅 installer 面（本 mod 自己的插件）可用。
 - 授予是整张原生桥（`GameInjector` 含 `DS_LUAJIT_readfile_abs`、VM 切换等）：外部包等同于
   被信任的第三方代码，启用前请自行确认作者与内容。
-- 包内相对文件请用 `modimport("scripts/xxx")`（自动去掉 `.lua`、相对包根）。
-  不要拼 `MODROOT` 做文件 IO：`MODROOT` 只是包根的显示字符串，读取必须走运行时 API。
+- 包内相对文件请用 `modimport("scripts/xxx")`（自动去掉 `.lua`、相对包根）：它直接调用本 VM 的
+  `kleiloadlua` 读包根下的文件，不再经过 `pack_readfile`。不要拼 `MODROOT` 做文件 IO：
+  `MODROOT` 只是包根的显示字符串。
 
 ---
 
@@ -171,7 +174,7 @@ option schema / service / GameInjector export / signature provider 无键冲突�
 | 角色 | 谁决定 | 规则 |
 |---|---|---|
 | 原生（EarlyNative） | **启动档案**，不是游戏内名单 | 客户端：当前 Steam 账号的 `<client_save>/modindex(_dev)` 里 `enabled = true`，且根清单 `client_only_mod = true`。专用服：`modoverrides.lua` 里 `enabled = true`（档案选择顺序见下） |
-| Lua 面（AfterModMain） | 游戏本轮**实际选择** | `ModManager.mods` 中经 `KnownModIndex:IsModCompatibleWithMode` 过滤后的 mod；由运行时按 `lua_State` 建表 |
+| Lua 面 | 游戏本轮**实际选择** | `ModManager.mods` 中经 `KnownModIndex:IsModCompatibleWithMode` 过滤后的 mod；发现只登记候选，Lua 面在拥有者 env 注册时加载 |
 
 要点：
 
@@ -223,8 +226,9 @@ option schema / service / GameInjector export / signature provider 无键冲突�
 - 清单不能产生文件副作用（`io`/`dofile` 不可用）。
 - 拒绝以 `"\x1bLua"` 开头的字节码文件，单文件上限 1 MiB。
 
-运行时把你清单的**已审核字节**缓存起来：`modinfo.lua` 只执行一次；之后即使磁盘内容被改，
-读取 API 仍返回审核时的字节，直到下一次准入重建（通常重启）。
+启动准入会把你清单的**已审核字节**缓存起来：`pack_readfile("modinfo.lua")` 返回审核时的字节，
+即使磁盘内容被改也直到下一次准入重建（通常重启）才变化。运行时的 Lua 面加载器则用引擎
+`kleiloadlua` 读包根文件（与 DST 自己加载该 mod 的权限相同）：准入决定谁能执行，不替代这次读取。
 
 ---
 
@@ -247,6 +251,9 @@ local source, reason = GameInjector.DS_LUAJIT_pack_readfile(modname, "scripts/ex
 - `relpath` 是包内相对路径（`/` 分隔）：绝对路径、盘符路径、`..`、反斜杠、NUL 一律拒绝。
 - 根内任何符号链接/重解析点都被拒绝（POSIX `O_NOFOLLOW`，Windows 句柄归一化后比较路径前缀）。
 - `pack_readfile(modname, "modinfo.lua")` 返回**已审核字节**，永远不会重新执行清单。
+- 运行时的 Lua 面加载不再调用 `pack_readfile`：它用引擎 `kleiloadlua` 读包根下的
+  `modinfo.lua`/`plugin_main.lua`/`modimport` 目标；`pack_readfile` 保留给需要已审核字节的
+  调用方。
 - 单次读取上限 1 MiB。
 
 `pack_readfile` / `pack_root` 直接返回的 `reason`：

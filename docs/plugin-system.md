@@ -351,17 +351,17 @@ or `require("plugins." .. name)` under unit tests.
 
 `scripts/luajit_surface.lua` owns the capability template: `Surface:capabilities()` is built
 once at the end of `prepare_shared` (modules + package overlay + real registry + the
-private-root `GameInjector`/`GameLuaInjector`), and `grant(env, layer)` instantiates one of
-three masks — `declared` (LuaJIT surface only), `installer` (same surface + real registry +
-injector tables, in the mod-env shape), `plugin` (the same grants in the face shape). A mod env
-keeps its own fields and attaches one `GLOBAL` proxy; a plugin face **is** that proxy
-(`face.GLOBAL == face`, resolved through `__index`, never a raw field), so a plugin chunk
-reaches the engine table through a single forwarding layer. `Add*PostInit` stay in the host's
-thin chunk env (internal packages receive them through the discovery api) instead of leaking
-onto `GLOBAL`. The injector slice is VM-independent: on a stock PUC state installer/plugin get
-only that slice, and no `GLOBAL` proxy exists. Ordinary mods take `scrub_env` (stock base), and external packs still receive
-the injector only through the explicit discovery-api grant (their parent env is the owning
-mod's, by design).
+private-root `GameInjector`/`GameLuaInjector`), and at most two shared bundles are built from
+it — `declared` (a `luajit_compatible` mod, or a mod shipping an external
+`luajit_plugin_pack`; LuaJIT surface only) and `installer` (this mod; same surface + real
+registry + injector tables). Every env of a layer references the same containers, `GLOBAL`
+proxy, package overlay, jit.* loader and `rawget`/`rawset` wrappers; the DST env table stays
+per mod because it owns MODROOT/modinfo/Add*PostInit. The Lua plugin phase runs inside the
+installer env itself (`setfenv(chunk, env)`), so it needs no second view, and an external
+pack's parent is its owning mod's env (pack owners are granted `declared`): packs share the
+host's `GLOBAL`/wrappers, while the injector tables are still granted explicitly on the
+discovery api. On a stock PUC state only the installer injector slice exists (no proxy, no
+LuaJIT surface); ordinary mods take `scrub_env` (stock base).
 
 ### 4.4 `ctx` fields used by existing plugins
 
@@ -1053,8 +1053,10 @@ record above.
   `root, plugin_id, stem, has_lua_face` (or `nil, reason`);
   `DS_LUAJIT_pack_readfile(modname, relpath)` returns source (or `nil, reason`). Both
   query the current `lua_State`'s admission table only (`worldgen` builds none). Every
-  read is `O_NOFOLLOW` / `GetFinalPathNameByHandleW` verified: symbolic links,
-  absolute paths and escapes are refused.
+  `pack_readfile` read is `O_NOFOLLOW` / `GetFinalPathNameByHandleW` verified: symbolic
+  links, absolute paths and escapes are refused. The runtime's Lua face loader no longer
+  uses `pack_readfile`: it loads `modinfo.lua`/`plugin_main.lua`/`modimport` targets with
+  the engine `kleiloadlua` under the admitted root.
 - `modinfo.lua` is parsed once in a restricted PUC 5.1 sandbox (memory and instruction
   budgets; no `_G`/`package`/`io`/`os`/`debug`/`coroutine`/`load*`/`dofile`/`pcall`/
   `collectgarbage`/`string.dump`). `pack_readfile("modinfo.lua")` returns the bytes that
@@ -1062,9 +1064,12 @@ record above.
 - Lua face isolation: `external = true`, `config_modname = modname`; `when`/`can_load`
   and `load` all receive a context without `mod_env`/`controller`. The host grants
   `injector`/`game_lua_injector` explicitly on the discovery api (forwarded to every pack):
-  pack faces see them as `ctx.injector`/`ctx.game_lua_injector` (the gate ctx carries the
-  same host grant for `when`/`can_load`) and as the chunk env's raw globals
-  `GameInjector`/`GameLuaInjector`; the owning mod's env never supplies them.
+  the pack env's raw globals are `GameInjector`/`GameLuaInjector`, and `when`/`can_load`
+  see `ctx.injector`/`ctx.game_lua_injector`. Discovery now only records candidates; the Lua
+  face is loaded from the `InitializeModMain` env hook after the owning env has been routed
+  to the shared `declared` layer, so the pack env's parent is that owner env, `GLOBAL` is the
+  shared proxy and `rawget`/`rawset` are the surface wrappers. The owner env never supplies the
+  injector tables (`GLOBAL.GameInjector` is installer-only).
 
 ### Author checklist
 
