@@ -179,6 +179,33 @@ local function assert_contains(text, needle, message)
     end
 end
 
+-- LuaJIT keeps `jit.opt` as a field of `jit` and answers `require("jit.opt")` from it; the
+-- module sits in neither package.loaded nor package.preload until the first require. The
+-- availability probe must see that, or every mod env's `require("jit.opt")` falls through to
+-- the stock require and fails in a VM that ships the module.
+local function test_jit_submodule_in_the_jit_table_is_captured()
+    local jit_opt = { start = function() return "started" end }
+    local global = make_global()
+    global.jit = { version = "LuaJIT spec", opt = jit_opt }
+    global.require = function(name)
+        if name == "jit.opt" then
+            return jit_opt
+        end
+        return nil, "module '" .. name .. "' not found"
+    end
+    local surface = new_surface(global, "spec_jit_opt")
+    assert_eq(type(surface.modules["jit.opt"]), "table",
+        "jit.opt was not captured from the jit table")
+    assert_eq(surface.modules["jit.opt"].start, jit_opt.start,
+        "the captured jit.opt lost its fields")
+    local env = grant_env(surface, "spec_jit_opt_mod")
+    local ok, module = run(env, "return require('jit.opt')")
+    assert_eq(ok, true, "require('jit.opt') failed: " .. tostring(module))
+    assert_eq(type(module), "table", "require('jit.opt') returned no module")
+    assert_eq(module.start, jit_opt.start,
+        "require('jit.opt') did not answer with the granted jit.opt")
+end
+
 -- A main chunk declares a new global through GLOBAL; the write reaches the real table and
 -- strict records it, so a later function read passes __index.
 local function test_main_chunk_declares_through_proxy()
@@ -452,24 +479,6 @@ local function test_capability_layers()
     assert_eq(rawget(puc_declared, "GameInjector"), nil, "PUC declared env got the injector")
 end
 
--- Env hooks run after the env has been routed to its layer, so a hook sees the granted
--- containers (external pack faces rely on this: they load against the owner env).
-local function test_env_hook_runs_after_grant()
-    local surface = new_surface(make_global())
-    local seen = {}
-    surface:add_env_hook(function(name, env)
-        seen[#seen + 1] = { name = name, env = env, global = env.GLOBAL, luajit = env.luajit }
-    end)
-    local env = grant_env(surface, "spec_hooked")
-    assert_eq(#seen, 1, "env hook did not run")
-    assert_eq(seen[1].name, "spec_hooked", "hook got the wrong modname")
-    assert_eq(seen[1].env, env, "hook got the wrong env")
-    assert_eq(seen[1].global, env.GLOBAL, "hook ran before the grant")
-    assert_eq(seen[1].global ~= nil, true, "granted env has no GLOBAL")
-    assert_eq(seen[1].luajit ~= nil, true, "hook ran before the surface grant")
-    print("PASS: env_hook_runs_after_grant")
-end
-
 -- A stock PUC state has no `jit` global at all; strict must not turn that probe into an error.
 local function test_strict_state_without_jit_constructs()
     local global = make_global({ jit = false })
@@ -505,7 +514,6 @@ test_main_chunk_declares_through_proxy()
 test_function_cannot_declare_through_proxy()
 test_declared_global_accepts_function_writes()
 test_raw_field_without_declaration_is_still_undeclared()
-test_env_hook_runs_after_grant()
 test_state_without_strict_accepts_function_writes()
 test_installer_env_is_the_plugin_phase_env()
 test_rawget_penetrates_to_real_global()
@@ -515,5 +523,6 @@ test_raw_access_on_other_tables_is_stock()
 test_capability_layers()
 test_strict_state_without_jit_constructs()
 test_undeclared_jit_is_not_read_through_strict()
+test_jit_submodule_in_the_jit_table_is_captured()
 
 print("ALL PASS luajit_surface_spec")

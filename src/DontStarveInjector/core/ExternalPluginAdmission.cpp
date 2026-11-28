@@ -4,7 +4,6 @@
 #include "util/PathText.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -42,20 +41,8 @@ struct ReviewedManifest {
     PluginModinfo info;
 };
 
-struct StateEntry {
-    ExternalPackView view;
-    PackRootIdentity root_id;
-    // Snapshot of the reviewed manifest at bind time: a state reads the bytes its
-    // admission saw, even if another state later re-reviews a changed manifest.
-    std::shared_ptr<const std::string> modinfo;
-};
-
 std::mutex g_mu;
-bool g_role_is_client = true;
-std::vector<ExternalStartupAdmission> g_startup;
 std::unordered_map<std::string, ReviewedManifest> g_review_cache;
-std::unordered_map<ExternalPackStateToken, std::vector<StateEntry>> g_state;
-std::atomic<ExternalPackStateToken> g_next_token{1};
 
 std::string root_key(const std::filesystem::path &root) {
     return util::path_to_utf8_generic(root);
@@ -93,13 +80,6 @@ PluginModinfo review_locked(const std::filesystem::path &root,
     return entry.info;
 }
 
-bool same_native_admission(const ExternalStartupAdmission &admission, const std::string &modname,
-                           const std::string &root, const std::string &plugin_id,
-                           const std::string &module_path) {
-    return admission.modname == modname && admission.root == root &&
-           admission.plugin_id == plugin_id && admission.module_path == module_path;
-}
-
 bool has_lua_face_with_identity(const std::filesystem::path &root,
                                 const PackRootIdentity *expected) {
     return external_pack_file_is_regular(root, "plugin_main.lua", nullptr, expected);
@@ -117,14 +97,12 @@ const std::vector<BuiltinPluginIdentity> &builtin_plugin_identities() {
     return kIdentities;
 }
 
-ExternalPackModuleScan list_pack_modules_at_root(const std::filesystem::path &root) {
+ExternalPackModuleScan list_pack_modules_under(const std::filesystem::path &root,
+                                               const PackRootIdentity &root_id) {
     ExternalPackModuleScan scan;
     if (root.empty()) {
         return scan;
     }
-    // Pin the directory object for the whole scan: a root swapped mid-listing
-    // turns every candidate into a rejected entry (and rejects the pack).
-    const auto root_id = external_pack_root_identity(root);
     if (!root_id.valid) {
         scan.rejected.push_back("<root>: root_unverifiable");
         return scan;
@@ -169,29 +147,33 @@ ExternalPackModuleScan list_pack_modules_at_root(const std::filesystem::path &ro
     return scan;
 }
 
-void set_external_admission_role(bool is_client) {
-    std::lock_guard lock(g_mu);
-    g_role_is_client = is_client;
+ExternalPackModuleScan list_pack_modules_at_root(const std::filesystem::path &root) {
+    if (root.empty()) {
+        return ExternalPackModuleScan{};
+    }
+    // Pin the directory object for the whole scan: a root swapped mid-listing
+    // turns every candidate into a rejected entry (and rejects the pack).
+    return list_pack_modules_under(root, external_pack_root_identity(root));
 }
 
-bool external_admission_role_is_client() {
-    std::lock_guard lock(g_mu);
-    return g_role_is_client;
-}
-
-std::vector<ExternalStartupAdmission> external_startup_admissions() {
-    std::lock_guard lock(g_mu);
-    return g_startup;
-}
-
-void record_external_startup_admission(ExternalStartupAdmission record) {
-    std::lock_guard lock(g_mu);
-    for (const auto &existing : g_startup) {
-        if (existing.modname == record.modname && existing.root == record.root) {
-            return;
+ExternalPackReview review_external_pack(const std::filesystem::path &root) {
+    ExternalPackReview review;
+    review.root_id = external_pack_root_identity(root);
+    if (!review.root_id.valid) {
+        review.info.parse_error = "root_unverifiable";
+        return review;
+    }
+    review.root_ok = true;
+    {
+        std::lock_guard lock(g_mu);
+        std::shared_ptr<const std::string> snapshot;
+        review.info = review_locked(root, &review.root_id, &snapshot);
+        if (snapshot != nullptr) {
+            review.modinfo_bytes = *snapshot;
         }
     }
-    g_startup.push_back(std::move(record));
+    review.has_lua_entry = has_lua_face_with_identity(root, &review.root_id);
+    return review;
 }
 
 PluginModinfo review_external_pack_modinfo(const std::filesystem::path &root,
@@ -211,239 +193,9 @@ bool external_pack_has_lua_face(const std::filesystem::path &root) {
     return has_lua_face_with_identity(root, nullptr);
 }
 
-ExternalPackStateToken allocate_external_pack_state_token() {
-    return g_next_token.fetch_add(1, std::memory_order_relaxed);
-}
-
-ExternalBindReport bind_external_pack_state(ExternalPackStateToken token,
-                                            const std::vector<std::string> &modnames) {
-    ExternalBindReport report;
-    if (token == 0) {
-        return report;
-    }
+void clear_external_review_cache_for_test() {
     std::lock_guard lock(g_mu);
-    auto &table = g_state[token];
-    table.clear();
-
-    const bool is_client = g_role_is_client;
-    const auto roots = default_dst_mod_roots(is_client);
-
-    std::unordered_set<std::string> reserved_ids;
-    std::unordered_set<std::string> reserved_stems;
-    for (const auto &builtin : builtin_plugin_identities()) {
-        reserved_ids.insert(builtin.plugin_id);
-        if (builtin.dir_stem != nullptr) {
-            reserved_stems.insert(builtin.dir_stem);
-        }
-        reserved_stems.insert(external_pack_stem(builtin.plugin_id));
-    }
-
-    std::vector<std::string> names = modnames;
-    std::sort(names.begin(), names.end(), [](const std::string &a, const std::string &b) {
-        return std::string_view{a} < std::string_view{b};
-    });
-    names.erase(std::unique(names.begin(), names.end()), names.end());
-
-    for (const auto &name : names) {
-        std::string reason;
-        const auto root = resolve_dst_mod_root(name, roots, &reason);
-        if (root.empty()) {
-            report.skipped.push_back(name + ": root:" + reason);
-            continue;
-        }
-        const auto root_text = root_key(root);
-        const auto root_id = external_pack_root_identity(root);
-        if (!root_id.valid) {
-            report.skipped.push_back(name + ": root:root_unverifiable");
-            continue;
-        }
-        std::shared_ptr<const std::string> snapshot;
-        const auto info = review_locked(root, &root_id, &snapshot);
-        if (!plugin_pack_trust_ok(info)) {
-            const std::string why = !info.ok
-                                         ? ("modinfo:" + info.parse_error)
-                                         : (!info.luajit_plugin_pack ? "no_luajit_plugin_pack"
-                                                                     : "unsafe_plugin_id");
-            report.skipped.push_back(name + ": " + why);
-            continue;
-        }
-
-        const auto scan = list_pack_modules_at_root(root);
-        if (!scan.rejected.empty()) {
-            report.skipped.push_back(name + ": module_rejected:" + scan.rejected.front());
-            continue;
-        }
-        if (scan.count == ExternalModuleCount::Ambiguous) {
-            report.skipped.push_back(name + ": ambiguous_module");
-            continue;
-        }
-
-        // A root this process already admitted as native stays native for the
-        // process lifetime: removing the module at runtime must not reclassify it
-        // as Lua-only (that would bypass the startup profile gate).
-        const ExternalStartupAdmission *own_admission = nullptr;
-        for (const auto &admission : g_startup) {
-            if (admission.modname == name && admission.root == root_text) {
-                own_admission = &admission;
-                break;
-            }
-        }
-
-        bool native_admitted = false;
-        std::string native_module;
-        if (scan.count == ExternalModuleCount::One) {
-            // A native candidate whose own manifest declares no native face cannot be
-            // initialized; the pack must not fall back to its Lua face either.
-            if (!info.native.has_value()) {
-                report.skipped.push_back(name + ": no_native_manifest");
-                continue;
-            }
-            const auto module_text = util::path_to_utf8_generic(scan.modules.front());
-            if (own_admission == nullptr ||
-                !same_native_admission(*own_admission, name, root_text, info.plugin_id,
-                                       module_text)) {
-                report.skipped.push_back(name + ": native_not_admitted");
-                continue;
-            }
-            native_admitted = true;
-            native_module = module_text;
-        } else if (scan.count == ExternalModuleCount::None && own_admission != nullptr) {
-            if (own_admission->plugin_id != info.plugin_id) {
-                report.skipped.push_back(name + ": plugin_id_mismatch");
-            } else {
-                report.skipped.push_back(name + ": native_module_missing");
-            }
-            continue;
-        } else if (own_admission != nullptr && own_admission->plugin_id != info.plugin_id) {
-            report.skipped.push_back(name + ": plugin_id_mismatch");
-            continue;
-        }
-
-        const bool has_lua_face = has_lua_face_with_identity(root, &root_id);
-        if (!has_lua_face && !native_admitted) {
-            report.skipped.push_back(name + ": no_entry");
-            continue;
-        }
-
-        const auto stem = external_pack_stem(info.plugin_id);
-        bool conflict = reserved_ids.count(info.plugin_id) != 0 || reserved_stems.count(stem) != 0;
-        if (!conflict) {
-            // Another mod's startup native keeps its id + stem for the process
-            // lifetime; the candidate's own record is not a conflict.
-            for (const auto &admission : g_startup) {
-                if (admission.modname == name && admission.root == root_text) {
-                    continue;
-                }
-                if (admission.plugin_id == info.plugin_id || admission.stem == stem) {
-                    conflict = true;
-                    break;
-                }
-            }
-        }
-        if (conflict) {
-            report.skipped.push_back(name + ": duplicate_stem");
-            continue;
-        }
-
-        reserved_ids.insert(info.plugin_id);
-        reserved_stems.insert(stem);
-
-        StateEntry entry;
-        entry.view.modname = name;
-        entry.view.root = root_text;
-        entry.view.plugin_id = info.plugin_id;
-        entry.view.stem = stem;
-        entry.view.has_lua_face = has_lua_face;
-        entry.view.native_admitted = native_admitted;
-        entry.view.native_module = native_module;
-        entry.root_id = root_id;
-        entry.modinfo = std::move(snapshot);
-        table.push_back(std::move(entry));
-
-        ++report.bound_mods;
-        if (native_admitted) {
-            ++report.plugins_native;
-        } else {
-            ++report.plugins_lua_only;
-        }
-    }
-    return report;
-}
-
-bool external_pack_state_clear(ExternalPackStateToken token) {
-    std::lock_guard lock(g_mu);
-    return g_state.erase(token) != 0;
-}
-
-bool external_pack_state_lookup(ExternalPackStateToken token, std::string_view modname,
-                                ExternalPackView *out, std::string *reason) {
-    if (reason != nullptr) {
-        reason->clear();
-    }
-    if (out == nullptr) {
-        return false;
-    }
-    std::lock_guard lock(g_mu);
-    const auto table = g_state.find(token);
-    if (table == g_state.end()) {
-        if (reason != nullptr) {
-            *reason = "no_state";
-        }
-        return false;
-    }
-    for (const auto &entry : table->second) {
-        if (entry.view.modname == modname) {
-            *out = entry.view;
-            return true;
-        }
-    }
-    if (reason != nullptr) {
-        *reason = "not_admitted";
-    }
-    return false;
-}
-
-PackFileRead external_pack_state_read(ExternalPackStateToken token, std::string_view modname,
-                                      std::string_view relpath) {
-    PackFileRead out;
-    std::lock_guard lock(g_mu);
-    const auto table = g_state.find(token);
-    if (table == g_state.end()) {
-        out.reason = "no_state";
-        return out;
-    }
-    const StateEntry *entry = nullptr;
-    for (const auto &candidate : table->second) {
-        if (candidate.view.modname == modname) {
-            entry = &candidate;
-            break;
-        }
-    }
-    if (entry == nullptr) {
-        out.reason = "not_admitted";
-        return out;
-    }
-    if (relpath == "modinfo.lua") {
-        // The reviewed bytes are exactly what this state's admission executed; a
-        // read never runs the manifest again and never picks up a later change.
-        if (entry->modinfo != nullptr) {
-            out.status = PackFileStatus::Ok;
-            out.bytes = *entry->modinfo;
-            return out;
-        }
-        out.reason = "modinfo_not_reviewed";
-        return out;
-    }
-    return external_pack_read_file(util::path_from_utf8(entry->view.root), relpath,
-                                   kPluginModinfoMaxBytes, &entry->root_id);
-}
-
-void clear_external_admission_state_for_test() {
-    std::lock_guard lock(g_mu);
-    g_role_is_client = true;
-    g_startup.clear();
     g_review_cache.clear();
-    g_state.clear();
 }
 
 } // namespace ds::plugin

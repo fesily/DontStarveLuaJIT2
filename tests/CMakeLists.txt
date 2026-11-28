@@ -41,11 +41,17 @@ target_compile_features(ds_test_doctest PRIVATE cxx_std_17)
 # External pack core TUs. Production compiles these only into Injector; the
 # tests compile the same files so admission/profile behaviour cannot drift.
 find_package(ZLIB REQUIRED)
+find_path(SOL2_INCLUDE_DIRS "sol/abort.hpp")
 set(EXTERNAL_PACK_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPackages.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginAdmission.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginDiscovery.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalOwnerConfig.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/ConfigSchema.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/CascadeEngine.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/sources/SaveParse.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/EnabledDstMods.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/path/ConfigPaths.cpp
@@ -233,8 +239,16 @@ if(TARGET luajit-5.1 AND TARGET ds_test_doctest)
     add_dependencies(test_injector_file_hijack_host liblua)
 endif()
 
+# Targets that compile the external-pack core list include ConfigSchema.cpp, which
+# includes the generated src/modinfo.hpp (create_modinfo_hpp).
+foreach(_ext_tgt test_external_plugin_discovery test_external_discover_gate
+                  test_external_pack_lua_io test_dynamic_plugin_loader)
+    if (TARGET ${_ext_tgt})
+        add_dependencies(${_ext_tgt} create_modinfo_hpp)
+    endif()
+endforeach()
+
 # --- PluginHost pure-logic unit tests (M0) ---
-find_path(SOL2_INCLUDE_DIRS "sol/abort.hpp")
 set(PLUGIN_HOST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginOptionRules.cpp
@@ -371,17 +385,20 @@ add_executable(test_dynamic_plugin_loader
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginProcessLock.cpp)
 target_include_directories(test_dynamic_plugin_loader PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${SOL2_INCLUDE_DIRS}
     ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
     ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_dynamic_plugin_loader PRIVATE cxx_std_23)
 target_compile_definitions(test_dynamic_plugin_loader PRIVATE DS_PLUGIN_HOST_STATIC)
+# The fixture modules resolve PluginHost's symbols from this executable.
+set_target_properties(test_dynamic_plugin_loader PROPERTIES ENABLE_EXPORTS ON)
 if (TARGET liblua_static)
     target_link_libraries(test_dynamic_plugin_loader PRIVATE ${EXTERNAL_PACK_CORE_LIBS})
     add_dependencies(test_dynamic_plugin_loader liblua_static)
 endif()
 # Manifest/ABI gate fixtures: self-contained modules (no Injector link, no host
 # calls) so the loader can be driven from a bare ctest, without the game process.
-foreach(_ds_loader_fixture IN ITEMS loader_abi1 loader_abi_current)
+foreach(_ds_loader_fixture IN ITEMS loader_abi1 loader_abi_current loader_late_bridge)
     add_library(ds_${_ds_loader_fixture} MODULE
         ${CMAKE_CURRENT_SOURCE_DIR}/plugin_module_fixtures/${_ds_loader_fixture}.cpp)
     target_include_directories(ds_${_ds_loader_fixture} PRIVATE
@@ -604,7 +621,10 @@ add_test(NAME plugin_services COMMAND test_plugin_services)
 # External plugin manifest trust gate + restricted sandbox (PUC 5.1).
 add_executable(test_external_plugin_modinfo
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_external_plugin_modinfo.cpp
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp)
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPackages.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/ConfigSchema.cpp)
 target_include_directories(test_external_plugin_modinfo PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
     ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
@@ -617,6 +637,8 @@ if (TARGET liblua_static)
 else()
     message(FATAL_ERROR "liblua_static required for test_external_plugin_modinfo")
 endif()
+# ConfigSchema.cpp includes the generated src/modinfo.hpp (create_modinfo_hpp).
+add_dependencies(test_external_plugin_modinfo create_modinfo_hpp)
 add_test(NAME external_plugin_modinfo COMMAND test_external_plugin_modinfo)
 
 # Per-lua_State external pack read API. The export TU is the production one; the
@@ -625,9 +647,15 @@ add_test(NAME external_plugin_modinfo COMMAND test_external_plugin_modinfo)
 add_executable(test_external_pack_lua_io
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_external_pack_lua_io.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/injector/ExternalPackLuaExports.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/injector/PluginHostRef.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginOptionRules.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp
     ${EXTERNAL_PACK_CORE_SOURCES})
 target_include_directories(test_external_pack_lua_io PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${SOL2_INCLUDE_DIRS}
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm
     ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
     ${CMAKE_BINARY_DIR}/3rd/lua51original)
@@ -647,6 +675,7 @@ add_executable(test_external_plugin_discovery
     ${PLUGIN_HOST_SOURCES})
 target_include_directories(test_external_plugin_discovery PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${SOL2_INCLUDE_DIRS}
     ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
     ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_external_plugin_discovery PRIVATE cxx_std_23)
@@ -759,6 +788,7 @@ add_executable(test_external_discover_gate
     ${PLUGIN_HOST_SOURCES})
 target_include_directories(test_external_discover_gate PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${SOL2_INCLUDE_DIRS}
     ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
     ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_external_discover_gate PRIVATE cxx_std_23)
@@ -770,24 +800,6 @@ else()
     message(FATAL_ERROR "liblua_static required for test_external_discover_gate")
 endif()
 add_test(NAME external_discover_gate COMMAND test_external_discover_gate)
-
-add_test(
-    NAME plugin_discover_external
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/run_discover_external.py
-)
-set_tests_properties(plugin_discover_external PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-
-add_test(
-    NAME plugin_host_lua
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/run_lua_host.py
-)
-set_tests_properties(plugin_host_lua PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 # Mod/scripts/luajit_surface.lua: the granted env's GLOBAL proxy under DST's
 # scripts/strict.lua (main-chunk declarations, function refusals, __declared bookkeeping).
@@ -872,6 +884,21 @@ if (TARGET Injector)
         LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/tests"
         RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/tests")
 
+    # Second fixture: a native face whose first phase is AfterLuaBridge. The harness
+    # asserts it stays unmapped until that phase and that its export reaches a
+    # lower-priority Lua-only pack that declares a top-level dependency on it.
+    add_library(external_pack_late_probe MODULE
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugin_external_pack/native/external_pack_late_probe.cpp)
+    target_include_directories(external_pack_late_probe PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector)
+    target_compile_features(external_pack_late_probe PRIVATE cxx_std_23)
+    target_link_libraries(external_pack_late_probe PRIVATE Injector)
+    set_target_properties(external_pack_late_probe PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "plugin_late_probe"
+        LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/tests"
+        RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/tests")
+
     foreach(_ds_ext_role IN ITEMS server client)
         add_test(NAME plugin_external_pack_${_ds_ext_role}
             COMMAND ${CMAKE_COMMAND} -E env
@@ -880,6 +907,7 @@ if (TARGET Injector)
                 GAME_DIR=${DS_TEST_GAME_DIR}
                 DST_GAME_DIR=${DS_TEST_GAME_DIR}
                 EP_NATIVE_MODULE=$<TARGET_FILE:external_pack_probe>
+                EP_LATE_NATIVE_MODULE=$<TARGET_FILE:external_pack_late_probe>
                 ${PYTHON_EXECUTABLE_NAME}
                 ${CMAKE_CURRENT_SOURCE_DIR}/plugin_external_pack/run.py
                 --role ${_ds_ext_role} --with-native)

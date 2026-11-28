@@ -26,6 +26,17 @@ add_custom_command(OUTPUT ${PLUGIN_CORE_VM_DIR}/injector/GameLuaInjectFramework.
 )
 add_custom_target(GameLuaInjectFramework DEPENDS ${PLUGIN_CORE_VM_DIR}/injector/GameLuaInjectFramework.c)
 
+# The one Lua entry runner is embedded like the framework: the game VM compiles it
+# itself, so it never depends on the engine's mod loader reaching a file path.
+add_custom_command(OUTPUT ${PLUGIN_CORE_VM_DIR}/injector/PluginPackageLoader.c
+        COMMAND ${PYTHON_EXECUTABLE_NAME} "${PROJECT_SOURCE_DIR}/tools/lua2c.py"
+                "${PROJECT_SOURCE_DIR}/Mod/plugins/package_load.lua"
+                "${PLUGIN_CORE_VM_DIR}/injector/PluginPackageLoader.c"
+        DEPENDS ${PROJECT_SOURCE_DIR}/Mod/plugins/package_load.lua
+        WORKING_DIRECTORY ${PLUGIN_CORE_VM_DIR}/injector
+)
+add_custom_target(PluginPackageLoader DEPENDS ${PLUGIN_CORE_VM_DIR}/injector/PluginPackageLoader.c)
+
 # --- I/O face (same MODULE, grouped under io/) ---
 set(PLUGIN_CORE_VM_IO_SOURCES
     io/gameio.cpp
@@ -50,7 +61,10 @@ set(PLUGIN_CORE_VM_INJECTOR_SOURCES
     injector/GameLuaModule.cpp
     injector/ExternalPackLuaExports.cpp
     injector/GameLuaInjectFramework.c
+    injector/PluginPackageLoader.c
     injector/GameInjectorApply.cpp
+    injector/PluginStageDispatch.cpp
+    injector/PluginHostRef.cpp
 )
 set(PLUGIN_CORE_VM_EVENT_SOURCES
     event/LuaEventBus.cpp
@@ -75,7 +89,7 @@ if (MSVC)
 endif()
 
 ds_add_dynamic_plugin(plugin_core_vm ${PLUGIN_CORE_VM_SOURCES})
-add_dependencies(plugin_core_vm GameLuaInjectFramework create_missfuncs)
+add_dependencies(plugin_core_vm GameLuaInjectFramework PluginPackageLoader create_missfuncs)
 
 target_link_libraries(plugin_core_vm PRIVATE
     ds_signature

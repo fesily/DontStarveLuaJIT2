@@ -7,6 +7,27 @@
 
 local ctx = ...
 
+-- The option is the face's own switch (the package has no native face to gate):
+-- NetworkOptEntity == false means "leave SpawnPrefab alone".
+local function get_config(key)
+    local value
+    local config = ctx and ctx.config
+    if type(config) == "function" then
+        value = config(key)
+    elseif type(config) == "table" then
+        value = config[key]
+    end
+    -- A table view only carries the keys this state projected; fall back to the mod's
+    -- own option (the installer env binds GetModConfigData for a built-in package).
+    if value == nil and type(GetModConfigData) == "function" then
+        value = GetModConfigData(key)
+    end
+    return value
+end
+if get_config("NetworkOptEntity") == false then
+    return
+end
+
 local injector = ctx and ctx.injector
 if not injector then
     return

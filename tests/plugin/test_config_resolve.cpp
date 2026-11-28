@@ -300,9 +300,9 @@ TEST_CASE("test_config_resolve/cascade_schema_carries_vm_keys") {
     REQUIRE_EQ(resolved.source_of.at("LuaVmType"), ConfigSource::EnvOrCmd);
     REQUIRE_EQ(ds::core_vm::get_lua_vm_type(resolved), GameLuaType::jit);
 
-    // refresh_cascade_after_plugins() re-adds plugin_core_vm's entries: identical
-    // copies are a no-op, a divergent one returns false (the refresh logs it and
-    // the seeded entry stays authoritative).
+    // refresh_cascade_for_plugins() resolves the package rows on top of this schema:
+    // an identical definition is a no-op, a divergent one is rejected and the seeded
+    // entry stays authoritative.
     const auto size_before = reg.size();
     RegisterCoreVmOptionSchema(reg);
     REQUIRE_EQ(reg.size(), size_before);

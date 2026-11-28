@@ -6,7 +6,7 @@
 // ds_plugin_module_abi_version() export. ABIs are not compatible across a change of
 // the module registration contract, so a module that does not declare the current
 // string is refused before its init runs.
-inline constexpr const char *DS_PLUGIN_ABI_VERSION = "2";
+inline constexpr const char *DS_PLUGIN_ABI_VERSION = "3";
 
 // Module-side export (plugin_*.dll)
 #if defined(_WIN32)

@@ -1,14 +1,17 @@
 #include "ExternalPluginDiscovery.hpp"
 
 #include "EnabledDstMods.hpp"
-#include "ExternalPackFs.hpp"
+#include "ExternalOwnerConfig.hpp"
 #include "ExternalPluginAdmission.hpp"
-#include "PluginModinfo.hpp"
+#include "PluginPackages.hpp"
+#include "config/CascadeEngine.hpp"
 #include "util/PathText.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ds::plugin {
@@ -54,6 +57,28 @@ void reserve_builtin_identities(std::unordered_set<std::string> &ids,
     }
 }
 
+// Owner view = the package's own defaults, then only that owner's saved values. An
+// external owner has no installer env/cmd and no luajit config file, so nothing this
+// installation says can turn its gate on.
+ConfigView build_owner_config(bool is_client, const std::string &modname,
+                              const PluginModinfo &info) {
+    ConfigView view;
+    const auto schema = owner_option_schema(info);
+    for (const auto *entry : schema.all()) {
+        view[entry->key] = entry->default_value;
+    }
+    if (schema.size() == 0) {
+        return view;
+    }
+    ConfigView partial;
+    if (read_external_owner_config(is_client, modname, info, &partial)) {
+        std::unordered_map<std::string, ::ds::config::ConfigSource> source_of;
+        (void)::ds::config::apply_partial(schema, ::ds::config::ConfigSource::SaveFile, partial,
+                                         view, source_of);
+    }
+    return view;
+}
+
 } // namespace
 
 bool path_under_root(const std::filesystem::path &root, const std::filesystem::path &candidate) {
@@ -85,21 +110,13 @@ bool path_under_root(const std::filesystem::path &root, const std::filesystem::p
 #endif
 }
 
-ExternalDiscoverReport
-discover_and_load_external_plugins(PluginHost &host, bool is_client,
-                                   const std::filesystem::path &this_mod_root,
-                                   ExternalModuleLoadFn load_fn) {
+ExternalDiscoverReport discover_enabled_external_plugins(bool is_client,
+                                                         const std::filesystem::path &this_mod_root) {
     ExternalDiscoverReport report;
-    set_external_admission_role(is_client);
-
     std::error_code ec;
     std::filesystem::path this_root_canon;
     if (!this_mod_root.empty()) {
-        this_root_canon = std::filesystem::weakly_canonical(this_mod_root, ec);
-        if (ec) {
-            this_root_canon = this_mod_root.lexically_normal();
-            ec.clear();
-        }
+        this_root_canon = weakly_canonical_or(this_mod_root, ec);
     }
 
     const auto mods = enumerate_enabled_dst_mods(is_client);
@@ -110,10 +127,8 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
     std::unordered_set<std::string> reserved_ids;
     std::unordered_set<std::string> reserved_stems;
     reserve_builtin_identities(reserved_ids, reserved_stems);
-    for (const auto &admission : external_startup_admissions()) {
-        reserved_ids.insert(admission.plugin_id);
-        reserved_stems.insert(admission.stem);
-    }
+    // An external pack keeps its identity for the process lifetime; the smallest real
+    // modname wins the race because the enabled list is sorted before we get here.
 
     std::unordered_set<std::string> legacy_warned;
 
@@ -127,12 +142,13 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
         const auto mod_text = util::path_to_utf8_generic(mod_canon);
         if (!this_root_canon.empty() &&
             mod_text == util::path_to_utf8_generic(this_root_canon)) {
-            std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=this_mod\n", mod.name.c_str());
+            std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=this_mod\n",
+                         mod.name.c_str());
             continue;
         }
 
-        // A legacy container layout is ignored, not loaded; the root rules are
-        // the only ones. Warn once per mod root.
+        // A legacy container layout is ignored, not loaded; the root rules are the
+        // only ones. Warn once per mod root.
         std::error_code plugins_ec;
         if (std::filesystem::is_directory(mod_canon / "plugins", plugins_ec) &&
             legacy_warned.insert(mod_text).second) {
@@ -143,26 +159,26 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
                          mod.name.c_str());
         }
 
-        const auto info = review_external_pack_modinfo(mod_canon);
+        const auto review = review_external_pack(mod_canon);
+        if (!review.root_ok) {
+            report.skipped.push_back(mod.name + ": root_unverifiable");
+            std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=root_unverifiable\n",
+                         mod.name.c_str());
+            continue;
+        }
+        const auto &info = review.info;
         if (!plugin_pack_trust_ok(info)) {
-            std::string reason = !info.ok ? ("modinfo:" + info.parse_error)
-                                          : (!info.luajit_plugin_pack ? "no_luajit_plugin_pack"
-                                                                      : "unsafe_plugin_id");
+            const std::string reason = !info.ok
+                                           ? ("modinfo:" + info.parse_error)
+                                           : (!info.luajit_plugin_pack ? "no_luajit_plugin_pack"
+                                                                       : "unsafe_plugin_id");
             report.skipped.push_back(mod.name + ": " + reason);
             std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=%s\n", mod.name.c_str(),
                          reason.c_str());
             continue;
         }
-        if (is_client && !info.client_only_mod) {
-            report.skipped.push_back(mod.name + ": client_only_required");
-            std::fprintf(stderr,
-                         "[plugin-discover] skip mod=%s reason=client_only_required "
-                         "(native load needs client_only_mod = true)\n",
-                         mod.name.c_str());
-            continue;
-        }
 
-        const auto scan = list_pack_modules_at_root(mod_canon);
+        const auto scan = list_pack_modules_under(mod_canon, review.root_id);
         if (!scan.rejected.empty()) {
             const std::string reason = "module_rejected:" + scan.rejected.front();
             report.skipped.push_back(mod.name + ": " + reason);
@@ -180,61 +196,89 @@ discover_and_load_external_plugins(PluginHost &host, bool is_client,
                          mod.name.c_str());
             continue;
         }
-        if (scan.count == ExternalModuleCount::None) {
-            // Lua-only pack: the Lua face is bound per lua_State later.
-            continue;
+        const bool has_module = scan.count == ExternalModuleCount::One;
+        if (has_module) {
+            // A native pack on the client must be marked client-only; a Lua-only pack
+            // is still matched per state against the owner environment.
+            if (is_client && !info.client_only_mod) {
+                report.skipped.push_back(mod.name + ": client_only_required");
+                std::fprintf(stderr,
+                             "[plugin-discover] skip mod=%s reason=client_only_required "
+                             "(native load needs client_only_mod = true)\n",
+                             mod.name.c_str());
+                continue;
+            }
+            if (!info.native.has_value()) {
+                report.skipped.push_back(mod.name + ": no_native_manifest");
+                std::fprintf(stderr,
+                             "[plugin-discover] skip mod=%s reason=no_native_manifest (root "
+                             "modinfo.lua declares no native table)\n",
+                             mod.name.c_str());
+                continue;
+            }
         }
 
-        const auto &module_path = scan.modules.front();
-        const auto module_text = util::path_to_utf8_generic(module_path);
-        const auto stem = external_pack_stem(info.plugin_id);
-        if (reserved_ids.count(info.plugin_id) != 0 || reserved_stems.count(stem) != 0) {
-            report.skipped.push_back(mod.name + ": duplicate_stem");
-            std::fprintf(stderr,
-                         "[plugin-discover] skip mod=%s plugin_id=%s reason=duplicate_stem\n",
-                         mod.name.c_str(), info.plugin_id.c_str());
+        ExternalPluginCandidate candidate;
+        candidate.info = info;
+        if (!resolve_phase_plan(&candidate.info, review.has_lua_entry, has_module)) {
+            report.skipped.push_back(mod.name + ": " + candidate.info.plan_error);
+            std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=%s\n", mod.name.c_str(),
+                         candidate.info.plan_error.c_str());
             continue;
         }
-
-        // A native candidate without a native face in its own manifest cannot be
-        // initialized: the manifest is the module's only identity.
-        if (!info.native.has_value()) {
-            report.skipped.push_back(mod.name + ": no_native_manifest");
-            std::fprintf(stderr,
-                         "[plugin-discover] skip mod=%s reason=no_native_manifest (root "
-                         "modinfo.lua declares no native table)\n",
+        if (candidate.info.phase_plan.empty()) {
+            report.skipped.push_back(mod.name + ": no_entry");
+            std::fprintf(stderr, "[plugin-discover] skip mod=%s reason=no_entry\n",
                          mod.name.c_str());
             continue;
         }
 
-        std::string skip;
-        bool loaded = false;
-        if (load_fn) {
-            loaded = load_fn(module_path, stem, *info.native, &skip);
-        } else {
-            skip = "no_load_fn";
-        }
-        if (!loaded) {
-            report.skipped.push_back(module_text + ": " + (skip.empty() ? "load_failed" : skip));
-            std::fprintf(stderr, "[plugin-discover] skip mod=%s plugin_id=%s module=%s reason=%s\n",
-                         mod.name.c_str(), info.plugin_id.c_str(), module_text.c_str(),
-                         skip.empty() ? "load_failed" : skip.c_str());
+        const auto stem = external_pack_stem(candidate.info.plugin_id);
+        if (reserved_ids.count(candidate.info.plugin_id) != 0 || reserved_stems.count(stem) != 0) {
+            report.skipped.push_back(mod.name + ": duplicate_stem");
+            std::fprintf(stderr,
+                         "[plugin-discover] skip mod=%s plugin_id=%s reason=duplicate_stem\n",
+                         mod.name.c_str(), candidate.info.plugin_id.c_str());
             continue;
         }
 
-        // Only a published registration reserves the identity for the process.
-        reserved_ids.insert(info.plugin_id);
+        candidate.modname = mod.name;
+        candidate.root = mod_text;
+        candidate.root_id = review.root_id;
+        candidate.modinfo_bytes = review.modinfo_bytes;
+        candidate.plugin_id = candidate.info.plugin_id;
+        candidate.stem = stem;
+        if (has_module) {
+            candidate.module = scan.modules.front();
+        }
+        if (review.has_lua_entry) {
+            candidate.lua_entry = mod_canon / "plugin_main.lua";
+        }
+        candidate.config = build_owner_config(is_client, mod.name, candidate.info);
+
+        reserved_ids.insert(candidate.plugin_id);
         reserved_stems.insert(stem);
-        record_external_startup_admission(
-            ExternalStartupAdmission{mod.name, mod_text, info.plugin_id, stem, module_text});
 
         ++report.plugins_accepted;
-        ++report.modules_loaded;
-        report.loaded_modules.push_back(module_text);
-        std::fprintf(stderr, "[plugin-discover] accept mod=%s plugin_id=%s module=%s\n",
-                     mod.name.c_str(), info.plugin_id.c_str(), module_text.c_str());
-        (void)host;
+        std::fprintf(stderr, "[plugin-discover] accept mod=%s plugin_id=%s module=%s lua=%d\n",
+                     mod.name.c_str(), candidate.plugin_id.c_str(),
+                     candidate.module.empty() ? "-" : util::path_to_utf8_generic(candidate.module).c_str(),
+                     candidate.lua_entry.empty() ? 0 : 1);
+        report.candidates.push_back(std::move(candidate));
     }
+    // One line the harness can wait for: how many packs this startup admitted and how
+    // many of them carry a native module vs only a Lua face.
+    size_t lua_only = 0;
+    size_t native = 0;
+    for (const auto &candidate : report.candidates) {
+        if (candidate.module.empty()) {
+            ++lua_only;
+        } else {
+            ++native;
+        }
+    }
+    std::fprintf(stderr, "[plugin-discover] admission bound=%zu lua_only=%zu native=%zu\n",
+                 report.candidates.size(), lua_only, native);
     return report;
 }
 

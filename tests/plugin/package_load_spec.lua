@@ -1,6 +1,9 @@
 -- tests/plugin/package_load_spec.lua
--- Pure-Lua package_load tests: DST-like modinfo sandbox + modimport rebind.
+-- The one Lua entry runner: run_lua_face(descriptor, parent_env, api).
 -- Runner: tests/plugin/run_package_load.py
+--
+-- The C++ host owns the plan; this spec drives the runner directly, exactly the way
+-- core.vm does (descriptor + parent env + a read api).
 
 local function repo_root()
     local from_env = os.getenv("REPO_ROOT")
@@ -22,7 +25,12 @@ package.path = ROOT .. "/Mod/?.lua;" .. ROOT .. "/Mod/?/init.lua;" .. package.pa
 
 local PL = require("plugins.package_load")
 
-local load_string = loadstring or load
+local function assert_eq(actual, expected, msg)
+    if actual ~= expected then
+        error(string.format("%s: expected %s, got %s", msg or "assert_eq",
+            tostring(expected), tostring(actual)), 2)
+    end
+end
 
 local function assert_true(cond, msg)
     if not cond then error(msg or "assert_true failed", 2) end
@@ -37,12 +45,16 @@ local function ensure_dir(dir)
     end
 end
 
-local function write_fixture(dir, name, body)
+local function write_file(dir, name, body)
     dir = dir:gsub("\\", "/")
     ensure_dir(dir)
-    local f = assert(io.open(dir .. "/" .. name, "w"))
+    local path = dir .. "/" .. name
+    local slash = path:match("^(.*)/[^/]+$")
+    if slash then ensure_dir(slash) end
+    local f = assert(io.open(path, "w"))
     f:write(body)
     f:close()
+    return path
 end
 
 local function tmp_dir(name)
@@ -52,536 +64,256 @@ local function tmp_dir(name)
     return dir
 end
 
-local function test_missing_api_version_fails()
-    -- A built-in package is a plugin package: the shared identity is what it must
-    -- declare. The DST engine fields are only required where DST itself reads the
-    -- manifest (an external pack), see external_requires_engine_fields below.
-    local dir = tmp_dir("ds_pkg_miss_api")
-    write_fixture(dir, "modinfo.lua", [[
-plugin_id = "x.test"
-version = "1.0.0"
-]])
-    write_fixture(dir, "modmain.lua", "print('hi')\n")
-    local plugin = PL.load_package_from_root(dir, "plugin_x", { config_modname = "luajit2" })
-    assert_true(plugin.id == "x.test", "built-in id")
-    assert_true(plugin.version == "1.0.0", "built-in version")
-
-    -- Missing version is the one thing every package may not omit.
-    local no_version = tmp_dir("ds_pkg_miss_version")
-    write_fixture(no_version, "modinfo.lua", 'plugin_id = "x.noversion"\n')
-    write_fixture(no_version, "modmain.lua", "--\n")
-    local ok, err = pcall(function()
-        return PL.load_package_from_root(no_version, "plugin_x", { config_modname = "luajit2" })
-    end)
-    assert_true(not ok, "expected fail without version")
-    assert_true(tostring(err):find("version", 1, true), tostring(err))
-    print("PASS: missing_api_version_fails")
-end
-
-local function external_requires_engine_fields()
-    -- An external pack's root modinfo is also the manifest DST reads, so the engine
-    -- fields are validated there — and only there.
-    local dir = tmp_dir("ds_pkg_ext_engine")
-    write_fixture(dir, "modinfo.lua", [[
-name = "X"
-description = "d"
-author = "a"
-version = "1.0.0"
--- api_version missing
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-luajit_plugin_pack = true
-plugin_id = "ext.test"
-]])
-    write_fixture(dir, "plugin_main.lua", "--\n")
-    local ok, err = pcall(function()
-        return PL.load_package_from_root(dir, "plugin_ext", {
-            config_modname = "workshop-owner",
-            external = true,
-            expected_plugin_id = "ext.test",
-            entry_file = "plugin_main.lua",
-        })
-    end)
-    assert_true(not ok, "expected fail without api_version")
-    assert_true(tostring(err):find("api_version", 1, true), tostring(err))
-    print("PASS: external_requires_engine_fields")
-end
-
-local function test_host_marker_true()
-    local dir = tmp_dir("ds_pkg_marker")
-    write_fixture(dir, "modinfo.lua", [[
-name = "Marker"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-plugin_id = "test.marker"
--- capture marker into a private field for the test via when unused:
-_G_TEST_MARKER = ds_luajit_package_host
-]])
-    write_fixture(dir, "modmain.lua", "-- empty\n")
-    local plugin = PL.load_package_from_root(dir, "plugin_test_marker", { config_modname = "luajit2" })
-    assert_true(plugin.id == "test.marker", "id")
-    assert_true(PL.last_modinfo_env and PL.last_modinfo_env.ds_luajit_package_host == true, "marker")
-    print("PASS: host_marker_true")
-end
-
-local function test_engine_safe_without_marker()
-    -- load file with only engine injects; must not error if top-level is data-only
-    local chunk = assert(load_string([[
-name = "E"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = true
-server_only_mod = false
-all_clients_require_mod = false
-plugin_id = "e.safe"
-when = function(ctx) return TheNet:IsDedicated() end
-]]))
-    local env = {
-        folder_name = "e",
-        locale = "en",
-        ChooseTranslationTable = function(t) return t[1] end,
-    }
-    setfenv(chunk, env)
-    chunk()
-    assert_true(env.plugin_id == "e.safe", "plugin_id assigned")
-    print("PASS: engine_safe_without_marker")
-end
-
-local function test_modimport_rebind_on_load()
-    local dir = tmp_dir("ds_pkg_rebind")
-    ensure_dir(dir .. "/scripts")
-    write_fixture(dir, "modinfo.lua", [[
-name = "R"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-plugin_id = "test.rebind"
-configuration_options = {
-  { name = "EnableForkSave", label = "F", options = { { description = "On", data = true } }, default = true, host_gate = true },
-}
-priority = 60
-phases = "AfterModMain"
-]])
-    write_fixture(dir, "modmain.lua", [[
-modimport("scripts/biz")
-]])
-    write_fixture(dir .. "/scripts", "biz.lua", [[
-_G.BIZ_LOADED = true
-]])
-    local paths = {}
-    _G.BIZ_LOADED = nil
-    local plugin = PL.load_package_from_root(dir, "plugin_test_rebind", {
-        config_modname = "luajit2",
-        kleiloadlua = function(path)
-            paths[#paths + 1] = path
-            return loadfile(path)
-        end,
-    })
-    plugin.load({})
-    assert_true(_G.BIZ_LOADED == true, "biz loaded")
-    assert_true(paths[#paths] == dir .. "/scripts/biz.lua",
-        "modimport path: " .. tostring(paths[#paths]))
-    print("PASS: modimport_rebind_on_load")
-end
-local function test_when_sees_thenet_from_g()
-    local dir = tmp_dir("ds_pkg_when_thenet")
-    write_fixture(dir, "modinfo.lua", [[
-name = "WhenNet"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-plugin_id = "test.when_thenet"
-when = function(ctx)
-    if not ctx or not ctx.has_luajit then
-        return false
-    end
-    if ctx.is_client ~= nil then
-        return not ctx.is_client
-    end
-    return TheNet:IsDedicated()
-end
-]])
-    write_fixture(dir, "modmain.lua", "-- empty\n")
-
-    local prev = rawget(_G, "TheNet")
-    _G.TheNet = {
-        IsDedicated = function()
-            return false
-        end,
-    }
-    local ok, err = pcall(function()
-        local plugin = PL.load_package_from_root(dir, "plugin_test_when_thenet", { config_modname = "luajit2" })
-        assert_true(type(plugin.when) == "function", "when present")
-        -- Incomplete gate_ctx (no is_client) must fall through to TheNet, not error.
-        local result = plugin.when({ has_luajit = true })
-        assert_true(result == false, "when returns TheNet:IsDedicated() result")
-        -- Host marker still raw on sandbox env.
-        assert_true(PL.last_modinfo_env.ds_luajit_package_host == true, "host marker")
-        assert_true(rawget(PL.last_modinfo_env, "ds_luajit_package_host") == true, "marker raw")
-    end)
-    _G.TheNet = prev
-    if not ok then
-        error(err, 2)
-    end
-    print("PASS: when_sees_thenet_from_g")
-end
-
--- An external (another mod's) package gets only the explicit host grant and whatever parent
--- it is given here; production wires the pack's own surface face as the parent, while these
--- cases pin the loader's precedence rules with a plain parent env.
-local function test_external_package_isolation()
-    local dir = tmp_dir("ds_pkg_external")
-    -- External packs need only the marker + plugin ids: the old DS/RoG/role
-    -- compatibility fields are not required from a third-party root manifest.
-    write_fixture(dir, "modinfo.lua", [[
-name = "Pack"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-luajit_plugin_pack = true
-plugin_id = "pack.external"
-]])
-    -- Marker printed per source: the host grant wins; a parent/ctx leak cannot.
-    write_fixture(dir, "plugin_main.lua", [[
-local function probe(name, value)
-    print(name, tostring(value ~= nil), value ~= nil and tostring(value.marker) or "nil")
-end
-probe("injector", GameInjector)
-probe("gamelua", GameLuaInjector)
-print("luajit", tostring(luajit ~= nil))
-print("jitcopy", tostring(GLOBAL.jit ~= nil))
-]])
-    local function run(api, ctx)
-        local printed = {}
-        api.print = function(...)
-            printed[#printed + 1] = table.concat({ ... }, "	")
+-- A read api over a directory: exactly the shape core.vm passes (root-relative
+-- paths, source only, nil+reason when absent).
+local function disk_api(root, extras)
+    local api = extras or {}
+    api.read = function(rel)
+        local path = root .. "/" .. rel
+        local f = io.open(path, "rb")
+        if not f then
+            return nil, "not_found"
         end
-        local plugin = PL.load_package_from_root(dir, "plugin_external", api)
-        plugin.load(ctx)
-        return table.concat(printed, "\n")
+        local body = f:read("*a")
+        f:close()
+        return body
     end
-    local base = {
-        MODROOT = dir .. "/",
-        kleiloadlua = function(p) return loadfile(p) end,
-        external = true,
-        expected_plugin_id = "pack.external",
+    return api
+end
+
+local function descriptor(root, overrides)
+    local d = {
+        id = "vendor.spec",
+        plugin_id = "vendor.spec",
+        stem = "plugin_spec",
+        modname = "",
+        root = root .. "/",
         entry_file = "plugin_main.lua",
-        config_modname = "workshop-owner",
+        phase = "AfterModBridge",
+        external = false,
+        is_client = true,
+        is_windows = false,
+        has_luajit = true,
+        is_mastersim = false,
+        config = {},
     }
+    for k, v in pairs(overrides or {}) do
+        d[k] = v
+    end
+    return d
+end
 
-    -- External + host grant: capability reaches the package through parent_env, the injector
-    -- tables come from the explicit api grant only (parent env and ctx leaks are ignored).
-    local compat_env = {
-        GLOBAL = { jit = { fake = true } },
-        luajit = { jit = { fake = true } },
-        GameInjector = { leaked = true },
-        GameLuaInjector = { leaked = true },
+local function test_entry_runs_in_parent_env()
+    local dir = tmp_dir("ds_pkg_runner_env")
+    write_file(dir, "plugin_main.lua", [[
+        local ctx = ...
+        package_ran = (package_ran or 0) + 1
+        entry_saw_ctx = type(ctx) == "table"
+        entry_modroot = MODROOT
+    ]])
+    local parent = { package_ran = 0, AddGamePostInit = function(fn) fn() end }
+    local verdict, err = PL.run_lua_face(descriptor(dir, { modname = "own_mod" }),
+        parent, disk_api(dir))
+    assert_eq(verdict, "ran", "verdict " .. tostring(err))
+    -- Writes land in the parent env (engine mods expect that).
+    assert_eq(parent.package_ran, 1, "parent write")
+    assert_true(parent.entry_saw_ctx, "ctx argument")
+    assert_eq(parent.entry_modroot, dir .. "/", "MODROOT")
+end
+
+local function test_config_reaches_getmodconfigdata()
+    local dir = tmp_dir("ds_pkg_runner_config")
+    write_file(dir, "plugin_main.lua", [[
+        local ctx = ...
+        seen_gate = GetModConfigData("Gate")
+        seen_off = GetModConfigData("Off")
+        seen_missing = GetModConfigData("Nope")
+    ]])
+    local parent = {}
+    local d = descriptor(dir, { config = { Gate = true, Off = false } })
+    assert_eq(PL.run_lua_face(d, parent, disk_api(dir)), "ran")
+    assert_eq(parent.seen_gate, true, "bool config")
+    assert_eq(parent.seen_off, false, "false is a value")
+    assert_eq(parent.seen_missing, nil, "missing stays nil")
+end
+
+-- The projected view only carries schema keys; a UI-only row a face reads (EnabledJIT is
+-- a jit.runtime row that used to be outside the schema) must fall through to the parent
+-- env's own GetModConfigData instead of reading nil and silently disabling the feature.
+local function test_missing_config_key_falls_back_to_the_parent_reader()
+    local dir = tmp_dir("ds_pkg_runner_config_fallback")
+    write_file(dir, "plugin_main.lua", [[
+        local ctx = ...
+        seen_ui_only = GetModConfigData("UiOnly")
+        seen_projected = GetModConfigData("Gate")
+        seen_absent = GetModConfigData("Nope")
+    ]])
+    local parent = {
+        GetModConfigData = function(key)
+            if key == "UiOnly" then
+                return true
+            end
+            return nil
+        end,
     }
-    setmetatable(compat_env, { __index = _G })
-    local external_api = {}
-    for k, v in pairs(base) do external_api[k] = v end
-    external_api.parent_env = compat_env
-    external_api.injector = { marker = "host" }
-    external_api.game_lua_injector = { marker = "framework" }
-    local out = run(external_api, {
-        injector = { leaked = true },
-        game_lua_injector = { leaked = true },
-        mod_env = compat_env, controller = {},
-    })
-    assert_true(out:find("injector\ttrue\thost", 1, true) ~= nil,
-        "external package did not get the host injector: " .. out)
-    assert_true(out:find("gamelua\ttrue\tframework", 1, true) ~= nil,
-        "external package did not get the host GameLuaInjector: " .. out)
-    assert_true(out:find("luajit\ttrue", 1, true) ~= nil, "external package lost its capability: " .. out)
-    assert_true(out:find("jitcopy\ttrue", 1, true) ~= nil, "external package lost GLOBAL.jit: " .. out)
-
-    -- External without a host grant: a parent env or the gate ctx must not supply one, and
-    -- an undeclared owner env still carries no capability.
-    local plain_env = {
-        GLOBAL = {},
-        GameInjector = { leaked = true },
-        GameLuaInjector = { leaked = true },
-    }
-    setmetatable(plain_env, { __index = _G })
-    local plain_api = {}
-    for k, v in pairs(base) do plain_api[k] = v end
-    plain_api.parent_env = plain_env
-    out = run(plain_api, {
-        injector = { leaked = true },
-        game_lua_injector = { leaked = true },
-        mod_env = plain_env,
-    })
-    assert_true(out:find("injector\tfalse\tnil", 1, true) ~= nil,
-        "plain external package saw a leaked injector: " .. out)
-    assert_true(out:find("gamelua\tfalse\tnil", 1, true) ~= nil,
-        "plain external package saw a leaked GameLuaInjector: " .. out)
-    assert_true(out:find("luajit\tfalse", 1, true) ~= nil, "plain external package gained luajit")
-
-    -- Internal package: the host context still supplies both injector tables. Built-in
-    -- manifests keep the strict engine-field validation and modmain.lua entry.
-    local internal_dir = tmp_dir("ds_pkg_external_internal")
-    write_fixture(internal_dir, "modinfo.lua", [[
-name = "Internal"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-plugin_id = "pack.internal"
-]])
-    write_fixture(internal_dir, "modmain.lua", [[
-local function probe(name, value)
-    print(name, tostring(value ~= nil), value ~= nil and tostring(value.marker) or "nil")
-end
-probe("injector", GameInjector)
-probe("gamelua", GameLuaInjector)
-print("simhook", tostring(type(AddSimPostInit) == "function"))
-print("playerhook", tostring(type(AddPlayerPostInit) == "function"))
-]])
-    local internal_api = {
-        MODROOT = internal_dir .. "/",
-        kleiloadlua = function(p) return loadfile(p) end,
-        config_modname = "workshop-owner",
-        parent_env = setmetatable({ GLOBAL = {} }, { __index = _G }),
-        AddSimPostInit = function(fn) return fn end,
-        AddPlayerPostInit = function(fn) return fn end,
-    }
-    local printed = {}
-    internal_api.print = function(...) printed[#printed + 1] = table.concat({ ... }, "\t") end
-    local internal_plugin = PL.load_package_from_root(internal_dir, "plugin_internal", internal_api)
-    internal_plugin.load({
-        injector = { marker = "internal" },
-        game_lua_injector = { marker = "internal-framework" },
-    })
-    out = table.concat(printed, "\n")
-    assert_true(out:find("injector\ttrue\tinternal", 1, true) ~= nil,
-        "internal package lost its injector: " .. out)
-    assert_true(out:find("gamelua\ttrue\tinternal-framework", 1, true) ~= nil,
-        "internal package lost its GameLuaInjector: " .. out)
-    assert_true(out:find("simhook\ttrue", 1, true) ~= nil,
-        "internal package lost AddSimPostInit: " .. out)
-    assert_true(out:find("playerhook\ttrue", 1, true) ~= nil,
-        "internal package lost AddPlayerPostInit: " .. out)
-    print("PASS: external_package_isolation")
+    local d = descriptor(dir, { config = { Gate = false } })
+    assert_eq(PL.run_lua_face(d, parent, disk_api(dir)), "ran")
+    assert_eq(parent.seen_ui_only, true, "the parent reader answered a UI-only key")
+    assert_eq(parent.seen_projected, false, "the projected value still wins")
+    assert_eq(parent.seen_absent, nil, "a key nobody knows stays nil")
 end
 
--- The manifest's can_load gate must reach the host descriptor (host checks it before when).
-local function test_can_load_forwarded()
-    local dir = tmp_dir("ds_pkg_can_load")
-    write_fixture(dir, "modinfo.lua", [[
-name = "Gate"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dst_compatible = true
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-client_only_mod = false
-server_only_mod = true
-all_clients_require_mod = false
-luajit_plugin_pack = true
-plugin_id = "pack.gate"
-can_load = function(ctx) return false end
-when = function(ctx) return true end
-]])
-    write_fixture(dir, "plugin_main.lua", "-- empty")
-    local api = {
-        MODROOT = dir .. "/",
-        kleiloadlua = function(p) return loadfile(p) end,
-        external = true,
-        expected_plugin_id = "pack.gate",
-        entry_file = "plugin_main.lua",
-        config_modname = "workshop-owner",
-    }
-    local plugin = PL.load_package_from_root(dir, "plugin_gate", api)
-    assert_true(type(plugin.can_load) == "function", "can_load was not forwarded")
-    assert_true(plugin.can_load({}) == false, "can_load result not preserved")
-    assert_true(plugin.when({}) == true, "when result not preserved")
-    print("PASS: can_load_forwarded")
+local function test_nested_modimport_stays_inside_the_package()
+    local dir = tmp_dir("ds_pkg_runner_import")
+    write_file(dir, "plugin_main.lua", [[
+        modimport("scripts/helper")
+        helper_ran = true
+    ]])
+    write_file(dir, "scripts/helper.lua", "helper_seen_modroot = MODROOT\n")
+    local parent = {}
+    assert_eq(PL.run_lua_face(descriptor(dir), parent, disk_api(dir)), "ran")
+    assert_true(parent.helper_ran, "import ran")
+    assert_eq(parent.helper_seen_modroot, dir .. "/", "import env")
 end
 
-test_missing_api_version_fails()
-external_requires_engine_fields()
-test_host_marker_true()
-test_external_package_isolation()
-test_can_load_forwarded()
-test_engine_safe_without_marker()
-test_modimport_rebind_on_load()
-test_when_sees_thenet_from_g()
+local function test_binary_chunk_is_refused()
+    local dir = tmp_dir("ds_pkg_runner_binary")
+    write_file(dir, "plugin_main.lua", "\27LuaQ\0binary")
+    local verdict, err = PL.run_lua_face(descriptor(dir), {}, disk_api(dir))
+    assert_eq(verdict, nil, "no verdict")
+    assert_true(tostring(err):find("binary chunk", 1, true) ~= nil, "binary refused: " .. tostring(err))
+end
 
-local function test_derive_option_rule()
-    local d = PL.derive_option_rule
-    assert_true(type(d) == "function", "derive exported")
+local function test_can_load_then_when_and_skip()
+    local dir = tmp_dir("ds_pkg_runner_predicates")
+    local manifest = [[
+        plugin_id = "vendor.spec"
+        version = "1.0.0"
+        order = {}
+        can_load = function(ctx)
+            table.insert(order, "can_load")
+            return ctx.is_client
+        end
+        when = function(ctx)
+            table.insert(order, "when")
+            return ctx.has_luajit
+        end
+    ]]
+    write_file(dir, "plugin_main.lua", "entry_ran = true\n")
+    local parent = {}
+    local d = descriptor(dir, { has_predicates = true, source = manifest })
+    assert_eq(PL.run_lua_face(d, parent, disk_api(dir)), "ran")
+    -- can_load is evaluated first, and both saw the state facts.
+    assert_eq(parent.entry_ran, true, "entry ran")
 
-    local always = d(nil)
-    assert_true(always.always == true, "nil → always")
+    -- can_load false: the entry never runs, and it is a skip, not a failure.
+    local skipped = tmp_dir("ds_pkg_runner_skip")
+    write_file(skipped, "plugin_main.lua", "skipped_ran = true\n")
+    local p2 = {}
+    assert_eq(PL.run_lua_face(descriptor(skipped, {
+        has_predicates = true, source = manifest, is_client = false,
+    }), p2, disk_api(skipped)), "skipped")
+    assert_eq(p2.skipped_ran, nil, "entry must not run")
 
-    local all = d({
-        { section_start = true, name = "SECTION_1", label = "S", options = { { description = "", data = "" } }, default = "" },
-        { name = "EnableForkSave", host_gate = true, label = "x", options = { { description = "On", data = true } }, default = true },
+    -- has_luajit false: `when` says no.
+    assert_eq(PL.run_lua_face(descriptor(skipped, {
+        has_predicates = true, source = manifest, has_luajit = false,
+    }), {}, disk_api(skipped)), "skipped")
+end
+
+local function test_predicate_error_is_isolated()
+    local dir = tmp_dir("ds_pkg_runner_throw")
+    write_file(dir, "plugin_main.lua", "never_ran = true\n")
+    local d = descriptor(dir, {
+        has_predicates = true,
+        source = [[
+            plugin_id = "vendor.spec"
+            when = function() error("boom from when") end
+        ]],
     })
-    assert_true(all.all_of and all.all_of[1] == "EnableForkSave", "host_gate true → all_of")
-    assert_true(all.any_of == nil, "no any_of")
-
-    local any = d({
-        { name = "EnableProfiler", host_gate = "any_of" },
-        { name = "EnableTracy", host_gate = "any_of" },
-    })
-    assert_true(any.any_of and #any.any_of == 2, "any_of group")
-    assert_true(any.all_of == nil, "no all_of")
-
-    local both = d({
-        { name = "Need", host_gate = "all_of" },
-        { name = "OptA", host_gate = "any_of" },
-        { name = "SkipMe" }, -- display only
-    })
-    assert_true(both.all_of[1] == "Need" and both.any_of[1] == "OptA", "mixed groups")
-
-    local ok, err = pcall(function()
-        d({ { name = "X", host_gate = "nope" } })
-    end)
-    assert_true(not ok and tostring(err):find("host_gate", 1, true), "unknown host_gate")
-    print("PASS: derive_option_rule")
+    local parent = {}
+    local verdict, err = PL.run_lua_face(d, parent, disk_api(dir))
+    assert_eq(verdict, nil, "no verdict")
+    assert_true(tostring(err):find("when:", 1, true) ~= nil, "error names when(): " .. tostring(err))
+    assert_eq(parent.never_ran, nil, "entry must not run")
 end
 
-test_derive_option_rule()
-
-local ENGINE = [[
-name = "T"
-description = "d"
-author = "a"
-version = "1.0.0"
-api_version = 10
-dont_starve_compatible = false
-reign_of_giants_compatible = false
-dst_compatible = true
-client_only_mod = false
-server_only_mod = false
-all_clients_require_mod = false
-plugin_id = "t.x"
-]]
-
-local function test_reject_obsolete_options()
-    local dir = tmp_dir("ds_pkg_obsolete_options")
-    write_fixture(dir, "modinfo.lua", ENGINE .. "\noptions = { all_of = { \"EnableForkSave\" } }\n")
-    write_fixture(dir, "modmain.lua", "--\n")
-    local ok, err = pcall(function()
-        return PL.load_package_from_root(dir, "plugin_x", { config_modname = "luajit2" })
-    end)
-    assert_true(not ok, "expected reject options")
-    assert_true(tostring(err):find("options", 1, true), tostring(err))
-    print("PASS: reject_obsolete_options")
+local function test_mastersim_fact_reaches_the_predicate()
+    local dir = tmp_dir("ds_pkg_runner_mastersim")
+    write_file(dir, "plugin_main.lua", "ran = true\n")
+    local manifest = [[
+        plugin_id = "vendor.spec"
+        when = function(ctx) return ctx.is_mastersim end
+    ]]
+    assert_eq(PL.run_lua_face(descriptor(dir, {
+        has_predicates = true, source = manifest, is_mastersim = true,
+    }), {}, disk_api(dir)), "ran")
+    assert_eq(PL.run_lua_face(descriptor(dir, {
+        has_predicates = true, source = manifest, is_mastersim = false,
+    }), {}, disk_api(dir)), "skipped")
 end
 
-local function test_require_config_modname()
-    local dir = tmp_dir("ds_pkg_need_modname")
-    write_fixture(dir, "modinfo.lua", ENGINE .. "\n")
-    write_fixture(dir, "modmain.lua", "--\n")
-    local ok, err = pcall(function()
-        return PL.load_package_from_root(dir, "plugin_x")
-    end)
-    assert_true(not ok, "expected missing config_modname")
-    assert_true(tostring(err):find("config_modname", 1, true), tostring(err))
-    print("PASS: require_config_modname")
+local function test_external_pack_gets_only_the_explicit_grant()
+    local dir = tmp_dir("ds_pkg_runner_external")
+    write_file(dir, "plugin_main.lua", [[
+        saw_parent_injector = (GameInjector ~= nil)
+        saw_parent_lang = lerped
+    ]])
+    -- The owner env carries the injector tables; an external pack must not borrow them.
+    local parent = { GameInjector = { leaked = true }, GameLuaInjector = {}, lerped = "yes" }
+    local granted = { granted = true }
+    local d = descriptor(dir, { external = true, modname = "owner_mod" })
+    assert_eq(PL.run_lua_face(d, parent, disk_api(dir, { injector = granted })), "ran")
+    assert_eq(parent.saw_parent_injector, true, "explicit grant visible")
+    assert_eq(parent.saw_parent_lang, "yes", "other engine names still fall through")
 end
 
-local function test_derive_from_configuration_options()
-    local dir = tmp_dir("ds_pkg_cfg_opts")
-    write_fixture(dir, "modinfo.lua", ENGINE .. [[
-configuration_options = {
-  { name = "EnableForkSave", label = "F", options = { { description = "On", data = true } }, default = true, host_gate = true },
+local function test_owner_hooks_reach_the_entry()
+    local dir = tmp_dir("ds_pkg_runner_hooks")
+    write_file(dir, "plugin_main.lua", [[
+        AddGamePostInit(function() post_init_ran = true end)
+    ]])
+    local deferred = {}
+    local parent = { AddGamePostInit = function(fn) deferred[#deferred + 1] = fn end }
+    assert_eq(PL.run_lua_face(descriptor(dir), parent, disk_api(dir)), "ran")
+    assert_eq(#deferred, 1, "owner hook forwarded")
+    deferred[1]()
+    assert_true(parent.post_init_ran, "hook ran later")
+end
+
+local function test_missing_entry_file_is_a_failure()
+    local dir = tmp_dir("ds_pkg_runner_missing")
+    ensure_dir(dir)
+    local verdict, err = PL.run_lua_face(descriptor(dir), {}, disk_api(dir))
+    assert_eq(verdict, nil, "no verdict")
+    assert_true(tostring(err):find("read plugin_main.lua", 1, true) ~= nil, tostring(err))
+end
+
+local tests = {
+    test_entry_runs_in_parent_env,
+    test_config_reaches_getmodconfigdata,
+    test_missing_config_key_falls_back_to_the_parent_reader,
+    test_nested_modimport_stays_inside_the_package,
+    test_binary_chunk_is_refused,
+    test_can_load_then_when_and_skip,
+    test_predicate_error_is_isolated,
+    test_mastersim_fact_reaches_the_predicate,
+    test_external_pack_gets_only_the_explicit_grant,
+    test_owner_hooks_reach_the_entry,
+    test_missing_entry_file_is_a_failure,
 }
-]])
-    write_fixture(dir, "modmain.lua", "--\n")
-    local plugin = PL.load_package_from_root(dir, "plugin_x", { config_modname = "luajit2" })
-    assert_true(plugin.config_modname == "luajit2", "config_modname")
-    assert_true(plugin.options and plugin.options.all_of and plugin.options.all_of[1] == "EnableForkSave", "derived all_of")
-    print("PASS: derive_from_configuration_options")
+
+local failures = 0
+for _, fn in ipairs(tests) do
+    local ok, err = pcall(fn)
+    if ok then
+        print("ok   " .. tostring(fn))
+    else
+        failures = failures + 1
+        print("FAIL " .. tostring(fn) .. ": " .. tostring(err))
+    end
 end
-
-
-local function test_internal_parent_view()
-    -- Our own packages run in the authorised view: the package env's parent is the view, so
-    -- granted fields are raw there, `_G` is the view (not the engine table), and engine names
-    -- still fall through to the real GLOBAL behind it.
-    local dir = tmp_dir("ds_pkg_view")
-    write_fixture(dir, "modinfo.lua", ENGINE .. [[
-plugin_id = "pack.view"
-]])
-    write_fixture(dir, "modmain.lua", [[
-print("jit", tostring(jit ~= nil and jit.marker == true and _G.jit == jit))
-print("injector", tostring(GameInjector ~= nil and GameInjector.marker == 9))
-print("engine", tostring(TheWorld ~= nil and TheWorld.marker == 5))
-print("globalself", tostring(_G.jit == jit and _G.TheWorld == TheWorld))
-]])
-    local engine = setmetatable({ TheWorld = { marker = 5 } }, { __index = _G })
-    local view = { jit = { marker = true }, GameInjector = { marker = 9 } }
-    setmetatable(view, { __index = engine })
-    view._G = view
-    local printed = {}
-    local api = {
-        MODROOT = dir .. "/",
-        kleiloadlua = function(p) return loadfile(p) end,
-        config_modname = "luajit2",
-        parent_env = view,
-        print = function(...) printed[#printed + 1] = table.concat({ ... }, "\t") end,
-    }
-    local plugin = PL.load_package_from_root(dir, "plugin_view", api)
-    plugin.load({ injector = view.GameInjector })
-    local out = table.concat(printed, "\n")
-    assert_true(out:find("jit\ttrue", 1, true) ~= nil, "package env lost the granted jit: " .. out)
-    assert_true(out:find("injector\ttrue", 1, true) ~= nil, "package env lost the injector: " .. out)
-    assert_true(out:find("engine\ttrue", 1, true) ~= nil, "engine globals stopped resolving: " .. out)
-    assert_true(out:find("globalself\ttrue", 1, true) ~= nil, "_G is not the view: " .. out)
-    print("PASS: internal_parent_view")
+if failures > 0 then
+    error(string.format("%d package_load test(s) failed", failures))
 end
-
-test_internal_parent_view()
-test_reject_obsolete_options()
-test_require_config_modname()
-test_derive_from_configuration_options()
-print("ALL PASS package_load_spec")
+print(string.format("%d package_load test(s) passed", #tests))

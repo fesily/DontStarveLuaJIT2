@@ -2,7 +2,7 @@
     1. Inject lua text into file afterload
     2. Replace lua text
 ]]
-local spdlog, native_getenv= ...
+local spdlog, native_getenv, dispatch_after_lua_bridge = ...
 
 if jit and jit.off then
     jit.off()
@@ -199,6 +199,15 @@ myenv = setmetatable({ io = myio, dofile = mydofile, spdlog = spdlog, os=os,
     -- that needs it fails loudly instead of silently using an empty shell.
     GameLuaInjector = _M, GameInjector = GameInjector },
     { __index = _G, __newindex = _G })
+
+-- The state-phase dispatcher: the injector's C++ host runs every package in its
+-- frozen order and calls back here for each Lua face. Registering the event here
+-- (once, in myenv) keeps one entry point for both VMs.
+if type(dispatch_after_lua_bridge) == "function" then
+    _M.register_event("after_lua_bridge", function()
+        return dispatch_after_lua_bridge(myenv)
+    end)
+end
 
 local function register_event_code(event_name, script)
     if not script or type(script) ~= "string" or script == "" then

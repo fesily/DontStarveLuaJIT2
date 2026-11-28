@@ -96,7 +96,6 @@ function Surface.new(api, opts)
 		loaders = {},
 		envs = {},
 		bundles = {},
-		env_hooks = {},
 		roots = {},
 		env_owner = api.setmetatable({}, { __mode = "k" }),
 		compat = api.setmetatable({}, { __mode = "k" }),
@@ -646,15 +645,6 @@ end
 -- then the env either gets the LuaJIT access environment (a mod that declared
 -- `modinfo.luajit_compatible`) or the stock surface scrub (everyone else). This runs from the
 -- one InitializeModMain hook, before the engine executes the mod's own modmain.
--- Callbacks run after an env has been routed to its layer (grant or scrub), before the engine
--- executes that mod's modmain. External pack faces use this to load while the owner env is
--- known.
-function Surface:add_env_hook(fn)
-	if self.api.type(fn) == "function" then
-		self.env_hooks[#self.env_hooks + 1] = fn
-	end
-end
-
 function Surface:register_env(modname, env)
 	if not is_valid_modname(modname) or self.api.type(env) ~= "table" then
 		return false
@@ -674,12 +664,6 @@ function Surface:register_env(modname, env)
 		elseif self.has_luajit then
 			-- The classic VM has nothing to scrub for an ordinary mod.
 			result = self:scrub_env(env)
-		end
-	end
-	for index = 1, #self.env_hooks do
-		local ok, err = self.api.pcall(self.env_hooks[index], modname, env)
-		if not ok then
-			self.api.print("[luajit] env hook failed for " .. modname .. ": " .. self.api.tostring(err))
 		end
 	end
 	return result
@@ -757,12 +741,21 @@ function Surface:capture()
 		end
 		self.source_package = package_table
 		local function available(name)
-			if api.type(package_table) ~= "table" then
-				return false
+			if api.type(package_table) == "table" then
+				for _, map_name in api.pairs({"loaded", "preload"}) do
+					local map = package_table[map_name]
+					if api.type(map) == "table" and map[name] ~= nil then
+						return true
+					end
+				end
 			end
-			for _, map_name in api.pairs({"loaded", "preload"}) do
-				local map = package_table[map_name]
-				if api.type(map) == "table" and map[name] ~= nil then
+			-- LuaJIT answers `require("jit.opt")` from the `jit` table itself and keeps it in
+			-- neither package.loaded nor package.preload until the first require, so the map
+			-- probe alone would call the module absent in every VM that ships it.
+			local top, sub = name:match("^(%w+)%.(.+)$")
+			if top == "jit" then
+				local jit_table = self.modules.jit
+				if api.type(jit_table) == "table" and api.rawget(jit_table, sub) ~= nil then
 					return true
 				end
 			end

@@ -1,6 +1,7 @@
 #pragma once
 #include "config/InjectorHostConfig.hpp" // DS_INJECTOR_CXX_API
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -48,5 +49,14 @@ parse_modoverrides_enabled_names(const std::filesystem::path &path);
 // DS_LUAJIT_TEST_STEAM_ACCOUNT_ID, DS_LUAJIT_TEST_CLIENT_MODINDEX_PATH,
 // DS_LUAJIT_TEST_MODOVERRIDES_PATH, DS_LUAJIT_TEST_ENGINE_DEV_BUILD.
 DS_INJECTOR_CXX_API std::vector<EnabledDstMod> enumerate_enabled_dst_mods(bool is_client);
+
+// The one profile file that role's enablement came from (client modindex / server
+// modoverrides.lua). Empty when the role has no attributable owner. The same file
+// supplies the external packs' own configuration_options overrides.
+DS_INJECTOR_CXX_API std::filesystem::path enabled_mod_profile_path(bool is_client);
+
+// Steam account id this process attributes client profiles / mod config data to
+// (0 when no identity is available; always 0 in the host-static tests).
+DS_INJECTOR_CXX_API std::uint32_t enabled_mod_account_id();
 
 } // namespace ds::plugin

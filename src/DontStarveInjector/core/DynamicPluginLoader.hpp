@@ -9,13 +9,13 @@
 
 namespace ds::plugin {
 
-struct DynamicLoadReport {
-    std::vector<std::string> loaded_modules; // absolute paths
-    std::vector<std::string> skipped;        // path + reason short
-};
-
-// Loads plugin_* shared libraries from search dirs and invokes module init.
+// Maps plugin modules on demand and invokes each module's init once.
 // Successful module handles are retained for process lifetime (never FreeLibrary).
+//
+// The package plan belongs to PluginHost; this class only turns "activate this
+// package's native face now" into a mapping + registration transaction. A module is
+// therefore mapped exactly when the host reaches the package's first native phase,
+// never during a directory sweep.
 class DynamicPluginLoader {
 public:
     DynamicPluginLoader() = default;
@@ -25,20 +25,20 @@ public:
     DynamicPluginLoader(const DynamicPluginLoader &) = delete;
     DynamicPluginLoader &operator=(const DynamicPluginLoader &) = delete;
 
-    // is_client selects enabled-mod enumeration sources for external packs.
-    DynamicLoadReport load_all(PluginHost &host, bool is_client = true);
-    // Test seam: scan a single directory (built-in roots only).
-    DynamicLoadReport load_directory(PluginHost &host, const std::filesystem::path &dir);
+    // One-time startup preparation before any package activates: manager/manual drops
+    // from update_pending/, stale packaged-module pruning, deps/ materialization and
+    // the private DLL search roots. Idempotent.
+    void prepare_startup();
 
-    // Load one module path. `manifest` is the native projection the caller read
-    // from that package's modinfo.lua — the module itself carries no identity.
-    // Built-in callers pass the package directory name as `stem` and reserve it
-    // before the load (first root wins). External callers pass the C-computed stem
-    // and reserve it only after the registration transaction published.
+    // Maps one package's module and runs its registration window. `manifest` is the
+    // native projection the caller read from that package's modinfo.lua — the module
+    // itself carries no identity. On success `published_handle` (when non-null)
+    // receives the mapped handle, which stays valid for the process lifetime.
     // On failure returns false and sets skip_reason when non-null.
     bool load_module_path(PluginHost &host, const std::filesystem::path &path,
                           std::string_view stem, PluginManifest manifest, bool external,
-                          std::string *skip_reason = nullptr);
+                          std::string *skip_reason = nullptr,
+                          void **published_handle = nullptr);
 
     static std::vector<std::filesystem::path> default_search_dirs();
 

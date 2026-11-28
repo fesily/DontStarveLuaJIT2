@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -469,14 +470,24 @@ bool read_string_array(lua_State *L, int table, const char *field, bool allow_em
     return true;
 }
 
-// The gate has exactly one source: the package's own configuration_options rows. A
-// row with `host_gate = true|"all_of"` joins the all_of set, `host_gate = "any_of"`
-// the any_of set, and section rows carry no gate. No rows -> AlwaysOn. The Lua host
-// derives its rule from the same rows with the same semantics, so "turn this option
-// off" means the same thing on both faces.
-bool derive_host_gate_rule(lua_State *L, int env, OptionRule *rule, std::string *error) {
+// One pass over `configuration_options` produces both halves of the package's
+// option contract:
+//
+//   * the host gate (a row with `host_gate = true|"all_of"` joins the all_of set,
+//     `host_gate = "any_of"` the any_of set; section rows carry no gate; no rows ->
+//     AlwaysOn), shared with the Lua host so "turn this option off" means the same
+//     thing on both faces;
+//   * the scalar projection: `name`, a bool/number/string `default`, and the
+//     `options[].data` strings in declaration order as the allowed set. Non-string
+//     `data` adds nothing here: the client keeps its numeric-index interpretation
+//     for those rows.
+//
+// A gated row that has no scalar definition cannot be read by either host, so it is
+// a manifest error instead of a silently always-on gate.
+bool project_configuration_options(lua_State *L, int env, std::vector<OptionSchemaEntry> *schema,
+                                   OptionRule *rule, std::string *error) {
     if (!raw_field_table(L, env, "configuration_options")) {
-        return true; // no gated options: AlwaysOn
+        return true; // no rows: AlwaysOn, no options
     }
     const int rows = lua_gettop(L);
     const size_t len = lua_objlen(L, rows);
@@ -496,20 +507,74 @@ bool derive_host_gate_rule(lua_State *L, int env, OptionRule *rule, std::string 
         }
         std::string name;
         raw_field_string(L, row, "name", &name);
+
+        OptionSchemaEntry entry;
+        bool scalar = false;
+        if (!name.empty()) {
+            lua_pushliteral(L, "default");
+            lua_rawget(L, row);
+            switch (lua_type(L, -1)) {
+            case LUA_TBOOLEAN:
+                entry.type = ConfigValueType::Bool;
+                entry.default_value = ConfigValue::boolean(lua_toboolean(L, -1) != 0);
+                scalar = true;
+                break;
+            case LUA_TNUMBER:
+                entry.type = ConfigValueType::Number;
+                entry.default_value = ConfigValue::number(static_cast<double>(lua_tonumber(L, -1)));
+                scalar = true;
+                break;
+            case LUA_TSTRING: {
+                std::size_t size = 0;
+                const char *text = lua_tolstring(L, -1, &size);
+                entry.type = ConfigValueType::String;
+                entry.default_value = ConfigValue::string(std::string(text, size));
+                scalar = true;
+                break;
+            }
+            default:
+                break;
+            }
+            lua_pop(L, 1); // default
+        }
+        if (scalar && raw_field_table(L, row, "options")) {
+            const int options = lua_gettop(L);
+            const size_t count = lua_objlen(L, options);
+            for (size_t k = 1; k <= count; ++k) {
+                lua_rawgeti(L, options, static_cast<int>(k));
+                if (lua_type(L, -1) == LUA_TTABLE) {
+                    lua_pushliteral(L, "data");
+                    lua_rawget(L, -2);
+                    if (lua_type(L, -1) == LUA_TSTRING) {
+                        std::size_t size = 0;
+                        const char *text = lua_tolstring(L, -1, &size);
+                        entry.allowed.emplace_back(text, size);
+                    }
+                    lua_pop(L, 1); // data
+                }
+                lua_pop(L, 1); // choice
+            }
+            lua_pop(L, 1); // options
+        }
+
         lua_pushliteral(L, "host_gate");
         lua_rawget(L, row);
         const int gate = lua_gettop(L);
         if (!name.empty()) {
+            bool gated = false;
             if (lua_type(L, gate) == LUA_TBOOLEAN) {
                 if (lua_toboolean(L, gate) != 0) {
                     all_of.push_back(name);
+                    gated = true;
                 }
             } else if (lua_type(L, gate) == LUA_TSTRING) {
                 const char *text = lua_tostring(L, gate);
                 if (std::strcmp(text, "all_of") == 0) {
                     all_of.push_back(name);
+                    gated = true;
                 } else if (std::strcmp(text, "any_of") == 0) {
                     any_of.push_back(name);
+                    gated = true;
                 } else {
                     lua_pop(L, 3);
                     *error = std::string{"host_gate: unknown value '"} + text + "' on row '" +
@@ -517,8 +582,25 @@ bool derive_host_gate_rule(lua_State *L, int env, OptionRule *rule, std::string 
                     return false;
                 }
             }
+            if (gated && !scalar) {
+                lua_pop(L, 3);
+                *error = "host_gate: row '" + name + "' has no scalar default";
+                return false;
+            }
         }
         lua_pop(L, 1); // gate
+
+        if (scalar) {
+            for (const auto &seen : *schema) {
+                if (seen.key == name) {
+                    lua_pop(L, 2);
+                    *error = "configuration_options: duplicate option '" + name + "'";
+                    return false;
+                }
+            }
+            entry.key = name;
+            schema->push_back(std::move(entry));
+        }
         lua_pop(L, 1); // row
     }
     lua_pop(L, 1); // configuration_options
@@ -536,60 +618,169 @@ bool derive_host_gate_rule(lua_State *L, int env, OptionRule *rule, std::string 
     return true;
 }
 
-// `phases` is one list for both hosts: the Lua host runs the Lua phases it
-// implements, the native host runs EarlyNative. A name neither host implements is a
-// typo, not a silent no-op.
-bool read_phases(lua_State *L, int env, PluginPhase *out, std::string *error) {
+PluginPhase phase_from_name(std::string_view name) {
+    if (name == "EarlyNative") {
+        return PluginPhase::EarlyNative;
+    }
+    if (name == "AfterLuaBridge") {
+        return PluginPhase::AfterLuaBridge;
+    }
+    if (name == "AfterModMain") {
+        return PluginPhase::AfterModMain;
+    }
+    if (name == "OnDemand") {
+        return PluginPhase::OnDemand;
+    }
+    return PluginPhase::None;
+}
+
+// `phases` is one list for both hosts. A bare name leaves the face to the package
+// layout (resolve_phase_plan); a table entry states the faces explicitly:
+//   { phase = "AfterLuaBridge", native = true, lua = true }
+// A name no host implements is a typo, not a silent no-op, and one phase may not
+// be declared twice.
+bool read_phase_decls(lua_State *L, int env, std::vector<PluginPhaseDecl> *out,
+                      std::string *error) {
     lua_pushliteral(L, "phases");
     lua_rawget(L, env);
     const int value = lua_gettop(L);
-    std::vector<std::string> names;
-    if (lua_type(L, value) == LUA_TSTRING) {
-        names.emplace_back(lua_tostring(L, value));
-    } else if (lua_type(L, value) == LUA_TTABLE) {
-        const size_t len = lua_objlen(L, value);
-        for (size_t i = 1; i <= len; ++i) {
-            lua_rawgeti(L, value, static_cast<int>(i));
-            if (lua_type(L, -1) != LUA_TSTRING) {
-                lua_pop(L, 2);
-                *error = "phases: expected an array of phase names";
+    std::vector<PluginPhaseDecl> decls;
+    auto append = [&](PluginPhase phase, PluginFace faces) -> bool {
+        for (const auto &decl : decls) {
+            if (decl.phase == phase) {
+                *error = std::string{"phases: duplicate phase '"} + plugin_phase_name(phase) + "'";
                 return false;
             }
-            names.emplace_back(lua_tostring(L, -1));
-            lua_pop(L, 1);
         }
-        if (names.empty()) {
+        decls.push_back(PluginPhaseDecl{phase, faces});
+        return true;
+    };
+
+    if (lua_type(L, value) == LUA_TSTRING) {
+        const char *text = lua_tostring(L, value);
+        const PluginPhase phase = phase_from_name(text);
+        if (phase == PluginPhase::None) {
+            lua_pop(L, 1);
+            *error = std::string{"phases: unknown phase '"} + text + "'";
+            return false;
+        }
+        (void)append(phase, PluginFace::Unspecified);
+    } else if (lua_type(L, value) == LUA_TTABLE) {
+        const size_t len = lua_objlen(L, value);
+        if (len == 0) {
             lua_pop(L, 1);
             *error = "phases: empty phase list";
             return false;
         }
+        for (size_t i = 1; i <= len; ++i) {
+            lua_rawgeti(L, value, static_cast<int>(i));
+            if (lua_type(L, -1) == LUA_TSTRING) {
+                const char *text = lua_tostring(L, -1);
+                const PluginPhase phase = phase_from_name(text);
+                lua_pop(L, 1);
+                if (phase == PluginPhase::None) {
+                    lua_pop(L, 1);
+                    *error = std::string{"phases: unknown phase '"} + text + "'";
+                    return false;
+                }
+                if (!append(phase, PluginFace::Unspecified)) {
+                    lua_pop(L, 1);
+                    return false;
+                }
+                continue;
+            }
+            if (lua_type(L, -1) != LUA_TTABLE) {
+                lua_pop(L, 2);
+                *error = "phases: expected a phase name or { phase = ..., native/lua = ... }";
+                return false;
+            }
+            const int entry = lua_gettop(L);
+            std::string name;
+            if (!raw_field_string(L, entry, "phase", &name) || name.empty()) {
+                lua_pop(L, 2);
+                *error = "phases: entry without a phase name";
+                return false;
+            }
+            const PluginPhase phase = phase_from_name(name);
+            if (phase == PluginPhase::None) {
+                lua_pop(L, 2);
+                *error = std::string{"phases: unknown phase '"} + name + "'";
+                return false;
+            }
+            bool native_want = false;
+            bool lua_want = false;
+            (void)raw_field_bool(L, entry, "native", &native_want);
+            (void)raw_field_bool(L, entry, "lua", &lua_want);
+            lua_pop(L, 1); // entry
+            if (!native_want && !lua_want) {
+                lua_pop(L, 1);
+                *error = "phases." + name + ": entry selects no face (native/lua)";
+                return false;
+            }
+            const auto faces = static_cast<PluginFace>((native_want ? 1u : 0u) | (lua_want ? 2u : 0u));
+            if (!append(phase, faces)) {
+                lua_pop(L, 1);
+                return false;
+            }
+        }
     } else if (lua_type(L, value) == LUA_TNIL) {
         lua_pop(L, 1);
-        *out = PluginPhase::AfterModMain; // Lua-host default
+        // Lua-host default: the state phase every package runs.
+        out->assign(1, PluginPhaseDecl{PluginPhase::AfterModMain, PluginFace::Unspecified});
         return true;
     } else {
         lua_pop(L, 1);
-        *error = "phases: expected a phase name or an array of phase names";
+        *error = "phases: expected a phase name or an array of phase entries";
         return false;
     }
     lua_pop(L, 1);
+    *out = std::move(decls);
+    return true;
+}
 
-    uint32_t mask = 0;
-    for (const auto &name : names) {
-        if (name == "EarlyNative") {
-            mask |= static_cast<uint32_t>(PluginPhase::EarlyNative);
-        } else if (name == "AfterLuaBridge") {
-            mask |= static_cast<uint32_t>(PluginPhase::AfterLuaBridge);
-        } else if (name == "AfterModMain") {
-            mask |= static_cast<uint32_t>(PluginPhase::AfterModMain);
-        } else if (name == "OnDemand") {
-            mask |= static_cast<uint32_t>(PluginPhase::OnDemand);
-        } else {
-            *error = "phases: unknown phase '" + name + "'";
-            return false;
-        }
+// One finite priority for both faces; a package with a native face additionally
+// has to be an integer (checked where the native projection is built).
+bool read_priority(lua_State *L, int env, double *out, std::string *error) {
+    lua_pushliteral(L, "priority");
+    lua_rawget(L, env);
+    const int type = lua_type(L, -1);
+    if (type == LUA_TNIL) {
+        lua_pop(L, 1);
+        *out = 100.0;
+        return true;
     }
-    *out = static_cast<PluginPhase>(mask);
+    if (type != LUA_TNUMBER) {
+        lua_pop(L, 1);
+        *error = "priority: expected a number";
+        return false;
+    }
+    const double value = static_cast<double>(lua_tonumber(L, -1));
+    lua_pop(L, 1);
+    if (!std::isfinite(value)) {
+        *error = "priority: not a finite number";
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+// `when` / `can_load` are Lua predicates. The native side only validates their
+// type and records their presence: the state-phase runner restores the closures
+// from the manifest source in the game VM.
+bool read_predicate_field(lua_State *L, int env, const char *field, bool *present,
+                          std::string *error) {
+    lua_pushstring(L, field);
+    lua_rawget(L, env);
+    const int type = lua_type(L, -1);
+    lua_pop(L, 1);
+    if (type == LUA_TNIL) {
+        return true;
+    }
+    if (type != LUA_TFUNCTION) {
+        *error = std::string{field} + ": expected a function";
+        return false;
+    }
+    *present = true;
     return true;
 }
 
@@ -623,6 +814,8 @@ bool read_requires(lua_State *L, int env, PluginRequires *out, std::string *erro
             out->is_windows = want ? 1 : 0;
         } else if (std::strcmp(key, "has_luajit") == 0) {
             out->has_luajit = want ? 1 : 0;
+        } else if (std::strcmp(key, "is_mastersim") == 0) {
+            out->is_mastersim = want ? 1 : 0;
         } else {
             lua_pop(L, 3);
             *error = std::string{"requires: unknown key '"} + key + "'";
@@ -639,59 +832,33 @@ bool read_requires(lua_State *L, int env, PluginRequires *out, std::string *erro
     return true;
 }
 
-// Fills `man` for a package that ships a module. Everything the two hosts share is
-// read from the TOP LEVEL (`phases`, `priority`, `support_reload`, `requires`, the
-// gate rows, and the Lua id space of `depends`); `native` keeps only what has no Lua
-// counterpart — the native id space of the dependency lists and the service
-// requirements.
-bool read_native_face(lua_State *L, int env, int native_table, const std::string &plugin_id,
-                      const std::string &version, PluginManifest *man, std::string *error) {
-    man->id = plugin_id;
-    man->version = version;
-
-    if (!read_phases(L, env, &man->phases, error)) {
-        return false;
-    }
-    if (!has_phase(man->phases, PluginPhase::EarlyNative)) {
-        *error = "phases: a package with a module needs \"EarlyNative\"";
-        return false;
-    }
+// Fills `man` for a package that ships a module. Everything the two hosts share
+// (`phases`, `priority`, `support_reload`, `requires`, the gate rows, and the
+// package id space of `depends`/`soft_depends`/`conflicts`) was read from the TOP
+// LEVEL by the caller; `native` keeps only what has no Lua counterpart — the native
+// id space of the dependency lists and the service requirements.
+bool read_native_face(lua_State *L, int native_table, const PluginModinfo &info,
+                      PluginManifest *man, std::string *error) {
+    man->id = info.plugin_id;
+    man->version = info.version;
+    man->phases = declared_phase_mask(info);
+    man->support_reload = info.support_reload;
+    man->role = info.role;
+    man->options = info.options;
 
     // One priority for both faces. A value the native host cannot order
     // (`2e53`, 1.5, ...) is a manifest error, not a silent 100.
-    lua_pushliteral(L, "priority");
-    lua_rawget(L, env);
-    if (lua_type(L, -1) == LUA_TNIL) {
-        man->priority = 100;
-    } else if (lua_type(L, -1) == LUA_TNUMBER) {
-        const double value = static_cast<double>(lua_tonumber(L, -1));
-        const int truncated = static_cast<int>(value);
-        if (static_cast<double>(truncated) != value ||
-            value < static_cast<double>(std::numeric_limits<int>::min()) ||
-            value > static_cast<double>(std::numeric_limits<int>::max())) {
-            lua_pop(L, 1);
-            *error = "priority: not an integer (a package with a module must be orderable)";
-            return false;
-        }
-        man->priority = truncated;
-    } else {
-        lua_pop(L, 1);
-        *error = "priority: expected a number";
+    const int truncated = static_cast<int>(info.priority);
+    if (static_cast<double>(truncated) != info.priority ||
+        info.priority < static_cast<double>(std::numeric_limits<int>::min()) ||
+        info.priority > static_cast<double>(std::numeric_limits<int>::max())) {
+        *error = "priority: not an integer (a package with a module must be orderable)";
         return false;
     }
-    lua_pop(L, 1);
+    man->priority = truncated;
 
-    bool reload = false;
-    man->support_reload = raw_field_bool(L, env, "support_reload", &reload) && reload;
-    if (!read_requires(L, env, &man->role, error)) {
-        return false;
-    }
-    if (!derive_host_gate_rule(L, env, &man->options, error)) {
-        return false;
-    }
-
-    // The native id space of the dependency lists (the top-level lists name Lua
-    // plugins; see PluginModinfo::requires_lua_*).
+    // The native id space of the dependency lists (the top-level lists name
+    // packages; see PluginModinfo::depends).
     if (!read_string_array(L, native_table, "depends", false, &man->depends, error,
                            "native") ||
         !read_string_array(L, native_table, "soft_depends", false, &man->soft_depends, error,
@@ -757,12 +924,50 @@ PluginModinfo parse_plugin_modinfo_bytes(std::string_view bytes, std::string_vie
             }
             return out;
         }
+        // A package carries the whole shared projection: the id spaces, the phase
+        // declarations, one priority, the gate rows and their scalar values, and the
+        // predicates the state phases will run. Plain DST mods stop above.
+        out.source_bytes.assign(strip_bom(bytes));
+        if (!read_string_array(L, chunk.env, "conflicts", false, &out.conflicts,
+                               &out.parse_error) ||
+            !read_phase_decls(L, chunk.env, &out.phase_decls, &out.parse_error) ||
+            !read_priority(L, chunk.env, &out.priority, &out.parse_error) ||
+            !read_requires(L, chunk.env, &out.role, &out.parse_error) ||
+            !project_configuration_options(L, chunk.env, &out.configuration, &out.options,
+                                           &out.parse_error) ||
+            !read_predicate_field(L, chunk.env, "when", &out.has_when, &out.parse_error) ||
+            !read_predicate_field(L, chunk.env, "can_load", &out.has_can_load,
+                                  &out.parse_error)) {
+            if (declares_native) {
+                lua_pop(L, 1);
+            }
+            return out;
+        }
+        bool reload = false;
+        out.support_reload = raw_field_bool(L, chunk.env, "support_reload", &reload) && reload;
+        // `is_mastersim` reads TheWorld, which only exists at a state phase: a
+        // process-only package would carry a condition nothing ever evaluates.
+        if (out.role.constrains_state_phase()) {
+            bool state_phase = false;
+            for (const auto &decl : out.phase_decls) {
+                if (decl.phase != PluginPhase::EarlyNative) {
+                    state_phase = true;
+                    break;
+                }
+            }
+            if (!state_phase) {
+                out.parse_error = "requires.is_mastersim: no state phase evaluates it";
+                if (declares_native) {
+                    lua_pop(L, 1);
+                }
+                return out;
+            }
+        }
     }
     if (declares_native) {
         PluginManifest man;
         std::string parse_error;
-        const bool ok = read_native_face(L, chunk.env, lua_gettop(L), out.plugin_id, out.version,
-                                         &man, &parse_error);
+        const bool ok = read_native_face(L, lua_gettop(L), out, &man, &parse_error);
         lua_pop(L, 1);
         if (!ok) {
             out.parse_error = parse_error;
@@ -773,6 +978,101 @@ PluginModinfo parse_plugin_modinfo_bytes(std::string_view bytes, std::string_vie
 
     out.ok = true;
     return out;
+}
+
+const char *plugin_phase_name(PluginPhase phase) {
+    switch (phase) {
+    case PluginPhase::EarlyNative:
+        return "EarlyNative";
+    case PluginPhase::AfterLuaBridge:
+        return "AfterLuaBridge";
+    case PluginPhase::AfterModMain:
+        return "AfterModMain";
+    case PluginPhase::OnDemand:
+        return "OnDemand";
+    case PluginPhase::None:
+    default:
+        return "None";
+    }
+}
+
+bool resolve_phase_plan(PluginModinfo *info, bool has_lua_entry, bool has_module) {
+    if (info == nullptr) {
+        return false;
+    }
+    info->phase_plan.clear();
+    info->native_pruned = false;
+    info->plan_error.clear();
+    if (!info->ok) {
+        return false;
+    }
+
+    const bool declares_native = info->native.has_value();
+    auto reject = [info](std::string message) {
+        info->phase_plan.clear();
+        info->plan_error = std::move(message);
+        return false;
+    };
+
+    for (const auto &decl : info->phase_decls) {
+        const char *name = plugin_phase_name(decl.phase);
+        const bool explicit_faces = decl.faces != PluginFace::Unspecified;
+        bool native = explicit_faces ? face_has(decl.faces, PluginFace::Native)
+                                     : decl.phase == PluginPhase::EarlyNative;
+        bool lua = explicit_faces && face_has(decl.faces, PluginFace::Lua);
+
+        if (decl.phase == PluginPhase::EarlyNative) {
+            // A process phase runs before any Lua state exists.
+            if (lua || (explicit_faces && !native)) {
+                return reject(std::string{"phases."} + name + ": no Lua face");
+            }
+        } else if (!explicit_faces) {
+            // A bare name means "this package's face": the Lua entry when it has
+            // one, the native module when that is all it ships.
+            if (has_lua_entry) {
+                lua = true;
+            } else if (declares_native && has_module) {
+                native = true;
+            } else {
+                return reject(std::string{"phases."} + name +
+                              ": no executable face (no Lua entry, no module for this platform)");
+            }
+        }
+
+        if (native && !declares_native) {
+            return reject(std::string{"phases."} + name + ": native face without a native manifest");
+        }
+        if (lua && !has_lua_entry) {
+            return reject(std::string{"phases."} + name + ": lua face without a Lua entry");
+        }
+        if (native && !has_module) {
+            // Declared for this platform but the package ships no module here: the
+            // native face is cut from the plan, the Lua faces still run.
+            native = false;
+            info->native_pruned = true;
+        }
+        if (!native && !lua) {
+            continue; // a pruned native-only phase
+        }
+        info->phase_plan.push_back(PluginPhasePlan{decl.phase, native, lua});
+    }
+
+    if (declares_native && has_module && native_phase_mask(*info) == PluginPhase::None) {
+        return reject("phases: a package with a module needs a native phase");
+    }
+    if (info->role.constrains_state_phase()) {
+        bool state_phase = false;
+        for (const auto &row : info->phase_plan) {
+            if (row.phase != PluginPhase::EarlyNative && (row.native || row.lua)) {
+                state_phase = true;
+                break;
+            }
+        }
+        if (!state_phase) {
+            return reject("requires.is_mastersim: no state phase evaluates it");
+        }
+    }
+    return true;
 }
 
 PluginModinfo parse_plugin_modinfo(const std::filesystem::path &modinfo_path) {

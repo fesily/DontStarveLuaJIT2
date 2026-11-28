@@ -263,7 +263,7 @@ def generate_partial(args: argparse.Namespace) -> int:
         "repo": args.repo,
         "release_tag": args.release_tag,
         "mod_version": args.mod_version,
-        "abi_version": abi_version or "2",
+        "abi_version": abi_version or "3",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platform": platform,
         "plugins": plugins,

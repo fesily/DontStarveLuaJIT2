@@ -49,21 +49,7 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
     if (!host) {
         return false;
     }
-    OptionSchemaEntry e;
-    e.key = std::string{ds::config::keys::kEnableLagCompensation};
-    e.type = ConfigValueType::Bool;
-    e.default_value = ConfigValue::boolean(false);
-    e.allowed_sources =
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::ModinfoDefault) |
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::SaveFile) |
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::EnvOrCmd);
-    if (!host->register_option_schema(std::move(e))) {
-        std::fprintf(stderr, "[plugin_sim_lagcomp] schema conflict %s\n",
-                     std::string{ds::config::keys::kEnableLagCompensation}.c_str());
-        return false;
-    }
-
-        (void) host->register_game_injector_export("DS_LUAJIT_entity_get_raw_ptr", &DS_LUAJIT_entity_get_raw_ptr);
+    (void) host->register_game_injector_export("DS_LUAJIT_entity_get_raw_ptr", &DS_LUAJIT_entity_get_raw_ptr);
     host->register_plugin(&g_sim_lagcomp);
     std::fprintf(stderr, "[plugin_sim_lagcomp] module init registered sim.lagcomp\n");
     return true;

@@ -75,14 +75,15 @@ struct ResolvedConfig {
         return std::string_view{it->second.s};
     }
 };
-// L0 cascade cache filled by ensure_resolved() / refresh_cascade_after_plugins.
+// L0 cascade cache filled by ensure_resolved() / refresh_cascade_for_plugins.
 // Null before first resolve. Host / L0 hot path consume current() / ensure_resolved().
 DS_INJECTOR_CXX_API const ResolvedConfig *current();
 DS_INJECTOR_CXX_API const ResolvedConfig *ensure_resolved();
 
-// After DynamicPluginLoader module_init has registered late keys (VM/business),
-// merge host schema into cascade schema and re-resolve so save/env apply to them.
-// Overwrites g_resolved_config (OB-S2).
-DS_INJECTOR_CXX_API void refresh_cascade_after_plugins(
-    const ds::plugin::ConfigSchemaRegistry &host_schema);
+// Re-resolves the cascade against a complete schema: the preset keys (L0 identity,
+// the VM trio, AngleBackend) plus every installed package's scalar option rows parsed
+// from its own modinfo.lua. Module init no longer contributes keys, so this can run
+// before any module is mapped. Overwrites g_resolved_config (OB-S2).
+DS_INJECTOR_CXX_API void refresh_cascade_for_plugins(
+    const ds::plugin::ConfigSchemaRegistry &schema);
 } // namespace ds::config

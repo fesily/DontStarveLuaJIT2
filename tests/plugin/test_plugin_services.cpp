@@ -62,7 +62,8 @@ TEST_CASE("test_plugin_services/all") {
         host.end_module_registration();
         REQUIRE_FALSE(host.register_service("test.hello", &hello));
         REQUIRE_EQ(kHello.request(), nullptr);
-        host.begin_module_registration(window_manifest("test.hello.module"), false);
+        REQUIRE(host.register_test_package(window_manifest("test.hello.module")));
+        REQUIRE(host.begin_module_registration(window_manifest("test.hello.module"), false));
         REQUIRE(host.register_service("test.hello", &hello));
         REQUIRE_NE(kHello.request(), nullptr);
         REQUIRE_EQ(kHello.request()()[0], 'o');
@@ -96,45 +97,32 @@ struct ExternalWindowPlugin final : ds::plugin::IPlugin {
     void unload(ds::plugin::PluginContext &) override {}
 };
 
-ds::plugin::OptionSchemaEntry bool_schema(const char *key) {
-    ds::plugin::OptionSchemaEntry entry;
-    entry.key = key;
-    entry.type = ds::plugin::ConfigValueType::Bool;
-    entry.default_value = ds::plugin::ConfigValue::boolean(false);
-    return entry;
-}
-
 } // namespace
 
 TEST_CASE("test_plugin_services/external_window_is_invisible_until_publish") {
     ds::plugin::PluginHost host;
-    REQUIRE(host.register_option_schema(bool_schema("test.preexisting")));
-    const auto *pre_before = host.option_schema().find("test.preexisting");
-    REQUIRE_NE(pre_before, nullptr);
-
     ExternalWindowPlugin plugin;
+    REQUIRE(host.register_test_package(window_manifest("ext.staged")));
     host.begin_module_registration(window_manifest("ext.staged"), true);
     REQUIRE(host.register_service("test.ext_window_service", &add_one));
     REQUIRE(host.register_game_injector_export("test.ext_window_export", &add_one));
-    REQUIRE(host.register_option_schema(bool_schema("test.ext_window_key")));
     host.register_plugin(&plugin);
 
     // Nothing is published before the transaction commits.
     REQUIRE_EQ(ds::plugin::lookup_service("test.ext_window_service"), nullptr);
     REQUIRE_FALSE(ds::plugin::game_injector_export_exists("test.ext_window_export"));
-    REQUIRE_EQ(host.option_schema().find("test.ext_window_key"), nullptr);
 
     host.end_module_registration();
     REQUIRE(host.publish_module_registration());
     REQUIRE_NE(ds::plugin::lookup_service("test.ext_window_service"), nullptr);
     REQUIRE(ds::plugin::game_injector_export_exists("test.ext_window_export"));
-    REQUIRE_NE(host.option_schema().find("test.ext_window_key"), nullptr);
 
     ds::plugin::ConfigView cfg;
     cfg["A"] = ds::plugin::ConfigValue::boolean(true);
     ds::plugin::PluginContext ctx;
     ctx.is_client = true;
-    const auto resolved = host.resolve(cfg, ctx);
+    host.set_startup_config_for_test(cfg);
+    auto resolved = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
     bool enabled = false;
     for (const auto &id : resolved.enabled) {
         enabled = enabled || id == "ext.staged";
@@ -142,28 +130,34 @@ TEST_CASE("test_plugin_services/external_window_is_invisible_until_publish") {
     REQUIRE(enabled);
 }
 
-TEST_CASE("test_plugin_services/external_window_conflict_never_removes_existing_schema") {
+TEST_CASE("test_plugin_services/external_window_conflict_never_removes_existing_service") {
     ds::plugin::PluginHost host;
-    REQUIRE(host.register_option_schema(bool_schema("test.shared_key")));
-    REQUIRE_NE(host.option_schema().find("test.shared_key"), nullptr);
+    // A service the process already published (e.g. this mod's own early native
+    // registration) must survive a rejected external window untouched.
+    REQUIRE(ds::plugin::register_service("test.shared_service", &add_one));
 
     ExternalWindowPlugin plugin;
+    REQUIRE(host.register_test_package(window_manifest("ext.rejected")));
     host.begin_module_registration(window_manifest("ext.rejected"), true);
-    // Registering an identical key is still a conflict: this window did not
+    // Registering a name that already exists is a conflict: this window did not
     // create the entry and must not be able to remove it on rollback.
-    REQUIRE_FALSE(host.register_option_schema(bool_schema("test.shared_key")));
+    REQUIRE_FALSE(host.register_service("test.shared_service", &add_one));
     REQUIRE(host.register_service("test.rejected_window_service", &add_one));
     host.register_plugin(&plugin);
     host.end_module_registration();
     REQUIRE_FALSE(host.publish_module_registration());
 
-    REQUIRE_NE(host.option_schema().find("test.shared_key"), nullptr);
+    REQUIRE_NE(ds::plugin::lookup_service("test.shared_service"), nullptr);
     REQUIRE_EQ(ds::plugin::lookup_service("test.rejected_window_service"), nullptr);
+    (void)ds::plugin::unregister_service("test.shared_service");
 
+    // The package stays in the plan but never gets an object: when its phase runs, the
+    // activation fails and nothing it declared is reachable.
     ds::plugin::ConfigView cfg;
     ds::plugin::PluginContext ctx;
-    const auto resolved = host.resolve(cfg, ctx);
-    for (const auto &id : resolved.enabled) {
-        REQUIRE(id != "ext.rejected");
-    }
+    host.set_startup_config_for_test(cfg);
+    (void)host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    const auto lr = host.dispatch_lua_phase(ds::plugin::PluginPhase::AfterModMain, nullptr, 1);
+    REQUIRE(lr.loaded_order.empty());
+    REQUIRE_EQ(ds::plugin::lookup_service("test.rejected_window_service"), nullptr);
 }

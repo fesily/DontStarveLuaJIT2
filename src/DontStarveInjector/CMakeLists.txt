@@ -40,7 +40,6 @@ set(SOURCES
         config/sources/ModOverridesSource.cpp
         config/sources/EnvOrCmdSource.cpp
         config/sources/SaveParse.cpp
-        core/RegisterBuiltinPlugins.cpp
         core/PluginConfigBridge.cpp
         core/DynamicPluginLoader.cpp
         core/PluginPath.cpp
@@ -48,6 +47,8 @@ set(SOURCES
         core/PluginProcessLock.cpp
         core/CoreVmBootstrap.cpp
         core/PluginModinfo.cpp
+        core/PluginPackages.cpp
+        core/ExternalOwnerConfig.cpp
         core/ExternalPackFs.cpp
         core/ExternalPluginAdmission.cpp
         core/ExternalPluginDiscovery.cpp

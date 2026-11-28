@@ -8,17 +8,19 @@
 -- frostxx/encrypted kleiloadlua wrapper stays the only loader chain.
 
 local function get_config(ctx, key)
+    local value
     local config = ctx and ctx.config
     if type(config) == "function" then
-        return config(key)
+        value = config(key)
+    elseif type(config) == "table" then
+        value = config[key]
     end
-    if type(config) == "table" then
-        return config[key]
+    -- The projected view may only carry this state's keys; the installer env binds
+    -- GetModConfigData for a built-in package, so fall through for the rest.
+    if value == nil and type(GetModConfigData) == "function" then
+        value = GetModConfigData(key)
     end
-    if type(GetModConfigData) == "function" then
-        return GetModConfigData(key)
-    end
-    return nil
+    return value
 end
 
 local function table_hmask(tab)

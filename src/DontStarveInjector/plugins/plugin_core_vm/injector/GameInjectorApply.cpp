@@ -1,3 +1,4 @@
+#include "GameInjectorApply.hpp"
 #include "GameLua.hpp"
 #include "core/GameInjectorLuaRegistry.hpp"
 
@@ -226,17 +227,22 @@ static int generic_trampoline(lua_State *L) {
 namespace ds::core_vm {
 
 void apply_game_injector_exports(lua_State *L, int table_idx) {
+    (void)apply_game_injector_exports_from(L, table_idx, 0);
+}
+
+std::size_t apply_game_injector_exports_from(lua_State *L, int table_idx, std::size_t start) {
     auto &api = GetGameLuaContext().api;
     table_idx = api._lua_absindex(L, table_idx);
 
     const int n = ds_copy_game_injector_exports(nullptr, 0);
     if (n <= 0) {
-        return;
+        return start;
     }
     std::vector<ds::plugin::GameInjectorExport> exports(static_cast<size_t>(n));
     ds_copy_game_injector_exports(exports.data(), n);
 
-    for (const auto &e : exports) {
+    for (std::size_t i = start; i < exports.size(); ++i) {
+        const auto &e = exports[i];
         if (!e.name || !e.fn || e.ntypes < 1) {
             continue;
         }
@@ -255,6 +261,7 @@ void apply_game_injector_exports(lua_State *L, int table_idx) {
         api._lua_pushcclosure(L, &generic_trampoline, 2);
         api._lua_setfield(L, table_idx, e.name);
     }
+    return exports.size();
 }
 
 } // namespace ds::core_vm

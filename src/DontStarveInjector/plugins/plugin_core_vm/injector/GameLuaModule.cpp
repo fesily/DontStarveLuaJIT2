@@ -1217,19 +1217,6 @@ DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_mod_version();
 
 #include "injector/GameInjectorApply.hpp"
 
-// Lua-face package discovery. The registry in Mod/plugins/init.lua used to be a
-// hand-written stem list; DST's Lua sandbox has no directory listing, so the
-// plugin set could drift from what is actually installed (a Windows-only package
-// listed on Linux aborted the whole chunk on a missing modinfo.lua). This export
-// answers "which package dirs under <plugins>/ carry modinfo.lua" from the same
-// filesystem the native loader scans, so Lua never references an absent package.
-// sol2 pushes a bare std::vector as a container *userdata*, so the caller in
-// Mod/plugins/init.lua would see userdata instead of a table and disable every
-// plugin; sol::as_table converts it to a 1-based sequence table.
-static sol::as_table_t<std::vector<std::string>> game_injector_list_plugin_packages(const std::string &plugins_dir) {
-    return sol::as_table(ds::plugin::list_installed_plugin_packages(plugins_dir));
-}
-
 // The single native root the loader uses. The Lua registry lists packages from
 // it and must read their files from the same tree: MODROOT is an engine path
 // (UGC mapping) and may name another install when the Injector is overridden.
@@ -1292,7 +1279,6 @@ int luaopen_GameInjector(lua_State* L) {
     module.set_function("DS_LUAJIT_get_vm_type_name", &DS_LUAJIT_get_vm_type_name);
     module.set_function("DS_LUAJIT_update", &DS_LUAJIT_update);
     module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
-    module.set_function("DS_LUAJIT_list_plugin_packages", &game_injector_list_plugin_packages);
     module.set_function("DS_LUAJIT_plugin_root", &game_injector_plugin_root);
     module.set_function("DS_LUAJIT_readfile_abs", &game_injector_readfile_abs);
 

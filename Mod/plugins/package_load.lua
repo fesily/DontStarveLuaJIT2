@@ -1,70 +1,61 @@
 -- Mod/plugins/package_load.lua
--- Thin package loader: DST-like modinfo sandbox + modmain modimport rebind.
--- Not a second PluginHost.
+--
+-- The ONE Lua entry runner. The injector's C++ host owns the package plan, the
+-- execution order, the declared gates and the resolved configuration; this chunk
+-- only replays one package's Lua face inside the current state:
+--
+--   1. bind the reviewed manifest block in a controlled manifest env and take the
+--      package's `can_load` / `when` closures from it (upvalues intact);
+--   2. evaluate `can_load(ctx)`, then `when(ctx)` under protected calls — either one
+--      saying false means "not for this state", not a failure;
+--   3. run the package's entry file (`modmain.lua` built-in, `plugin_main.lua`
+--      external) in a package env built on the parent env the host handed us.
+--
+-- `Mod/modmain.lua` belongs to DST and is never run here.
 
 local M = {}
-M.last_modinfo_env = nil
 
-local ENGINE_HARD = { "name", "description", "author", "version", "api_version" }
-local ENGINE_COMPAT = { "dst_compatible", "dont_starve_compatible", "reign_of_giants_compatible" }
-local ENGINE_ROLE = { "client_only_mod", "server_only_mod", "all_clients_require_mod" }
+-- A DST mod env runs under scripts/strict.lua: a bare read of an undeclared name
+-- raises instead of returning nil. The runner only ever asks "does this env provide
+-- it?", so every parent read is raw-first and error-tolerant.
+local function safe_get(env, key)
+    if type(env) ~= "table" then
+        return nil
+    end
+    local ok_raw, raw = pcall(rawget, env, key)
+    if ok_raw and raw ~= nil then
+        return raw
+    end
+    local ok, value = pcall(function() return env[key] end)
+    if ok then
+        return value
+    end
+    return nil
+end
 
-local function is_nil(v) return v == nil end
-
--- One manifest contract for both kinds of package. Every package is a plugin, so
--- the shared identity (non-empty plugin_id + version) is always required; an
--- external pack additionally carries the DST-visible marker and must match the
--- identity C admission already resolved, and validates its own engine fields.
-function M.validate_modinfo(env, expected_plugin_id)
-    local external = type(expected_plugin_id) == "string" and expected_plugin_id ~= ""
-    local id = rawget(env, "plugin_id")
-    if type(id) ~= "string" or id == "" then
-        return false, "missing plugin_id"
+local function compile(source, chunkname, env)
+    local loader = loadstring or load
+    local chunk, err = loader(source, chunkname)
+    if type(chunk) ~= "function" then
+        return nil, tostring(err)
     end
-    local version = rawget(env, "version")
-    if type(version) ~= "string" or version == "" then
-        return false, "missing version"
+    if env ~= nil then
+        setfenv(chunk, env)
     end
-    if not external then
-        return true
-    end
-    if rawget(env, "luajit_plugin_pack") ~= true then
-        return false, "luajit_plugin_pack must be boolean true"
-    end
-    if id ~= expected_plugin_id then
-        return false, "plugin_id mismatch (expected " .. expected_plugin_id .. ", got " .. id .. ")"
-    end
-    -- DST owns its own display/compat/role fields; check them here because this is
-    -- the same file the engine reads as the pack's manifest.
-    for _, k in ipairs(ENGINE_HARD) do
-        if is_nil(env[k]) then
-            return false, "missing engine field: " .. k
-        end
-    end
-    for _, k in ipairs(ENGINE_COMPAT) do
-        if is_nil(env[k]) then
-            return false, "missing explicit compat field: " .. k
-        end
-    end
-    for _, k in ipairs(ENGINE_ROLE) do
-        if is_nil(env[k]) then
-            return false, "missing role field: " .. k
-        end
-    end
-    if env.client_only_mod and env.all_clients_require_mod then
-        return false, "client_only_mod and all_clients_require_mod are mutually exclusive"
-    end
-    return true
+    return chunk
 end
 
 local function default_choose_translation(tbl)
-    if type(tbl) ~= "table" then return tbl end
+    if type(tbl) ~= "table" then
+        return tbl
+    end
     return tbl[1]
 end
 
-local function make_modinfo_env(stem, package_root, extras)
-    extras = extras or {}
-    local locale = extras.locale or ""
+-- The manifest helpers a package's modinfo.lua may use. The C++ side already parsed
+-- the same block; this env exists so the predicates keep their own upvalues.
+local function make_manifest_env(descriptor)
+    local locale = ""
     local function translate(t)
         if type(t) ~= "table" then
             return t
@@ -74,8 +65,8 @@ local function make_modinfo_env(stem, package_root, extras)
         return t[locale] or t.en
     end
     local toggle = {
-        { description = translate({ en = "On", zh = "启用" }), data = true },
-        { description = translate({ en = "Off", zh = "禁用" }), data = false },
+        { description = "On", data = true },
+        { description = "Off", data = false },
     }
     local section_counter = 0
     local function AddSection(label, hover)
@@ -89,255 +80,203 @@ local function make_modinfo_env(stem, package_root, extras)
             default = "",
         }
     end
-    local disable_by_gen_gc = {
-        option = "EnabledGenGC",
-        value = true,
-        reason = translate({ en = "Not compatible with generational GC", zh = "与分代GC不兼容" }),
-    }
-    local disable_by_lua51 = {
-        option = "LuaVmType",
-        values = { "lua51", "game" },
-        reason = translate({ en = "Not compatible with Lua 5.1 VM", zh = "与Lua 5.1虚拟机不兼容" }),
-    }
-    local platform_info = extras.platform_info
-    local disable_by_non_win = platform_info and not (platform_info.os == "Windows") or false
-    local disable_by_non_x64 = platform_info and not (platform_info.os == "Windows" or platform_info.os == "Linux") or false
     local env = {
-        folder_name = stem,
+        folder_name = descriptor.stem or "",
         locale = locale,
-        ChooseTranslationTable = extras.ChooseTranslationTable or default_choose_translation,
-        ds_luajit_package_host = true,
-        ds_luajit_package_root = package_root,
-        ds_luajit_package_stem = stem,
+        ChooseTranslationTable = default_choose_translation,
         translate = translate,
         toggle = toggle,
         AddSection = AddSection,
-        disable_by_gen_gc = disable_by_gen_gc,
-        disable_by_lua51 = disable_by_lua51,
-        disable_by_non_win = disable_by_non_win,
-        disable_by_non_x64 = disable_by_non_x64,
-        platform_info = platform_info,
+        disable_by_gen_gc = { option = "EnabledGenGC", value = true, reason = "" },
+        disable_by_lua51 = { option = "LuaVmType", values = { "lua51", "game" }, reason = "" },
+        disable_by_non_win = false,
+        disable_by_non_x64 = false,
     }
-    -- Free globals (TheNet, TheWorld, _G, …) fall through to parent/_G for when().
-    -- Host markers stay raw fields on env; assignments write into env (no __newindex).
-    local parent = extras.parent_env or _G
-    return setmetatable(env, { __index = parent })
+    -- The manifest may use the plain helpers (table/string/math) exactly like the C++
+    -- sandbox allows; nothing else from the game globals is off limits to a manifest
+    -- that the review already executed.
+    return setmetatable(env, { __index = _G })
 end
 
-local function load_chunk(path, env, loader, ...)
-    -- loader: function(path) -> chunk|err string  (kleiloadlua or loadfile)
-    local chunk = loader(path)
-    if type(chunk) == "string" then
-        error(path .. ": " .. chunk, 2)
+local function normalize_import(name)
+    if type(name) ~= "string" then
+        error("modimport name must be string", 3)
     end
-    if type(chunk) ~= "function" then
-        error(path .. ": expected function chunk, got " .. type(chunk), 2)
-    end
-    setfenv(chunk, env)
-    return chunk(...)
-end
-
-local function normalize_modimport_name(name)
     local rel = name
-    if type(rel) ~= "string" then
-        error("modimport name must be string", 2)
-    end
     if rel:sub(-4) == ".lua" then
         rel = rel:sub(1, -5)
     end
     return rel
 end
 
--- Both internal and external packages are read with the engine loader (kleiloadlua); the
--- external C admission now only decides identity/root, not how the Lua face is read.
-local function package_loader(api)
-    if type(api.kleiloadlua) == "function" then
-        return api.kleiloadlua
-    end
-    return function(path)
-        local chunk, err = loadfile(path)
-        if not chunk then
-            return err
+-- A package env on top of the parent env the host chose for this state/phase. Writes
+-- land in the parent (engine mods expect that); reads fall through to it, except the
+-- two injector tables for an external pack, which only get the explicit host grant.
+local function make_package_env(descriptor, parent_env, api, ctx)
+    -- Reads fall through to the parent env, then to the real globals: a package env
+    -- is a mod env, not a fresh sandbox. An external pack additionally never borrows
+    -- the two injector tables from either layer — only the host's explicit grant.
+    local parent_index = function(_, key)
+        if descriptor.external and (key == "GameInjector" or key == "GameLuaInjector") then
+            return nil
         end
-        return chunk
+        local value = safe_get(parent_env, key)
+        if value ~= nil then
+            return value
+        end
+        -- raw: this chunk's _G may be a capability proxy with its own __index.
+        return rawget(_G, key)
     end
-end
 
-local function build_plugin_table(env, package_root, stem, api)
-    api = api or {}
-    local external = api.external == true
-    local entry_file = api.entry_file or "modmain.lua"
-    local cfg_name = api.config_modname
-    local cfg_for = api.config_for_mod
-    local config_lookup
-    if type(cfg_for) == "function" then
-        config_lookup = function(key)
-            return cfg_for(cfg_name, key)
+    local config = descriptor.config or {}
+    local function get_config(key)
+        local value = config[key]
+        if value == nil then
+            return nil
         end
+        return value -- `false` is a value, not "missing"
     end
-    local plugin = {
-        id = rawget(env, "plugin_id"),
-        version = rawget(env, "version"),
-        depends = rawget(env, "depends") or {},
-        soft_depends = rawget(env, "soft_depends") or {},
-        conflicts = rawget(env, "conflicts") or {},
-        phases = rawget(env, "phases") or "AfterModMain",
-        options = M.derive_option_rule(rawget(env, "configuration_options")),
-        configuration_options = rawget(env, "configuration_options"),
-        config_modname = cfg_name,
-        config_lookup = config_lookup,
-        support_reload = rawget(env, "support_reload") and true or false,
-        -- Pack-face marker (modinfo `luajit_plugin_pack = true`): such a package
-        -- is meant for another mod's external discovery, not this mod's own
-        -- registry (see plugins/init.lua).
-        luajit_plugin_pack = rawget(env, "luajit_plugin_pack") and true or false,
-        priority = rawget(env, "priority") or 100,
-        -- Declarative role gate, shared with the native host (same table, same keys).
-        requires = rawget(env, "requires"),
-        when = rawget(env, "when"),  -- rawget: parent may be strict.lua (no bare when)
-        can_load = rawget(env, "can_load"),
-        -- External package marker: kept for diagnostics; the loader path is the same.
-        external = external,
-        entry_file = entry_file,
-        load = function(ctx)
-            local parent_env = api.parent_env or _G
-            local loader = package_loader(api)
-            local get_config = config_lookup or api.GetModConfigData
-            if type(get_config) ~= "function" and ctx and type(ctx.config) == "function" then
-                get_config = ctx.config
-            elseif type(get_config) ~= "function" and ctx and type(ctx.config) == "table" then
-                local cfg = ctx.config
-                get_config = function(key)
-                    return cfg[key]
-                end
-            end
-            -- An external pack only gets the explicit host grant; the gate ctx and the engine
-            -- GLOBAL must not supply injector tables for it.
-            local injector, game_lua_injector
-            if external then
-                injector = api.injector
-                game_lua_injector = api.game_lua_injector
-            else
-                injector = (ctx and ctx.injector) or rawget(_G, "GameInjector")
-                game_lua_injector = (ctx and ctx.game_lua_injector)
-                    or rawget(_G, "GameLuaInjector")
-            end
-            local env_fields = {
-                MODROOT = package_root,
-                print = api.print or print,
-                GetModConfigData = get_config,
-                AddGamePostInit = api.AddGamePostInit or function(fn) fn() end,
-            }
-            if injector ~= nil then
-                env_fields.GameInjector = injector
-            end
-            if game_lua_injector ~= nil then
-                env_fields.GameLuaInjector = game_lua_injector
-            end
-            if not external then
-                env_fields.AddSimPostInit = api.AddSimPostInit
-                env_fields.AddPlayerPostInit = api.AddPlayerPostInit
-                env_fields.AddPrefabPostInit = api.AddPrefabPostInit
-            end
-            local mod_env
-            env_fields.modimport = function(name)
-                local rel = normalize_modimport_name(name)
-                if type(api.package_modimport) == "function" then
-                    return api.package_modimport(package_root, rel, mod_env)
-                end
-                local chunk = loader(package_root .. rel .. ".lua")
-                if type(chunk) ~= "function" then
-                    error("package modimport failed: " .. tostring(chunk or (rel .. ".lua")), 2)
-                end
-                setfenv(chunk, mod_env or parent_env)
-                return chunk()
-            end
-            -- The owning mod's env is the parent, but an external pack may not borrow the
-            -- injector tables from it (nor from the engine GLOBAL behind it).
-            local parent_index = parent_env
-            if external then
-                parent_index = function(_, key)
-                    if key == "GameInjector" or key == "GameLuaInjector" then
-                        return nil
-                    end
-                    return parent_env[key]
-                end
-            end
-            mod_env = setmetatable(env_fields, {
-                __index = parent_index,
-                __newindex = parent_env,
-            })
-            -- The entry file is a lifecycle script: it runs with the load context
-            -- (`local ctx = ...`) instead of returning a plugin table.
-            load_chunk(package_root .. entry_file, mod_env, loader, ctx)
-        end,
-        unload = function(ctx) end,
+
+    local env
+    local function modimport(name)
+        local rel = normalize_import(name)
+        local source, reason = api.read(rel .. ".lua")
+        if type(source) ~= "string" then
+            error("package modimport failed: " .. tostring(reason or rel), 2)
+        end
+        local chunk, err = compile(source, "@" .. descriptor.root .. rel .. ".lua", env)
+        if chunk == nil then
+            error("package modimport failed: " .. tostring(err), 2)
+        end
+        return chunk()
+    end
+
+    -- The projected view only carries schema keys; the parent env's own
+    -- GetModConfigData (the engine's, bound for the installer mod) still answers the
+    -- UI-only rows a face may read.
+    local engine_get_config = safe_get(parent_env, "GetModConfigData")
+    local function get_config_for_mod(key)
+        if api.config_for_mod then
+            return api.config_for_mod(descriptor.modname, key)
+        end
+        local value = get_config(key)
+        if value == nil and type(engine_get_config) == "function" then
+            value = engine_get_config(key)
+        end
+        return value
+    end
+    env = {
+        MODROOT = descriptor.root,
+        print = api.print or print,
+        GetModConfigData = get_config_for_mod,
+        modimport = modimport,
     }
-    return plugin
+    if api.injector ~= nil then
+        env.GameInjector = api.injector
+    end
+    if api.game_lua_injector ~= nil then
+        env.GameLuaInjector = api.game_lua_injector
+    end
+    -- Engine hooks: the parent env first, then the deferred hooks the host handed over
+    -- (the installer knows the engine's registration path for this state).
+    local provided = api.hooks or {}
+    for _, name in ipairs({ "AddGamePostInit", "AddSimPostInit", "AddPlayerPostInit",
+                            "AddPrefabPostInit" }) do
+        local hook = safe_get(parent_env, name)
+        if type(hook) ~= "function" then
+            hook = provided[name]
+        end
+        if type(hook) == "function" then
+            env[name] = hook
+        end
+    end
+    return setmetatable(env, {
+        __index = parent_index,
+        __newindex = parent_env or _G,
+    })
 end
 
--- Production path uses MODROOT + kleiloadlua from caller env.
-function M.load_package(stem, api)
-    api = api or {}
-    local root = api.MODROOT or error("MODROOT required")
-    local package_root = root .. "plugins/" .. stem .. "/"
-    return M.load_package_from_root(package_root, stem, api)
-end
+-- run_lua_face(descriptor, parent_env, api) -> "ran" | "skipped" | nil, error
+--
+-- descriptor: id, plugin_id, stem, modname, root, entry_file, phase, external,
+--             is_client, is_windows, has_luajit, is_mastersim, config, source,
+--             has_predicates
+-- parent_env: the env the host chose (framework env / owner mod env)
+-- api:        injector, game_lua_injector, read(relpath), config_for_mod, print
+function M.run_lua_face(descriptor, parent_env, api)
+    if type(descriptor) ~= "table" then
+        return nil, "descriptor expected"
+    end
+    if type(api) ~= "table" or type(api.read) ~= "function" then
+        return nil, "api.read missing"
+    end
 
-function M.load_package_from_root(package_root, stem, api)
-    api = api or {}
-    if package_root:sub(-1) ~= "/" and package_root:sub(-1) ~= "\\" then
-        package_root = package_root .. "/"
-    end
-    package_root = package_root:gsub("\\", "/")
-    local env = make_modinfo_env(stem, package_root, api)
-    M.last_modinfo_env = env
-    load_chunk(package_root .. "modinfo.lua", env, package_loader(api))
-    local ok, err = M.validate_modinfo(env, api.expected_plugin_id)
-    if not ok then
-        error("package " .. stem .. " modinfo: " .. err, 2)
-    end
-    if rawget(env, "options") ~= nil then
-        error("package " .. stem .. " modinfo: obsolete field options; use configuration_options + host_gate", 2)
-    end
-    if type(api.config_modname) ~= "string" or api.config_modname == "" then
-        error("package " .. stem .. " load: missing api.config_modname", 2)
-    end
-    return build_plugin_table(env, package_root, stem, api)
-end
+    local ctx = {
+        is_client = descriptor.is_client,
+        is_windows = descriptor.is_windows,
+        has_luajit = descriptor.has_luajit,
+        is_mastersim = descriptor.is_mastersim,
+        injector = api.injector,
+        game_lua_injector = api.game_lua_injector,
+        config = descriptor.config,
+        mod_env = parent_env,
+        phase = descriptor.phase,
+    }
 
-function M.derive_option_rule(configuration_options)
-    if type(configuration_options) ~= "table" then
-        return { always = true }
-    end
-    local all_of, any_of = {}, {}
-    for i = 1, #configuration_options do
-        local row = configuration_options[i]
-        if type(row) == "table" and row.section_start ~= true then
-            local name = row.name
-            if type(name) == "string" and name ~= "" then
-                local g = row.host_gate
-                if g == true or g == "all_of" then
-                    all_of[#all_of + 1] = name
-                elseif g == "any_of" then
-                    any_of[#any_of + 1] = name
-                elseif g ~= nil and g ~= false then
-                    error("unknown host_gate: " .. tostring(g), 2)
-                end
+    -- 1. Predicates from the reviewed manifest bytes. A package without either one
+    -- skips this step entirely: the C++ projection already decided its gate.
+    if descriptor.has_predicates and type(descriptor.source) == "string"
+        and descriptor.source ~= "" then
+        local menv = make_manifest_env(descriptor)
+        local chunk, err = compile(descriptor.source, "@modinfo.lua", menv)
+        if chunk == nil then
+            return nil, "manifest compile: " .. tostring(err)
+        end
+        local ok, run_err = pcall(chunk)
+        if not ok then
+            return nil, "manifest run: " .. tostring(run_err)
+        end
+        local can_load = rawget(menv, "can_load")
+        local when = rawget(menv, "when")
+        if type(can_load) == "function" then
+            local ok_can, value = pcall(can_load, ctx)
+            if not ok_can then
+                return nil, "can_load: " .. tostring(value)
+            end
+            if value == false then
+                return "skipped"
+            end
+        end
+        if type(when) == "function" then
+            local ok_when, value = pcall(when, ctx)
+            if not ok_when then
+                return nil, "when: " .. tostring(value)
+            end
+            if value == false then
+                return "skipped"
             end
         end
     end
-    if #all_of == 0 and #any_of == 0 then
-        return { always = true }
+
+    -- 2. The entry file, in a package env built on the parent env.
+    local source, reason = api.read(descriptor.entry_file or "modmain.lua")
+    if type(source) ~= "string" then
+        return nil, "read " .. tostring(descriptor.entry_file) .. ": " .. tostring(reason)
     end
-    local rule = {}
-    if #all_of > 0 then
-        rule.all_of = all_of
+    if source:sub(1, 1) == "\27" then
+        return nil, "binary chunk refused"
     end
-    if #any_of > 0 then
-        rule.any_of = any_of
+    local env = make_package_env(descriptor, parent_env, api, ctx)
+    local chunk, err = compile(source, "@" .. tostring(descriptor.root) ..
+        tostring(descriptor.entry_file), env)
+    if chunk == nil then
+        return nil, "compile: " .. tostring(err)
     end
-    return rule
+    local ok, run_err = pcall(chunk, ctx)
+    if not ok then
+        return nil, "run: " .. tostring(run_err)
+    end
+    return "ran"
 end
 
 return M

@@ -49,34 +49,6 @@ struct DebugProfilerPlugin final : IPlugin {
 
 DebugProfilerPlugin g_plugin;
 
-bool register_bool_schema(PluginHost *host, const char *key, bool default_value) {
-    OptionSchemaEntry e;
-    e.key = key;
-    e.type = ConfigValueType::Bool;
-    e.default_value = ConfigValue::boolean(default_value);
-    if (!host->register_option_schema(std::move(e))) {
-        std::fprintf(stderr, "[plugin_debug_profiler] schema conflict %s\n", key);
-        return false;
-    }
-    return true;
-}
-
-bool register_string_schema(PluginHost *host, const char *key, const char *default_value,
-                            std::initializer_list<const char *> allowed) {
-    OptionSchemaEntry e;
-    e.key = key;
-    e.type = ConfigValueType::String;
-    e.default_value = ConfigValue::string(default_value);
-    for (const char *opt : allowed) {
-        e.allowed.emplace_back(opt);
-    }
-    if (!host->register_option_schema(std::move(e))) {
-        std::fprintf(stderr, "[plugin_debug_profiler] schema conflict %s\n", key);
-        return false;
-    }
-    return true;
-}
-
 // Bridge typed LUA_EVENT bus → existing profiler notifyer export.
 void profiler_lua_listener(LUA_EVENT ev, lua_State *L) {
     DS_LUAJIT_profiler_lua_event_notifyer(static_cast<int>(ev), L);
@@ -92,20 +64,6 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
     if (!host) {
         return false;
     }
-    // Schema matches modinfo defaults; cascade/L0 may re-register same entries later.
-    if (!register_string_schema(host, "EnableProfiler", "off", {"off", "fzvp", "Gz"})) {
-        return false;
-    }
-    if (!register_string_schema(host, "EnableTracy", "off", {"off", "on"})) {
-        return false;
-    }
-    if (!register_bool_schema(host, "DisableForceFullGC", true)) {
-        return false;
-    }
-    if (!register_bool_schema(host, "EnableFrameGC", true)) {
-        return false;
-    }
-
     // Host service table + lua_event bus — no L0 hardcode of this DLL.
     // Declarations come from FullGcPolicy.hpp / GameProfilerHook.hpp / ProfilerApi.cpp.
         // core.vm gameio forwards fullgc here (typed service). The service *key* keeps the

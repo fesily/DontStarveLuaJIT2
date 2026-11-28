@@ -162,11 +162,12 @@ int reserve(const fs::path &output, const std::vector<fs::path> &manifests) {
     {
         struct Parsed {
             std::string stem;
+            fs::path manifest;
             ds::plugin::PluginModinfo info;
         };
         std::vector<Parsed> parsed;
         for (const auto &manifest : manifests) {
-            parsed.push_back(Parsed{path_text(manifest.parent_path().filename()),
+            parsed.push_back(Parsed{path_text(manifest.parent_path().filename()), manifest,
                                     ds::plugin::parse_plugin_modinfo(manifest)});
         }
         auto is_lua_package = [&](const std::string &id) {
@@ -185,7 +186,15 @@ int reserve(const fs::path &output, const std::vector<fs::path> &manifests) {
             }
             return false;
         };
-        for (const auto &entry : parsed) {
+        for (auto &entry : parsed) {
+            // Which face a bare phase name selects depends on what the package ships.
+            // The build produces a module for every declared native face, so the
+            // source tree only has to probe the Lua entry.
+            const bool has_lua_entry = fs::is_regular_file(entry.manifest.parent_path() / "modmain.lua");
+            if (!ds::plugin::resolve_phase_plan(&entry.info, has_lua_entry,
+                                                entry.info.native.has_value())) {
+                return fail(entry.stem + ": " + entry.info.plan_error);
+            }
             for (const char *field : {"depends", "soft_depends"}) {
                 const auto &list = std::string_view{field} == "depends" ? entry.info.depends
                                                                        : entry.info.soft_depends;

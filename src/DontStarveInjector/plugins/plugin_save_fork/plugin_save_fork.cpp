@@ -46,21 +46,7 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
     if (!host) {
         return false;
     }
-    OptionSchemaEntry e;
-    e.key = std::string{ds::config::keys::kEnableForkSave};
-    e.type = ConfigValueType::Bool;
-    e.default_value = ConfigValue::boolean(true);
-    e.allowed_sources =
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::ModinfoDefault) |
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::SaveFile) |
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::EnvOrCmd);
-    if (!host->register_option_schema(std::move(e))) {
-        std::fprintf(stderr, "[plugin_save_fork] schema conflict %s\n",
-                     std::string{ds::config::keys::kEnableForkSave}.c_str());
-        return false;
-    }
-
-        (void) host->register_game_injector_export("DS_LUAJIT_fork_save", &DS_LUAJIT_fork_save);
+    (void) host->register_game_injector_export("DS_LUAJIT_fork_save", &DS_LUAJIT_fork_save);
     (void) host->register_game_injector_export("DS_LUAJIT_fork_save_exit", &DS_LUAJIT_fork_save_exit);
     (void) host->register_game_injector_export("DS_LUAJIT_fork_save_cleanup", &DS_LUAJIT_fork_save_cleanup);
     (void) host->register_game_injector_export("DS_LUAJIT_fork_save_wait", &DS_LUAJIT_fork_save_wait);

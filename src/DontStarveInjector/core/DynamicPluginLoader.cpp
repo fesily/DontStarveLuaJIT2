@@ -31,24 +31,6 @@ using ModuleInitFn = bool (*)(PluginHost *);
 
 // Counters and helpers that only need the stem live here so every entry point
 // (directory scan, external discovery) applies the same "one copy per stem" rule.
-bool mark_stem_handled(std::vector<std::string> &handled, const std::string &stem) {
-    for (const auto &done : handled) {
-        if (done == stem) {
-            return false;
-        }
-    }
-    handled.push_back(stem);
-    return true;
-}
-
-std::string stem_from_module_path(const std::filesystem::path &module_path) {
-    const auto parent = module_path.parent_path().filename();
-    if (!parent.empty()) {
-        return util::path_to_utf8(parent);
-    }
-    return util::path_to_utf8(module_path.stem());
-}
-
 #if defined(_WIN32)
 using ModuleHandle = HMODULE;
 
@@ -110,31 +92,9 @@ void close_library(void *handle) {
 
 #endif
 
-bool has_plugin_extension(const std::filesystem::path &path) {
-    const auto ext = util::path_to_utf8(path.extension());
-#if defined(_WIN32)
-    return _stricmp(ext.c_str(), ".dll") == 0;
-#elif defined(__APPLE__)
-    return ext == ".dylib" || ext == ".so";
-#else
-    return ext == ".so";
-#endif
-}
-
 // A flat plugin_<stem>.<ext> at the plugins root is NOT a plugin anymore: modules must
 // live in plugins/<stem>/<stem>.<ext> (see docs/plugin-system.md §13.4). Recognized only
 // to warn once per file.
-bool is_ignored_flat_module(const std::filesystem::directory_entry &entry) {
-    if (!entry.is_regular_file()) {
-        return false;
-    }
-    const auto name = util::path_to_utf8(entry.path().filename());
-    if (name.rfind("plugin_", 0) != 0) {
-        return false;
-    }
-    return has_plugin_extension(entry.path());
-}
-
 // Platform shared-library suffix for package-layout candidate:
 // plugins/plugin_<stem>/plugin_<stem>.{dll,so,dylib}
 const char *plugin_module_extension() {
@@ -149,42 +109,6 @@ const char *plugin_module_extension() {
 
 // Package dir: name starts with plugin_; candidate is <dir>/<name><ext>
 // and must be a regular file. Directory name is the module stem.
-bool package_plugin_candidate(const std::filesystem::directory_entry &entry,
-                              std::filesystem::path *out_path) {
-    std::error_code ec;
-    if (!entry.is_directory(ec) || ec) {
-        return false;
-    }
-    if (util::path_to_utf8(entry.path().filename()).rfind("plugin_", 0) != 0) {
-        return false;
-    }
-    // The package dir name IS the module stem, and the module lives INSIDE that
-    // directory: <plugins>/<stem>/<stem><ext>. The file name is built by appending
-    // to the filename's native string, so no text conversion (and no code-page
-    // narrowing) is involved.
-    std::filesystem::path module_name = entry.path().filename();
-    module_name += plugin_module_extension();
-    auto candidate = entry.path() / module_name;
-    if (!ds::packaged::exists_or_materialize(candidate)) {
-#if defined(__APPLE__)
-        // Prefer .dylib, fall back .so on Apple.
-        module_name = entry.path().filename();
-        module_name += ".so";
-        candidate = entry.path() / module_name;
-        if (!ds::packaged::exists_or_materialize(candidate)) {
-            return false;
-        }
-#else
-        return false;
-#endif
-    }
-    if (out_path) {
-        *out_path = std::move(candidate);
-    }
-    return true;
-}
-
-
 std::string skip_reason(const std::filesystem::path &path, const char *reason) {
     return util::path_to_utf8(path) + ": " + reason;
 }
@@ -239,44 +163,44 @@ std::vector<std::filesystem::path> DynamicPluginLoader::default_search_dirs() {
     return default_plugin_search_dirs();
 }
 
-DynamicLoadReport DynamicPluginLoader::load_all(PluginHost &host, bool is_client) {
-    DynamicLoadReport report;
+void DynamicPluginLoader::prepare_startup() {
     const auto dirs = default_search_dirs();
     (void)configure_plugin_dll_search(dirs);
-    std::filesystem::path this_mod_root;
     for (const auto &dir : dirs) {
         // Workshop layout: deps/<name>.dll.pkg -> deps/<name>.dll before core_vm maps it.
         (void)ds::packaged::materialize_directory(mod_root_from_plugins_dir(dir) / "deps");
-        auto partial = load_directory(host, dir);
-        report.loaded_modules.insert(report.loaded_modules.end(), partial.loaded_modules.begin(),
-                                     partial.loaded_modules.end());
-        report.skipped.insert(report.skipped.end(), partial.skipped.begin(), partial.skipped.end());
-        if (this_mod_root.empty()) {
-            // Prefer first search root as this-mod plugins dir for exemption.
-            this_mod_root = mod_root_from_plugins_dir(dir);
-        }
+        // Apply manager/manual drops from update_pending/ before any LoadLibrary.
+        (void)apply_pending_plugin_updates(dir);
+        // Workshop layout: when the item stops shipping a package member, the canonical
+        // file this runtime materialized from "<module>.pkg" is the only thing that would
+        // still load it. Only within a packaged tree — a source tree has no ".pkg" twins,
+        // and a developer's build must never be deleted.
+        prune_stale_packaged_modules(dir);
     }
-    // External enabled packs: trust gate then load via this loader instance.
-    auto ext = discover_and_load_external_plugins(
-        host, is_client, this_mod_root,
-        [this, &host](const std::filesystem::path &module_path, std::string_view stem,
-                      PluginManifest manifest, std::string *skip_reason) {
-            return this->load_module_path(host, module_path, stem, std::move(manifest), true,
-                                          skip_reason);
-        });
-    report.loaded_modules.insert(report.loaded_modules.end(), ext.loaded_modules.begin(),
-                                 ext.loaded_modules.end());
-    report.skipped.insert(report.skipped.end(), ext.skipped.begin(), ext.skipped.end());
-    return report;
 }
-
 
 bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesystem::path &module_path,
                                            std::string_view stem_view, PluginManifest manifest,
-                                           bool external, std::string *skip_reason) {
+                                           bool external, std::string *skip_reason,
+                                           void **published_handle) {
+    // First scheduling of this package's native face: materialize the packaged twin
+    // (Workshop layout ships "<module>.pkg" only) before the mapping attempt. A
+    // candidate that only found the twin names it directly, so strip the marker first.
+    std::filesystem::path resolved_module = module_path;
+    if (resolved_module.extension() == ".pkg") {
+        resolved_module.replace_extension();
+    }
+    if (!ds::packaged::exists_or_materialize(resolved_module)) {
+        if (skip_reason) {
+            *skip_reason = "module_missing";
+        }
+        std::fprintf(stderr, "[DynamicPluginLoader] module_missing: %s\n",
+                     util::path_to_utf8(resolved_module).c_str());
+        return false;
+    }
     std::error_code path_ec;
-    const auto abs = std::filesystem::weakly_canonical(module_path, path_ec);
-    const auto path = path_ec ? module_path : abs;
+    const auto abs = std::filesystem::weakly_canonical(resolved_module, path_ec);
+    const auto path = path_ec ? resolved_module : abs;
     const auto path_str = util::path_to_utf8(path);
     const std::string stem{stem_view};
 
@@ -379,90 +303,12 @@ bool DynamicPluginLoader::load_module_path(PluginHost &host, const std::filesyst
     if (external) {
         handled_stems_.push_back(stem);
     }
+    if (published_handle != nullptr) {
+        *published_handle = handle;
+    }
     std::fprintf(stderr, "[DynamicPluginLoader] loaded: %s\n", path_str.c_str());
     std::fflush(stderr);
     return true;
-}
-
-DynamicLoadReport DynamicPluginLoader::load_directory(PluginHost &host, const std::filesystem::path &dir) {
-    DynamicLoadReport report;
-    std::error_code ec;
-    if (!std::filesystem::is_directory(dir, ec)) {
-        return report;
-    }
-
-    // Test seam / per-root: register this plugins root (and deps/) for USER_DIRS.
-    (void)configure_plugin_dll_search({dir});
-
-    // Apply manager/manual drops from update_pending/ before any LoadLibrary.
-    (void)apply_pending_plugin_updates(dir);
-
-    // Workshop layout: when the item stops shipping a package member, the canonical file
-    // this runtime materialized from "<module>.pkg" is the only thing that would still
-    // load it. Only within a packaged tree — a source tree has no ".pkg" twins, and a
-    // developer's build must never be deleted.
-    prune_stale_packaged_modules(dir);
-
-    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (ec) {
-            break;
-        }
-
-        std::filesystem::path module_path;
-        if (!package_plugin_candidate(entry, &module_path)) {
-            if (is_ignored_flat_module(entry)) {
-                std::fprintf(stderr,
-                             "[DynamicPluginLoader] ignoring flat plugin module %s: plugins must "
-                             "live in plugins/<stem>/<stem>%s\n",
-                             util::path_to_utf8(entry.path()).c_str(),
-                             plugin_module_extension());
-            }
-            continue;
-        }
-
-        const std::string stem = util::path_to_utf8(entry.path().filename());
-        // First root wins per plugin stem (see handled_stems_): reserve before the
-        // manifest is even read, so scanning a second root can never re-initialize a
-        // plugin this process already claimed.
-        if (!mark_stem_handled(handled_stems_, stem)) {
-            report.skipped.push_back(skip_reason(module_path, "duplicate_stem"));
-            std::fprintf(stderr,
-                         "[DynamicPluginLoader] skipped duplicate module (stem already handled "
-                         "from an earlier root): %s\n",
-                         util::path_to_utf8(module_path).c_str());
-            continue;
-        }
-
-        // The native projection comes from the package's own manifest; a package
-        // without a valid native face is never mapped or initialized.
-        const auto info = parse_plugin_modinfo(entry.path() / "modinfo.lua");
-        if (!info.ok) {
-            report.skipped.push_back(skip_reason(module_path,
-                                                ("modinfo:" + info.parse_error).c_str()));
-            std::fprintf(stderr, "[DynamicPluginLoader] modinfo:%s: %s\n",
-                         info.parse_error.c_str(), util::path_to_utf8(module_path).c_str());
-            continue;
-        }
-        if (!info.native.has_value()) {
-            report.skipped.push_back(skip_reason(module_path, "modinfo:missing_native"));
-            std::fprintf(stderr, "[DynamicPluginLoader] modinfo:missing_native: %s\n",
-                         util::path_to_utf8(module_path).c_str());
-            continue;
-        }
-
-        std::string reason;
-        if (!load_module_path(host, module_path, stem, *info.native, false, &reason)) {
-            report.skipped.push_back(skip_reason(module_path,
-                                                reason.empty() ? "load_failed" : reason.c_str()));
-            continue;
-        }
-        std::error_code canon_ec;
-        const auto loaded_abs = std::filesystem::weakly_canonical(module_path, canon_ec);
-        report.loaded_modules.push_back(
-            util::path_to_utf8(canon_ec ? module_path : loaded_abs));
-    }
-
-    return report;
 }
 
 } // namespace ds::plugin

@@ -40,15 +40,7 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
     if (!host) {
         return false;
     }
-    OptionSchemaEntry e;
-    e.key = std::string{kTargetRenderFPS};
-    e.type = ConfigValueType::Number;
-    e.default_value = ConfigValue::number(60);
-    if (!host->register_option_schema(std::move(e))) {
-        std::fprintf(stderr, "[plugin_fps_render] schema conflict TargetRenderFPS\n");
-        return false;
-    }
-        // Cross-plugin: debug.profiler requests frame time (typed service).
+    // Cross-plugin: debug.profiler requests frame time (typed service).
     (void) host->register_service("DS_LUAJIT_get_frame_time_s", &DS_LUAJIT_get_frame_time_s);
     (void) host->register_game_injector_export("DS_LUAJIT_set_target_fps", &DS_LUAJIT_set_target_fps);
 #if defined(DS_SIG_HAVE_FPS_RENDER)

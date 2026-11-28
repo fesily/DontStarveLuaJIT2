@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("REPO_ROOT", Path(__file__).resolve().parents[2]))
 SELF_DIR = Path(__file__).resolve().parent
 SCRIPT = (Path(sys.argv[1]).resolve() if len(sys.argv) > 1
-          else SELF_DIR / "plugin_host_lua_spec.lua")
+          else SELF_DIR / "../../lua_surface/luajit_surface_spec.lua")
 
 
 def lua_command_candidates() -> list[list[str]]:

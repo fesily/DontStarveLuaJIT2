@@ -199,64 +199,6 @@ std::filesystem::path mod_root_from_plugins_dir(const std::filesystem::path &plu
     return plugins_dir;
 }
 
-namespace {
-
-std::vector<std::string> list_plugin_packages_in(const std::filesystem::path &dir) {
-    std::vector<std::string> out;
-    std::error_code ec;
-    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) {
-        return out;
-    }
-    for (std::filesystem::directory_iterator it(dir, ec), end; it != end; it.increment(ec)) {
-        if (ec) {
-            break;
-        }
-        std::error_code probe_ec;
-        if (!it->is_directory(probe_ec)) {
-            continue;
-        }
-        const std::string stem = util::path_to_utf8(it->path().filename());
-        if (stem.rfind("plugin_", 0) != 0) {
-            continue;
-        }
-        // A package needs both faces to belong to the Lua host registry: ability to
-        // describe itself (modinfo.lua) and a lifecycle entry (modmain.lua). A
-        // native-only package is loaded by DynamicPluginLoader alone and must stay
-        // out of this list.
-        if (!std::filesystem::is_regular_file(it->path() / "modinfo.lua", probe_ec)) {
-            continue;
-        }
-        if (!std::filesystem::is_regular_file(it->path() / "modmain.lua", probe_ec)) {
-            continue;
-        }
-        out.push_back(stem);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-} // namespace
-
-std::vector<std::string> list_plugin_packages(std::string_view plugins_dir_utf8) {
-    if (plugins_dir_utf8.empty()) {
-        return {};
-    }
-    return list_plugin_packages_in(util::path_from_utf8(plugins_dir_utf8));
-}
-
-std::vector<std::string> list_installed_plugin_packages(std::string_view plugins_dir_utf8) {
-    // The single native root is the source of truth: the Lua face must register
-    // exactly what DynamicPluginLoader loads. The hint the registry passes is a
-    // MODROOT-relative engine path (a Workshop item loads from Steam UGC while
-    // MODROOT stays "../mods/workshop-<id>/"), so it may not exist on disk and
-    // may even name another install; consult it only when no root resolves.
-    const auto roots = default_plugin_search_dirs();
-    if (!roots.empty()) {
-        return list_plugin_packages_in(roots.front());
-    }
-    return list_plugin_packages(plugins_dir_utf8);
-}
-
 std::filesystem::path mod_deps_dir(const std::filesystem::path &mod_root) {
     if (mod_root.empty()) {
         return {};

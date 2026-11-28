@@ -4,12 +4,14 @@
 #include "GameInjectorLuaRegistry.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <functional>
 #include <queue>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
+
 namespace ds::plugin {
 namespace {
 
@@ -28,7 +30,213 @@ std::string join_cycle(const std::vector<std::string> &nodes) {
     return out;
 }
 
+struct PhaseList {
+    PluginPhase phases[4] = {PluginPhase::EarlyNative, PluginPhase::AfterLuaBridge,
+                             PluginPhase::AfterModMain, PluginPhase::OnDemand};
+};
+
+const PhaseList kPhaseList{};
+
+// Structure-only validation: PluginHost must stay linkable without the
+// Injector's SignatureManager (the standalone host tests compile this TU), so it
+// never calls into ds::sig beyond the POD table. The Manager re-validates and is
+// the only place that publishes a provider to consumers.
+bool provider_well_formed(const ds::sig::ProviderV1 *provider) {
+    if (!provider || provider->struct_size != sizeof(ds::sig::ProviderV1) ||
+        provider->interface_version != ds::sig::kProviderInterfaceVersion) {
+        return false;
+    }
+    if (!provider->entry_count || !provider->entry_at || !provider->get_cached ||
+        !provider->extract_from_file || !provider->resolve) {
+        return false;
+    }
+    return provider->entry_count(provider->self) != 0;
+}
+
+bool name_exists(const std::vector<::ds::sig::ProviderV1> &providers, const char *name, uint32_t mask) {
+    for (const auto &provider : providers) {
+        const uint32_t count = provider.entry_count(provider.self);
+        for (uint32_t i = 0; i < count; ++i) {
+            ds::sig::EntryView view{};
+            if (!provider.entry_at(provider.self, i, &view)) {
+                continue;
+            }
+            if (std::strcmp(view.name, name) == 0 && ds::sig::masks_overlap(view.platform_mask, mask)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// The top-level dependency list of a package is the package id space; the native
+// face's lists are the native id space. Both are merged into one edge set, and each
+// edge keeps the scope that has to hold for it.
+struct Edge {
+    std::string target;
+    bool native_scope = false; // target must be natively active, not merely successful
+    bool soft = false;
+};
+
+std::vector<Edge> hard_edges(const PluginPackageSpec &spec) {
+    std::vector<Edge> edges;
+    for (const auto &id : spec.info.depends) {
+        edges.push_back(Edge{id, false, false});
+    }
+    if (spec.info.native.has_value()) {
+        for (const auto &id : spec.info.native->depends) {
+            edges.push_back(Edge{id, true, false});
+        }
+    }
+    return edges;
+}
+
+std::vector<Edge> soft_edges(const PluginPackageSpec &spec) {
+    std::vector<Edge> edges;
+    for (const auto &id : spec.info.soft_depends) {
+        edges.push_back(Edge{id, false, true});
+    }
+    if (spec.info.native.has_value()) {
+        for (const auto &id : spec.info.native->soft_depends) {
+            edges.push_back(Edge{id, true, true});
+        }
+    }
+    return edges;
+}
+
 } // namespace
+
+// ---------------------------------------------------------------------------
+// candidate registration
+// ---------------------------------------------------------------------------
+
+bool PluginHost::register_package(PluginPackageSpec spec) {
+    if (planned_) {
+        return false; // the plan is process-fixed: a restart is the only way in/out
+    }
+    if (!spec.info.ok || spec.info.plugin_id.empty() || index_.count(spec.info.plugin_id) != 0) {
+        return false;
+    }
+    Entry e;
+    e.spec = std::move(spec);
+    const auto &plan = e.spec.info.phase_plan;
+    for (const auto &row : plan) {
+        if (row.native) {
+            e.has_native = true;
+            e.native_phases = e.native_phases | row.phase;
+        }
+        if (row.lua) {
+            e.has_lua = true;
+            e.lua_phases = e.lua_phases | row.phase;
+        }
+        if (row.phase != PluginPhase::EarlyNative && row.native) {
+            e.missing_callbacks = e.missing_callbacks | row.phase;
+        }
+    }
+    if (!e.has_native && !e.has_lua) {
+        return false;
+    }
+    // Native projection: the manifest's native face when the package ships a module,
+    // otherwise the shared projection (identity, order, gate) with no module data.
+    if (e.spec.info.native.has_value()) {
+        e.manifest = *e.spec.info.native;
+    } else {
+        e.manifest.id = e.spec.info.plugin_id;
+        e.manifest.version = e.spec.info.version;
+        e.manifest.phases = declared_phase_mask(e.spec.info);
+        e.manifest.priority = static_cast<int>(e.spec.info.priority);
+        e.manifest.support_reload = e.spec.info.support_reload;
+        e.manifest.options = e.spec.info.options;
+        e.manifest.role = e.spec.info.role;
+    }
+    index_[e.manifest.id] = entries_.size();
+    entries_.push_back(std::move(e));
+    return true;
+}
+
+size_t PluginHost::package_count() const {
+    return entries_.size();
+}
+
+#if defined(DS_PLUGIN_HOST_STATIC)
+bool PluginHost::register_test_plugin(IPlugin *plugin, PluginManifest manifest) {
+    if (plugin == nullptr || !register_test_package(std::move(manifest))) {
+        return false;
+    }
+    Entry &e = entries_[index_[entries_.back().manifest.id]];
+    e.plugin = plugin;
+    return true;
+}
+
+bool PluginHost::register_test_package(PluginManifest manifest) {
+    if (manifest.id.empty() || index_.count(manifest.id) != 0) {
+        return false;
+    }
+    PluginPackageSpec spec;
+    spec.info.ok = true;
+    spec.info.plugin_id = manifest.id;
+    spec.info.version = manifest.version.empty() ? "test" : manifest.version;
+    spec.info.priority = static_cast<double>(manifest.priority);
+    spec.info.support_reload = manifest.support_reload;
+    spec.info.role = manifest.role;
+    spec.info.options = manifest.options;
+    spec.info.native = manifest;
+    // An in-process object has no module to map: every declared phase it can run is a
+    // native face (its `load()` is the native body).
+    for (const auto phase : kPhaseList.phases) {
+        if (!has_phase(manifest.phases, phase)) {
+            continue;
+        }
+        spec.info.phase_decls.push_back(PluginPhaseDecl{phase, PluginFace::Native});
+        spec.info.phase_plan.push_back(PluginPhasePlan{phase, true, false});
+    }
+    const std::string id = spec.info.plugin_id;
+    if (!register_package(std::move(spec))) {
+        return false;
+    }
+    entries_[index_[id]].test_package = true;
+    return true;
+}
+
+void PluginHost::set_startup_config_for_test(const ConfigView &config) {
+    test_config_ = config;
+}
+
+bool PluginHost::is_test_package(std::string_view id) const {
+    const Entry *e = find(id);
+    return e != nullptr && e->test_package;
+}
+#endif
+
+std::uint64_t PluginHost::allocate_registry_token() {
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::optional<PluginPackageSpec>
+PluginHost::package_for_owner(std::string_view owner_modname) const {
+    if (owner_modname.empty()) {
+        return std::nullopt;
+    }
+    for (const auto &e : entries_) {
+        if (e.spec.external && e.spec.owner_modname == owner_modname) {
+            return e.spec;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<PluginPackageSpec> PluginHost::package(std::string_view id) const {
+    const Entry *e = find(id);
+    if (e == nullptr) {
+        return std::nullopt;
+    }
+    return e->spec;
+}
+
+// ---------------------------------------------------------------------------
+// module registration window
+// ---------------------------------------------------------------------------
 
 void PluginHost::register_plugin(IPlugin *plugin) {
     if (!registration_open_ || !staged_) {
@@ -41,51 +249,6 @@ void PluginHost::register_plugin(IPlugin *plugin) {
         return;
     }
     staged_->plugin = plugin;
-}
-
-#if defined(DS_PLUGIN_HOST_STATIC)
-void PluginHost::register_test_plugin(IPlugin *plugin, PluginManifest manifest) {
-    if (plugin == nullptr || manifest.id.empty() || index_.count(manifest.id) != 0) {
-        return;
-    }
-    index_[manifest.id] = entries_.size();
-    Entry e;
-    e.plugin = plugin;
-    e.manifest = std::move(manifest);
-    e.status = PluginStatus::Registered;
-    entries_.push_back(std::move(e));
-}
-#endif
-
-bool PluginHost::register_option_schema(OptionSchemaEntry e) {
-    if (!registration_open_) {
-        return false;
-    }
-    if (staged_ && staged_->external) {
-        const std::string key = e.key;
-        if (key.empty() || option_schema_.find(key) != nullptr) {
-            // Never touch (or later remove) an entry this window did not create.
-            ++staged_->conflicts;
-            return false;
-        }
-        for (const auto &staged : staged_->schemas) {
-            if (staged.key == key) {
-                ++staged_->conflicts;
-                return false;
-            }
-        }
-        staged_->schemas.push_back(std::move(e));
-        return true;
-    }
-    const std::string key = e.key;
-    // Built-in window: register immediately, but remember only keys this window
-    // really created (an identical re-add is not a rollback target).
-    const bool existed = option_schema_.find(key) != nullptr;
-    const bool ok = option_schema_.add(std::move(e));
-    if (staged_ && ok && !existed) {
-        staged_->schema_keys.push_back(key);
-    }
-    return ok;
 }
 
 bool PluginHost::register_service(const char *name, const GiType *types, size_t ntypes, void *fn) {
@@ -150,42 +313,6 @@ bool PluginHost::register_game_injector_export(const char *name, const GiType *t
     return ok;
 }
 
-namespace {
-
-// Structure-only validation: PluginHost must stay linkable without the
-// Injector's SignatureManager (the standalone host tests compile this TU), so it
-// never calls into ds::sig beyond the POD table. The Manager re-validates and is
-// the only place that publishes a provider to consumers.
-bool provider_well_formed(const ds::sig::ProviderV1 *provider) {
-    if (!provider || provider->struct_size != sizeof(ds::sig::ProviderV1) ||
-        provider->interface_version != ds::sig::kProviderInterfaceVersion) {
-        return false;
-    }
-    if (!provider->entry_count || !provider->entry_at || !provider->get_cached ||
-        !provider->extract_from_file || !provider->resolve) {
-        return false;
-    }
-    return provider->entry_count(provider->self) != 0;
-}
-
-bool name_exists(const std::vector<::ds::sig::ProviderV1> &providers, const char *name, uint32_t mask) {
-    for (const auto &provider : providers) {
-        const uint32_t count = provider.entry_count(provider.self);
-        for (uint32_t i = 0; i < count; ++i) {
-            ds::sig::EntryView view{};
-            if (!provider.entry_at(provider.self, i, &view)) {
-                continue;
-            }
-            if (std::strcmp(view.name, name) == 0 && ds::sig::masks_overlap(view.platform_mask, mask)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-} // namespace
-
 bool PluginHost::register_signature_provider(const ds::sig::ProviderV1 *provider) {
     if (!registration_open_ || !provider_well_formed(provider)) {
         if (staged_ && staged_->external) {
@@ -222,6 +349,32 @@ bool PluginHost::register_signature_provider(const ds::sig::ProviderV1 *provider
     return true;
 }
 
+bool PluginHost::register_lua_phase_callback(PluginPhase phase, PluginLuaPhaseCallback cb) {
+    if (!registration_open_ || !staged_ || cb == nullptr) {
+        return false;
+    }
+    if (phase == PluginPhase::None || phase == PluginPhase::EarlyNative) {
+        return false; // EarlyNative is a process phase with no lua_State
+    }
+    const auto it = index_.find(staged_->manifest.id);
+    if (it == index_.end()) {
+        ++staged_->conflicts;
+        return false;
+    }
+    const Entry &entry = entries_[it->second];
+    if ((entry.native_phases & phase) == PluginPhase::None) {
+        // A phase the package did not declare with a native face has no native hook.
+        return false;
+    }
+    const auto key = static_cast<std::uint32_t>(phase);
+    if (staged_->lua_phase_callbacks.count(key) != 0) {
+        ++staged_->conflicts;
+        return false;
+    }
+    staged_->lua_phase_callbacks.emplace(key, cb);
+    return true;
+}
+
 void PluginHost::rollback_staged(StagedModule &staged) {
     for (const auto &service : staged.services) {
         (void)ds::plugin::unregister_service(service.name);
@@ -235,33 +388,48 @@ void PluginHost::rollback_staged(StagedModule &staged) {
     for (const auto &name : staged.export_keys) {
         (void)ds::plugin::unregister_game_injector_export(name.c_str());
     }
-    for (const auto &entry : staged.schemas) {
-        (void)option_schema_.remove(entry.key);
-    }
-    for (const auto &key : staged.schema_keys) {
-        (void)option_schema_.remove(key);
-    }
     staged.plugin = nullptr;
     staged.services.clear();
     staged.exports.clear();
-    staged.schemas.clear();
     staged.service_keys.clear();
     staged.export_keys.clear();
-    staged.schema_keys.clear();
+    staged.lua_phase_callbacks.clear();
 }
 
 bool PluginHost::publish_module_registration() {
     bool ok = true;
+    Entry *target = nullptr;
     if (staged_) {
         StagedModule &staged = *staged_;
+        const auto it = index_.find(staged.manifest.id);
+        if (it != index_.end()) {
+            target = &entries_[it->second];
+        }
         // The projection is the only identity: exactly one plugin object, no
-        // conflicts, and an id nothing registered yet.
-        ok = staged.conflicts == 0 && staged.plugin != nullptr && !staged.manifest.id.empty() &&
-             index_.count(staged.manifest.id) == 0;
+        // conflicts, a registered package and no object committed yet.
+        ok = staged.conflicts == 0 && staged.plugin != nullptr && target != nullptr &&
+             target->plugin == nullptr;
+        // Every declared native state phase must have its hook, and nothing may
+        // register a hook the package did not declare.
+        if (ok) {
+            PluginPhase missing = PluginPhase::None;
+            for (const auto phase : kPhaseList.phases) {
+                if (phase == PluginPhase::EarlyNative || (target->native_phases & phase) == PluginPhase::None) {
+                    continue;
+                }
+                if (staged.lua_phase_callbacks.count(static_cast<std::uint32_t>(phase)) == 0) {
+                    missing = missing | phase;
+                }
+            }
+            if (missing != PluginPhase::None) {
+                ok = false;
+                push_event(staged.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                           PluginFailReason::LoadThrew, "missing_lua_phase_callback");
+            }
+        }
 
         size_t services_done = 0;
         size_t exports_done = 0;
-        size_t schemas_done = 0;
         if (ok && staged.external) {
             // Publish the staged registries as one unit. Everything was checked for
             // duplicates at registration time; a failure here still reverts the
@@ -285,23 +453,15 @@ bool PluginHost::publish_module_registration() {
                     ++exports_done;
                 }
             }
-            if (ok) {
-                for (const auto &entry : staged.schemas) {
-                    if (!option_schema_.add(entry)) {
-                        ok = false;
-                        break;
-                    }
-                    ++schemas_done;
-                }
-            }
         }
         if (ok) {
-            index_[staged.manifest.id] = entries_.size();
-            Entry e;
-            e.plugin = staged.plugin;
-            e.manifest = staged.manifest;
-            e.status = PluginStatus::Registered;
-            entries_.push_back(std::move(e));
+            target->plugin = staged.plugin;
+            for (const auto &[phase, cb] : staged.lua_phase_callbacks) {
+                target->lua_phase_callbacks[phase] = cb;
+                target->missing_callbacks = static_cast<PluginPhase>(
+                    static_cast<std::uint32_t>(target->missing_callbacks) &
+                    ~static_cast<std::uint32_t>(phase));
+            }
         } else {
             for (size_t i = 0; i < services_done; ++i) {
                 (void)ds::plugin::unregister_service(staged.services[i].name);
@@ -310,15 +470,15 @@ bool PluginHost::publish_module_registration() {
                 (void)ds::plugin::unregister_game_injector_export(
                     staged.exports[i].name.c_str());
             }
-            for (size_t i = 0; i < schemas_done; ++i) {
-                (void)option_schema_.remove(staged.schemas[i].key);
-            }
             rollback_staged(staged);
         }
     }
     if (ok) {
         for (const auto &provider : pending_providers_) {
             providers_.push_back(provider);
+            if (provider_sink_) {
+                provider_sink_(&providers_.back());
+            }
         }
     }
     pending_providers_.clear();
@@ -342,11 +502,20 @@ const ds::sig::ProviderV1 *PluginHost::signature_provider(size_t index) const {
     return index < providers_.size() ? &providers_[index] : nullptr;
 }
 
+void PluginHost::set_provider_sink(std::function<void(const ds::sig::ProviderV1 *)> sink) {
+    provider_sink_ = std::move(sink);
+}
+
 bool PluginHost::begin_module_registration(PluginManifest manifest, bool external) {
     pending_providers_.clear();
     staged_.reset();
     registration_open_ = false;
-    if (manifest.id.empty() || index_.count(manifest.id) != 0) {
+    if (manifest.id.empty() || index_.count(manifest.id) == 0) {
+        // A module whose package is not in the plan never gets a window: the plan is
+        // the only way in.
+        return false;
+    }
+    if (entries_[index_[manifest.id]].plugin != nullptr) {
         return false;
     }
     registration_open_ = true;
@@ -360,13 +529,17 @@ void PluginHost::end_module_registration() {
     registration_open_ = false;
 }
 
-ConfigSchemaRegistry &PluginHost::option_schema() {
-    return option_schema_;
+void PluginHost::set_native_module_loader(NativeModuleLoader loader) {
+    native_loader_ = loader;
 }
 
-const ConfigSchemaRegistry &PluginHost::option_schema() const {
-    return option_schema_;
+void PluginHost::set_lua_entry_runner(PluginLuaEntryRunner runner) {
+    lua_runner_ = runner;
 }
+
+// ---------------------------------------------------------------------------
+// plan
+// ---------------------------------------------------------------------------
 
 PluginHost::Entry *PluginHost::find(std::string_view id) {
     auto it = index_.find(std::string(id));
@@ -405,9 +578,23 @@ PluginFailReason PluginHost::fail_reason(std::string_view id) const {
     return e ? e->reason : PluginFailReason::None;
 }
 
+PluginStatus PluginHost::registry_status(std::uint64_t registry_token, std::string_view id,
+                                        PluginPhase phase) const {
+    const auto it = registries_.find(registry_token);
+    if (it == registries_.end()) {
+        return PluginStatus::Registered;
+    }
+    const auto entry = it->second.outcomes.find(std::string(id));
+    if (entry == it->second.outcomes.end()) {
+        return PluginStatus::Registered;
+    }
+    const auto outcome = entry->second.find(static_cast<std::uint32_t>(phase));
+    return outcome == entry->second.end() ? PluginStatus::Registered : outcome->second.status;
+}
+
 std::vector<std::string> PluginHost::loaded_order(PluginPhase phase) const {
     std::vector<std::string> out;
-    // Preserve registration-relative order among loaded for this phase by scanning load events.
+    // Preserve load-event order among loaded entries of this phase.
     for (const auto &ev : events_) {
         if (ev.phase == phase && ev.status == PluginStatus::Loaded) {
             out.push_back(ev.plugin_id);
@@ -416,178 +603,55 @@ std::vector<std::string> PluginHost::loaded_order(PluginPhase phase) const {
     return out;
 }
 
-ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext &gate_ctx) {
-    last_config_ = config;
-    last_ctx_ = gate_ctx;
-    last_ctx_.config = &last_config_;
-    resolved_ = true;
-    events_.clear();
-
-    ResolveResult result;
-
-    // Reset runtime state except registration.
-    for (auto &e : entries_) {
-        e.status = PluginStatus::Registered;
-        e.reason = PluginFailReason::None;
-        e.fail_detail.clear();
-        e.option_enabled = false;
-        e.gate_ok = false;
-        e.resolved = false;
-        e.loaded_phases.clear();
+void PluginHost::mark_failed(Entry &e, PluginFailReason reason, std::string_view detail) {
+    if (e.status == PluginStatus::Failed) {
+        return;
     }
+    e.status = PluginStatus::Failed;
+    e.reason = reason;
+    e.fail_detail = std::string(detail);
+    push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed, reason, detail);
+}
 
-    // Phase 1: options + can_load
-    for (auto &e : entries_) {
-        const auto &man = e.manifest;
-        e.option_enabled = EvaluateOptionRule(man.options, last_config_);
-        e.gate_ok = e.option_enabled && man.role.satisfied_by(last_ctx_) &&
-                    e.plugin->can_load(last_ctx_);
-        if (!e.option_enabled || !e.gate_ok) {
-            e.status = PluginStatus::Disabled;
-            e.resolved = true;
-            result.disabled.push_back(man.id);
-            push_event(man.id, PluginPhase::None, PluginStatus::Disabled, PluginFailReason::None, "options_or_gate");
-        } else {
-            result.enabled.push_back(man.id);
-        }
+PluginContext PluginHost::context_for(const Entry &e) const {
+    PluginContext ctx;
+    ctx.is_client = planned_is_client_;
+    ctx.is_windows = planned_is_windows_;
+    ctx.has_luajit = planned_has_luajit_;
+    ctx.is_mastersim = false;
+    ctx.config = &e.spec.config;
+    return ctx;
+}
+
+bool PluginHost::entry_gate_ok(const Entry &e, const PluginContext &ctx) const {
+    if (!e.enabled) {
+        return false;
     }
+    // `requires` re-evaluated against the gate facts of this phase/registry.
+    if (!e.manifest.role.satisfied_by(ctx)) {
+        return false;
+    }
+    if (e.plugin != nullptr && !e.plugin->can_load(ctx)) {
+        return false;
+    }
+    return true;
+}
 
-    auto mark_failed = [&](Entry &e, PluginFailReason reason, std::string_view detail) {
-        if (e.status == PluginStatus::Failed) {
-            return;
-        }
-        e.status = PluginStatus::Failed;
-        e.reason = reason;
-        e.fail_detail = std::string(detail);
-        e.resolved = true;
-        result.failed.push_back(e.manifest.id);
-        push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed, reason, detail);
-    };
-
-    // Phase 2: conflicts among still-candidate plugins
-    std::unordered_set<std::string> candidates;
+void PluginHost::build_order() {
+    // Nodes: enabled entries (gate/role satisfied at plan time).
+    std::vector<std::string> nodes;
+    std::unordered_set<std::string> node_set;
     for (const auto &e : entries_) {
         if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.manifest.id);
+            nodes.push_back(e.manifest.id);
+            node_set.insert(e.manifest.id);
         }
     }
 
-    std::unordered_set<std::string> conflict_dead;
-    for (const auto &id : candidates) {
-        Entry *e = find(id);
-        if (!e || e->status != PluginStatus::Registered) {
-            continue;
-        }
-        for (const auto &other : e->manifest.conflicts) {
-            if (!candidates.count(other)) {
-                continue;
-            }
-            Entry *o = find(other);
-            if (!o || o->status != PluginStatus::Registered) {
-                continue;
-            }
-            conflict_dead.insert(id);
-            conflict_dead.insert(other);
-        }
-    }
-    for (const auto &id : conflict_dead) {
-        Entry *e = find(id);
-        if (e && e->status == PluginStatus::Registered) {
-            mark_failed(*e, PluginFailReason::Conflict, "conflict");
-        }
-    }
-
-    // Refresh candidates after conflicts
-    candidates.clear();
-    for (const auto &e : entries_) {
-        if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.manifest.id);
-        }
-    }
-
-    // Phase 3: hard deps (iterate until fixpoint)
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto &id : std::vector<std::string>(candidates.begin(), candidates.end())) {
-            Entry *e = find(id);
-            if (!e || e->status != PluginStatus::Registered) {
-                continue;
-            }
-            for (const auto &dep : e->manifest.depends) {
-                Entry *d = find(dep);
-                const bool dep_ok = d && d->status == PluginStatus::Registered;
-                if (!dep_ok) {
-                    mark_failed(*e, PluginFailReason::MissingHardDep, dep);
-                    candidates.erase(id);
-                    changed = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    // Phase 3b: hard service requirements (registered during module_init)
-    candidates.clear();
-    for (const auto &e : entries_) {
-        if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.manifest.id);
-        }
-    }
-    for (const auto &id : std::vector<std::string>(candidates.begin(), candidates.end())) {
-        Entry *e = find(id);
-        if (!e || e->status != PluginStatus::Registered) {
-            continue;
-        }
-        for (const auto &svc : e->manifest.requires_services) {
-            if (lookup_service(svc) == nullptr) {
-                mark_failed(*e, PluginFailReason::MissingService, svc);
-                candidates.erase(id);
-                break;
-            }
-        }
-    }
-
-    // Phase 3c: re-propagate plugin-id hard deps after service failures (fixpoint).
-    // MissingService/Conflict/Failed providers must poison dependents.
-    candidates.clear();
-    for (const auto &e : entries_) {
-        if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.manifest.id);
-        }
-    }
-    changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto &id : std::vector<std::string>(candidates.begin(), candidates.end())) {
-            Entry *e = find(id);
-            if (!e || e->status != PluginStatus::Registered) {
-                continue;
-            }
-            for (const auto &dep : e->manifest.depends) {
-                Entry *d = find(dep);
-                const bool dep_ok = d && d->status == PluginStatus::Registered;
-                if (!dep_ok) {
-                    mark_failed(*e, PluginFailReason::MissingHardDep, dep);
-                    candidates.erase(id);
-                    changed = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    // Phase 4: cycle detection among remaining candidates (hard deps only)
-    candidates.clear();
-    for (const auto &e : entries_) {
-        if (e.status == PluginStatus::Registered) {
-            candidates.insert(e.manifest.id);
-        }
-    }
-
-    enum class Color : uint8_t { White, Gray, Black };
+    // Cycle detection over hard edges (both scopes), then order.
+    enum class Color : std::uint8_t { White, Gray, Black };
     std::unordered_map<std::string, Color> color;
-    for (const auto &id : candidates) {
+    for (const auto &id : nodes) {
         color[id] = Color::White;
     }
     std::vector<std::string> stack;
@@ -597,29 +661,27 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
         color[u] = Color::Gray;
         stack.push_back(u);
         Entry *e = find(u);
-        if (e) {
-            for (const auto &dep : e->manifest.depends) {
-                if (!candidates.count(dep)) {
+        if (e != nullptr) {
+            for (const auto &edge : hard_edges(e->spec)) {
+                if (!node_set.count(edge.target)) {
                     continue;
                 }
-                if (color[dep] == Color::Gray) {
-                    auto it = std::find(stack.begin(), stack.end(), dep);
+                if (color[edge.target] == Color::Gray) {
+                    auto it = std::find(stack.begin(), stack.end(), edge.target);
                     cycles.emplace_back(it, stack.end());
-                } else if (color[dep] == Color::White) {
-                    dfs(dep);
+                } else if (color[edge.target] == Color::White) {
+                    dfs(edge.target);
                 }
             }
         }
         stack.pop_back();
         color[u] = Color::Black;
     };
-
-    for (const auto &id : candidates) {
+    for (const auto &id : nodes) {
         if (color[id] == Color::White) {
             dfs(id);
         }
     }
-
     std::unordered_set<std::string> cycle_nodes;
     for (const auto &cyc : cycles) {
         for (const auto &n : cyc) {
@@ -628,132 +690,127 @@ ResolveResult PluginHost::resolve(const ConfigView &config, const PluginContext 
     }
     for (const auto &id : cycle_nodes) {
         Entry *e = find(id);
-        if (e && e->status == PluginStatus::Registered) {
-            mark_failed(*e, PluginFailReason::Cycle, join_cycle(
-                [&] {
-                    for (const auto &c : cycles) {
-                        if (std::find(c.begin(), c.end(), id) != c.end()) {
-                            return c;
-                        }
-                    }
-                    return std::vector<std::string>{id};
-                }()));
+        if (e != nullptr && e->status == PluginStatus::Registered) {
+            std::vector<std::string> detail{id};
+            for (const auto &cyc : cycles) {
+                if (std::find(cyc.begin(), cyc.end(), id) != cyc.end()) {
+                    detail = cyc;
+                    break;
+                }
+            }
+            mark_failed(*e, PluginFailReason::Cycle, join_cycle(detail));
         }
     }
 
-    for (auto &e : entries_) {
-        if (e.status == PluginStatus::Registered) {
-            e.resolved = true;
-            // still Registered means "ready to load"
-        }
-    }
-
-    return result;
-}
-
-std::vector<std::string> PluginHost::topo_order_for_phase(PluginPhase phase) const {
-    // Nodes: ready (Registered or already Loaded from prior phase) that declare this phase
-    // and have not loaded this phase yet.
-    std::vector<std::string> nodes;
-    for (const auto &e : entries_) {
-        if (!e.plugin) {
-            continue;
-        }
-        const auto &man = e.manifest;
-        if (!has_phase(man.phases, phase)) {
-            continue;
-        }
-        if (e.status != PluginStatus::Registered && e.status != PluginStatus::Loaded) {
-            continue;
-        }
-        if (std::find(e.loaded_phases.begin(), e.loaded_phases.end(), phase) != e.loaded_phases.end()) {
-            continue;
-        }
-        nodes.push_back(man.id);
-    }
-
-    auto is_ready_provider = [&](const std::string &id) -> bool {
-        const Entry *e = find(id);
-        if (!e) {
-            return false;
-        }
-        // Available as dep if loaded already OR will load in this phase (in nodes) OR
-        // status Registered/Loaded and satisfied.
-        if (e->status == PluginStatus::Failed || e->status == PluginStatus::Disabled) {
-            return false;
-        }
-        return e->status == PluginStatus::Registered || e->status == PluginStatus::Loaded;
-    };
-
-    std::unordered_map<std::string, int> indeg;
-    std::unordered_map<std::string, std::vector<std::string>> adj; // dep -> dependents
-    std::unordered_set<std::string> node_set(nodes.begin(), nodes.end());
-
-    for (const auto &id : nodes) {
-        indeg[id] = 0;
-    }
-
-    auto add_edge = [&](const std::string &from_dep, const std::string &to) {
-        // from_dep must be ordered before to when both in this phase set
-        if (!node_set.count(from_dep) || !node_set.count(to)) {
-            return;
-        }
-        adj[from_dep].push_back(to);
-        indeg[to]++;
-    };
-
-    for (const auto &id : nodes) {
-        const Entry *e = find(id);
-        if (!e) {
-            continue;
-        }
-        const auto &man = e->manifest;
-        for (const auto &dep : man.depends) {
-            if (!is_ready_provider(dep)) {
-                // Should have been Failed at resolve; skip edge
+    // Hard edges that cannot hold: a native-scope edge needs a native face on the
+    // target, a package-scope edge needs the target to exist at all.
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (auto &e : entries_) {
+            if (e.status != PluginStatus::Registered) {
                 continue;
             }
-            add_edge(dep, id);
-        }
-        for (const auto &dep : man.soft_depends) {
-            if (node_set.count(dep) && is_ready_provider(dep)) {
-                add_edge(dep, id);
+            for (const auto &edge : hard_edges(e.spec)) {
+                const Entry *d = find(edge.target);
+                const bool ok = d != nullptr && d->status == PluginStatus::Registered &&
+                                (!edge.native_scope || d->has_native);
+                if (!ok) {
+                    mark_failed(e, PluginFailReason::MissingHardDep, edge.target);
+                    changed = true;
+                    break;
+                }
             }
+        }
+    }
+
+    // Topological order over the survivors: hard edges first, then soft edges that
+    // do not close a cycle.
+    std::unordered_set<std::string> live;
+    for (const auto &e : entries_) {
+        if (e.status == PluginStatus::Registered) {
+            live.insert(e.manifest.id);
+        }
+    }
+    std::unordered_map<std::string, int> indeg;
+    std::unordered_map<std::string, std::vector<std::string>> adj;
+    for (const auto &id : live) {
+        indeg[id] = 0;
+    }
+    auto add_edge = [&](const std::string &from, const std::string &to) {
+        if (from == to || !live.count(from) || !live.count(to)) {
+            return;
+        }
+        adj[from].push_back(to);
+        ++indeg[to];
+    };
+    for (const auto &id : live) {
+        const Entry *e = find(id);
+        for (const auto &edge : hard_edges(e->spec)) {
+            add_edge(edge.target, id);
+        }
+    }
+    // Soft edges: only when they keep the graph acyclic (reachability check).
+    std::function<bool(const std::string &, const std::string &)> reaches =
+        [&](const std::string &from, const std::string &to) {
+            std::unordered_set<std::string> seen;
+            std::vector<std::string> queue{from};
+            while (!queue.empty()) {
+                const auto current = queue.back();
+                queue.pop_back();
+                if (current == to) {
+                    return true;
+                }
+                if (!seen.insert(current).second) {
+                    continue;
+                }
+                for (const auto &next : adj[current]) {
+                    queue.push_back(next);
+                }
+            }
+            return false;
+        };
+    for (const auto &id : live) {
+        const Entry *e = find(id);
+        for (const auto &edge : soft_edges(e->spec)) {
+            if (!live.count(edge.target)) {
+                continue;
+            }
+            if (reaches(id, edge.target)) {
+                continue; // would close a cycle: drop the soft edge
+            }
+            add_edge(edge.target, id);
         }
     }
 
     auto priority_of = [&](const std::string &id) {
         const Entry *e = find(id);
-        return e ? e->manifest.priority : 100;
+        return e != nullptr ? e->manifest.priority : 100;
     };
-
-    // Min-heap by (priority, id)
     using QItem = std::pair<int, std::string>;
     std::priority_queue<QItem, std::vector<QItem>, std::greater<QItem>> q;
-    for (const auto &id : nodes) {
+    for (const auto &id : live) {
         if (indeg[id] == 0) {
             q.push({priority_of(id), id});
         }
     }
-
-    std::vector<std::string> order;
+    order_.clear();
     while (!q.empty()) {
-        auto [prio, u] = q.top();
-        (void) prio;
+        auto [prio, id] = q.top();
+        (void)prio;
         q.pop();
-        order.push_back(u);
-        for (const auto &v : adj[u]) {
-            if (--indeg[v] == 0) {
-                q.push({priority_of(v), v});
+        order_.push_back(id);
+        for (const auto &next : adj[id]) {
+            if (--indeg[next] == 0) {
+                q.push({priority_of(next), next});
             }
         }
     }
-
-    // If cycle within phase (shouldn't if resolve worked), append remaining by priority
-    if (order.size() != nodes.size()) {
+    if (order_.size() != live.size()) {
+        // Should be impossible after cycle removal; keep the order complete anyway.
         std::vector<std::string> rest;
-        std::unordered_set<std::string> seen(order.begin(), order.end());
-        for (const auto &id : nodes) {
+        std::unordered_set<std::string> seen(order_.begin(), order_.end());
+        for (const auto &id : live) {
             if (!seen.count(id)) {
                 rest.push_back(id);
             }
@@ -764,125 +821,564 @@ std::vector<std::string> PluginHost::topo_order_for_phase(PluginPhase phase) con
             }
             return a < b;
         });
-        order.insert(order.end(), rest.begin(), rest.end());
+        order_.insert(order_.end(), rest.begin(), rest.end());
     }
-
-    return order;
 }
 
-LoadResult PluginHost::load_phase(PluginPhase phase) {
+ResolveResult PluginHost::resolve_startup(bool is_client, bool is_windows, bool has_luajit) {
+    planned_ = true;
+    planned_is_client_ = is_client;
+    planned_is_windows_ = is_windows;
+    planned_has_luajit_ = has_luajit;
+    events_.clear();
+    order_.clear();
+
+#if defined(DS_PLUGIN_HOST_STATIC)
+    for (auto &e : entries_) {
+        if (e.test_package) {
+            e.spec.config = test_config_;
+        }
+    }
+#endif
+    ResolveResult result;
+    for (auto &e : entries_) {
+        e.status = PluginStatus::Registered;
+        e.reason = PluginFailReason::None;
+        e.fail_detail.clear();
+        e.enabled = false;
+    }
+
+    // Phase 1: option gate + role. `is_mastersim` is a state fact, so it is NOT
+    // evaluated here; the state phase re-evaluates the whole `requires` set.
+    PluginContext gate_ctx;
+    gate_ctx.is_client = is_client;
+    gate_ctx.is_windows = is_windows;
+    gate_ctx.has_luajit = has_luajit;
+    for (auto &e : entries_) {
+        PluginRequires plan_role = e.manifest.role;
+        plan_role.is_mastersim = -1;
+        const bool options_ok = EvaluateOptionRule(e.manifest.options, e.spec.config);
+        e.enabled = options_ok && plan_role.satisfied_by(gate_ctx);
+        if (!e.enabled) {
+            e.status = PluginStatus::Disabled;
+            result.disabled.push_back(e.manifest.id);
+            push_event(e.manifest.id, PluginPhase::None, PluginStatus::Disabled,
+                       PluginFailReason::None, "options_or_gate");
+        } else {
+            result.enabled.push_back(e.manifest.id);
+        }
+    }
+
+    // Phase 2: conflicts among enabled candidates. Both sides fail.
+    std::unordered_set<std::string> conflict_dead;
+    for (const auto &e : entries_) {
+        if (e.status != PluginStatus::Registered) {
+            continue;
+        }
+        std::vector<std::string> conflicts = e.spec.info.conflicts;
+        if (e.spec.info.native.has_value()) {
+            for (const auto &id : e.spec.info.native->conflicts) {
+                conflicts.push_back(id);
+            }
+        }
+        for (const auto &other : conflicts) {
+            const Entry *o = find(other);
+            if (o == nullptr || o->status != PluginStatus::Registered) {
+                continue;
+            }
+            conflict_dead.insert(e.manifest.id);
+            conflict_dead.insert(other);
+        }
+    }
+    for (const auto &id : conflict_dead) {
+        Entry *e = find(id);
+        if (e != nullptr && e->status == PluginStatus::Registered) {
+            mark_failed(*e, PluginFailReason::Conflict, "conflict");
+        }
+    }
+
+    build_order();
+
+    for (const auto &e : entries_) {
+        if (e.status == PluginStatus::Failed) {
+            result.failed.push_back(e.manifest.id);
+        }
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// execution
+// ---------------------------------------------------------------------------
+
+PluginHost::RegistryState &PluginHost::registry_state(std::uint64_t token) {
+    return registries_[token];
+}
+
+bool PluginHost::activate_entry(Entry &e, const PluginContext &ctx) {
+    if (e.native == NativeState::Active) {
+        return true;
+    }
+    if (e.native == NativeState::Failed || e.native == NativeState::Activating) {
+        return false; // re-entry (module init calling back into the host) is refused
+    }
+    // Hard native dependencies must already be active: their first native phase has
+    // to be at or before this one.
+    if (e.spec.info.native.has_value()) {
+        for (const auto &dep : e.spec.info.native->depends) {
+            const Entry *d = find(dep);
+            if (d == nullptr || !d->has_native) {
+                e.native = NativeState::Failed;
+                e.status = PluginStatus::Failed;
+                e.reason = PluginFailReason::MissingHardDep;
+                e.fail_detail = dep;
+                push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                           PluginFailReason::MissingHardDep, dep);
+                return false;
+            }
+            if (d->native != NativeState::Active) {
+                e.native = NativeState::Failed;
+                e.status = PluginStatus::Failed;
+                e.reason = PluginFailReason::MissingHardDep;
+                e.fail_detail = dep;
+                push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                           PluginFailReason::MissingHardDep, dep);
+                return false;
+            }
+        }
+        for (const auto &svc : e.spec.info.native->requires_services) {
+            if (ds::plugin::lookup_service(svc) == nullptr) {
+                e.native = NativeState::Failed;
+                e.status = PluginStatus::Failed;
+                e.reason = PluginFailReason::MissingService;
+                e.fail_detail = svc;
+                push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                           PluginFailReason::MissingService, svc);
+                return false;
+            }
+        }
+        for (const auto &svc : e.spec.info.native->soft_requires_services) {
+            if (ds::plugin::lookup_service(svc) == nullptr) {
+                push_event(e.manifest.id, PluginPhase::None, PluginStatus::Registered,
+                           PluginFailReason::None, "soft_service_missing:" + svc);
+            }
+        }
+    }
+
+    e.native = NativeState::Activating;
+    if (e.plugin == nullptr) {
+        if (native_loader_ == nullptr || e.spec.module.empty() || !e.spec.info.native.has_value()) {
+            e.native = NativeState::Failed;
+            e.status = PluginStatus::Failed;
+            e.reason = PluginFailReason::LoadThrew;
+            e.fail_detail = "no_module";
+            push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                       PluginFailReason::LoadThrew, "no_module");
+            return false;
+        }
+        std::string reason;
+        if (!native_loader_(*this, e.spec.module, e.spec.stem, *e.spec.info.native,
+                            e.spec.external, &reason)) {
+            e.native = NativeState::Failed;
+            e.status = PluginStatus::Failed;
+            e.reason = PluginFailReason::LoadThrew;
+            e.fail_detail = reason.empty() ? "module_load_failed" : reason;
+            push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                       PluginFailReason::LoadThrew, e.fail_detail);
+            return false;
+        }
+    }
+    if (e.plugin == nullptr) {
+        e.native = NativeState::Failed;
+        e.status = PluginStatus::Failed;
+        e.reason = PluginFailReason::LoadThrew;
+        e.fail_detail = "no_plugin_object";
+        push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                   PluginFailReason::LoadThrew, "no_plugin_object");
+        return false;
+    }
+    // The object decides last (e.g. an instruction-set requirement no manifest field
+    // can express). This is the one place `IPlugin::can_load` still gates mapping.
+    if (!e.plugin->can_load(ctx)) {
+        e.native = NativeState::Failed;
+        e.status = PluginStatus::Disabled;
+        e.reason = PluginFailReason::None;
+        e.fail_detail = "can_load";
+        push_event(e.manifest.id, PluginPhase::None, PluginStatus::Disabled,
+                   PluginFailReason::None, "can_load");
+        return false;
+    }
+    try {
+        PluginContext load_ctx = ctx;
+        load_ctx.config = &e.spec.config;
+        load_ctx.services.clear();
+        if (e.spec.info.native.has_value()) {
+            for (const auto &svc : e.spec.info.native->requires_services) {
+                if (void *fn = ds::plugin::lookup_service(svc)) {
+                    load_ctx.services.emplace(svc, fn);
+                }
+            }
+            for (const auto &svc : e.spec.info.native->soft_requires_services) {
+                if (void *fn = ds::plugin::lookup_service(svc)) {
+                    load_ctx.services.emplace(svc, fn);
+                }
+            }
+        }
+        e.plugin->load(load_ctx);
+    } catch (const std::exception &ex) {
+        e.native = NativeState::Failed;
+        e.status = PluginStatus::Failed;
+        e.reason = PluginFailReason::LoadThrew;
+        e.fail_detail = ex.what();
+        push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                   PluginFailReason::LoadThrew, ex.what());
+        return false;
+    } catch (...) {
+        e.native = NativeState::Failed;
+        e.status = PluginStatus::Failed;
+        e.reason = PluginFailReason::LoadThrew;
+        e.fail_detail = "unknown";
+        push_event(e.manifest.id, PluginPhase::None, PluginStatus::Failed,
+                   PluginFailReason::LoadThrew, "unknown");
+        return false;
+    }
+    e.native = NativeState::Active;
+    e.status = PluginStatus::Loaded;
+    e.reason = PluginFailReason::None;
+    return true;
+}
+
+LoadResult PluginHost::run_phase(PluginPhase phase, lua_State *L, std::uint64_t token,
+                                 RegistryState *registry, PluginContext base_ctx) {
     LoadResult result;
-    if (!resolved_) {
+    if (!planned_) {
         result.ok = false;
         return result;
     }
+    RegistryState scratch;
+    RegistryState &reg = registry != nullptr ? *registry : scratch;
 
-    auto order = topo_order_for_phase(phase);
-    for (const auto &id : order) {
+    // Pass 1: the declarative gates for this phase/registry. A package with no
+    // executable face in this phase is simply not part of it.
+    std::unordered_map<std::string, PluginContext> contexts;
+    std::unordered_set<std::string> runnable;
+    for (const auto &id : order_) {
         Entry *e = find(id);
-        if (!e) {
+        if (e == nullptr) {
             continue;
         }
-        if (e->status == PluginStatus::Failed || e->status == PluginStatus::Disabled) {
+        const bool native_face = has_phase(e->native_phases, phase);
+        const bool lua_face = has_phase(e->lua_phases, phase);
+        if (!native_face && !lua_face) {
             continue;
         }
-        // Hard dep must be Loaded (or Registered only if not yet required — require Loaded if dep has any phase)
-        bool dep_fail = false;
-        for (const auto &dep : e->manifest.depends) {
-            Entry *d = find(dep);
-            if (!d || (d->status != PluginStatus::Loaded && d->status != PluginStatus::Registered)) {
-                e->status = PluginStatus::Failed;
-                e->reason = PluginFailReason::MissingHardDep;
-                e->fail_detail = dep;
-                push_event(id, phase, PluginStatus::Failed, PluginFailReason::MissingHardDep, dep);
-                result.ok = false;
-                dep_fail = true;
-                break;
+        PluginContext ctx = base_ctx;
+        ctx.config = &e->spec.config;
+        contexts.emplace(id, ctx);
+        if (!entry_gate_ok(*e, ctx)) {
+            EntryOutcome outcome;
+            outcome.status = PluginStatus::Disabled;
+            outcome.detail = "options_or_gate";
+            reg.outcomes[id][static_cast<std::uint32_t>(phase)] = outcome;
+            if (e->status != PluginStatus::Failed) {
+                e->status = PluginStatus::Disabled;
+                e->fail_detail = "options_or_gate";
             }
-            // If dep is only Registered and shares this phase later in order, topo ensures order.
-            // If dep already Failed:
-            if (d->status == PluginStatus::Failed) {
-                e->status = PluginStatus::Failed;
-                e->reason = PluginFailReason::MissingHardDep;
-                e->fail_detail = dep;
-                push_event(id, phase, PluginStatus::Failed, PluginFailReason::MissingHardDep, dep);
-                result.ok = false;
-                dep_fail = true;
-                break;
-            }
-        }
-        if (dep_fail) {
+            push_event(id, phase, PluginStatus::Disabled, PluginFailReason::None, "options_or_gate");
             continue;
         }
-
-        try {
-            PluginContext load_ctx = last_ctx_;
-            load_ctx.config = &last_config_;
-            load_ctx.services.clear();
-            const auto &man = e->manifest;
-            for (const auto &svc : man.requires_services) {
-                if (void *fn = lookup_service(svc)) {
-                    load_ctx.services.emplace(svc, fn);
-                }
-            }
-            for (const auto &svc : man.soft_requires_services) {
-                if (void *fn = lookup_service(svc)) {
-                    load_ctx.services.emplace(svc, fn);
-                }
-            }
-            e->plugin->load(load_ctx);
-            e->status = PluginStatus::Loaded;
-            e->loaded_phases.push_back(phase);
-            result.loaded_order.push_back(id);
-            push_event(id, phase, PluginStatus::Loaded, PluginFailReason::None, {});
-        } catch (const std::exception &ex) {
-            e->status = PluginStatus::Failed;
-            e->reason = PluginFailReason::LoadThrew;
-            e->fail_detail = ex.what();
-            push_event(id, phase, PluginStatus::Failed, PluginFailReason::LoadThrew, ex.what());
-            result.ok = false;
-            // Fail dependents later in this phase that hard-depend on us
-            for (auto &other : entries_) {
-                if (other.status != PluginStatus::Registered && other.status != PluginStatus::Loaded) {
-                    continue;
-                }
-                if (std::find(other.loaded_phases.begin(), other.loaded_phases.end(), phase) !=
-                    other.loaded_phases.end()) {
-                    continue;
-                }
-                for (const auto &dep : other.manifest.depends) {
-                    if (dep == id) {
-                        other.status = PluginStatus::Failed;
-                        other.reason = PluginFailReason::MissingHardDep;
-                        other.fail_detail = id;
-                        push_event(other.manifest.id, phase, PluginStatus::Failed,
-                                   PluginFailReason::MissingHardDep, id);
-                    }
-                }
-            }
-        } catch (...) {
-            e->status = PluginStatus::Failed;
-            e->reason = PluginFailReason::LoadThrew;
-            e->fail_detail = "unknown";
-            push_event(id, phase, PluginStatus::Failed, PluginFailReason::LoadThrew, "unknown");
-            result.ok = false;
-        }
+        runnable.insert(id);
     }
 
+    // Conflicts are decided between the packages that are runnable in this phase.
+    std::unordered_set<std::string> conflict_dead;
+    for (const auto &id : runnable) {
+        Entry *e = find(id);
+        std::vector<std::string> conflicts = e->spec.info.conflicts;
+        if (e->spec.info.native.has_value()) {
+            for (const auto &other : e->spec.info.native->conflicts) {
+                conflicts.push_back(other);
+            }
+        }
+        for (const auto &other : conflicts) {
+            if (runnable.count(other) == 0) {
+                continue;
+            }
+            conflict_dead.insert(id);
+            conflict_dead.insert(other);
+        }
+    }
+    for (const auto &id : conflict_dead) {
+        Entry *e = find(id);
+        if (e == nullptr) {
+            continue;
+        }
+        EntryOutcome outcome;
+        outcome.status = PluginStatus::Failed;
+        outcome.reason = PluginFailReason::Conflict;
+        outcome.detail = "conflict";
+        reg.outcomes[id][static_cast<std::uint32_t>(phase)] = outcome;
+        if (e->native == NativeState::Active) {
+            e->status = PluginStatus::Failed;
+            e->reason = PluginFailReason::Conflict;
+        }
+        push_event(id, phase, PluginStatus::Failed, PluginFailReason::Conflict, "conflict");
+    }
+
+    // Pass 2: dependencies, services and execution in the frozen order.
+    auto outcome_failed = [&](const std::string &id) {
+        const auto entry = reg.outcomes.find(id);
+        if (entry == reg.outcomes.end()) {
+            return false;
+        }
+        const auto it = entry->second.find(static_cast<std::uint32_t>(phase));
+        return it != entry->second.end() && it->second.status == PluginStatus::Failed;
+    };
+    for (const auto &id : order_) {
+        Entry *e = find(id);
+        if (e == nullptr) {
+            continue;
+        }
+        const bool native_face = has_phase(e->native_phases, phase);
+        const bool lua_face = has_phase(e->lua_phases, phase);
+        if (!native_face && !lua_face) {
+            continue;
+        }
+        if (conflict_dead.count(id) != 0) {
+            continue;
+        }
+        if (runnable.count(id) == 0) {
+            continue;
+        }
+        const PluginContext &ctx = contexts.at(id);
+
+        // Hard dependencies of this phase: a package-scope edge needs the target's
+        // applicable entry in this or an earlier phase; a native-scope edge needs it
+        // natively active. A target that only declares a later phase is a hard
+        // failure here.
+        bool blocked = false;
+        std::string blocked_by;
+        for (const auto &edge : hard_edges(e->spec)) {
+            const Entry *d = find(edge.target);
+            if (d == nullptr) {
+                blocked = true;
+                blocked_by = edge.target;
+                break;
+            }
+            if (edge.native_scope) {
+                if (d->native != NativeState::Active) {
+                    blocked = true;
+                    blocked_by = edge.target;
+                    break;
+                }
+                continue;
+            }
+            if (outcome_failed(edge.target)) {
+                blocked = true;
+                blocked_by = edge.target;
+                break;
+            }
+            // The target participates in this phase (native or lua) or already ran.
+            const bool target_here = has_phase(d->native_phases, phase) || has_phase(d->lua_phases, phase);
+            if (!target_here) {
+                if (d->has_native && d->native != NativeState::Active) {
+                    blocked = true;
+                    blocked_by = edge.target;
+                    break;
+                }
+                if (d->native != NativeState::Active && !has_phase(d->lua_phases, phase)) {
+                    blocked = true;
+                    blocked_by = edge.target;
+                    break;
+                }
+            }
+        }
+        if (blocked) {
+            EntryOutcome outcome;
+            outcome.status = PluginStatus::Failed;
+            outcome.reason = PluginFailReason::MissingHardDep;
+            outcome.detail = blocked_by;
+            reg.outcomes[id][static_cast<std::uint32_t>(phase)] = outcome;
+            if (e->status != PluginStatus::Disabled) {
+                e->status = PluginStatus::Failed;
+                e->reason = PluginFailReason::MissingHardDep;
+                e->fail_detail = blocked_by;
+            }
+            push_event(id, phase, PluginStatus::Failed, PluginFailReason::MissingHardDep, blocked_by);
+            result.ok = false;
+            continue;
+        }
+
+        if (native_face) {
+            if (!activate_entry(*e, ctx)) {
+                EntryOutcome outcome;
+                outcome.status = e->status == PluginStatus::Disabled ? PluginStatus::Disabled
+                                                                    : PluginStatus::Failed;
+                outcome.reason = e->reason;
+                outcome.detail = e->fail_detail;
+                reg.outcomes[id][static_cast<std::uint32_t>(phase)] = outcome;
+                result.ok = false;
+                continue; // the same package's Lua face is blocked by its native failure
+            }
+        }
+        bool succeeded = true;
+        // The native face of the phase runs first (inside the current state's VM API),
+        // then the package's Lua face, in the same package.
+        if (native_face && e->native != NativeState::Failed) {
+            const auto hook = e->lua_phase_callbacks.find(static_cast<std::uint32_t>(phase));
+            if (hook != e->lua_phase_callbacks.end()) {
+                try {
+                    succeeded = hook->second(ctx, L);
+                } catch (...) {
+                    succeeded = false;
+                    e->fail_detail = "native_phase_threw";
+                }
+                if (!succeeded) {
+                    e->fail_detail = e->fail_detail.empty() ? "native_phase_failed" : e->fail_detail;
+                }
+            }
+        }
+        bool skipped = false;
+        if (succeeded && lua_face) {
+            if (e->native == NativeState::Failed) {
+                succeeded = false;
+            } else if (L != nullptr && lua_runner_ != nullptr) {
+                PluginLuaEntryRequest request;
+                request.id = e->manifest.id;
+                request.owner_modname = e->spec.owner_modname;
+                request.root = &e->spec.root;
+                request.lua_entry = &e->spec.lua_entry;
+                request.root_id = &e->spec.root_id;
+                request.external = e->spec.external;
+                request.info = &e->spec.info;
+                request.config = &e->spec.config;
+                request.phase = phase;
+                request.ctx = &ctx;
+                std::string error;
+                switch (lua_runner_(request, L, &error)) {
+                case PluginLuaFaceResult::Ran:
+                    break;
+                case PluginLuaFaceResult::Skipped:
+                    skipped = true;
+                    break;
+                case PluginLuaFaceResult::Failed:
+                default:
+                    succeeded = false;
+                    e->fail_detail = error;
+                    break;
+                }
+            }
+        }
+        if (skipped) {
+            EntryOutcome outcome;
+            outcome.status = PluginStatus::Disabled;
+            outcome.detail = "predicate";
+            reg.outcomes[id][static_cast<std::uint32_t>(phase)] = outcome;
+            if (e->status != PluginStatus::Failed) {
+                e->status = PluginStatus::Disabled;
+                e->fail_detail = "predicate";
+            }
+            push_event(id, phase, PluginStatus::Disabled, PluginFailReason::None, "predicate");
+            continue;
+        }
+        EntryOutcome outcome;
+        if (succeeded) {
+            outcome.status = PluginStatus::Loaded;
+            reg.loaded[static_cast<std::uint32_t>(phase)].push_back(id);
+            result.loaded_order.push_back(id);
+            push_event(id, phase, PluginStatus::Loaded, PluginFailReason::None, {});
+        } else {
+            outcome.status = PluginStatus::Failed;
+            outcome.reason = PluginFailReason::LoadThrew;
+            outcome.detail = e->fail_detail;
+            push_event(id, phase, PluginStatus::Failed, PluginFailReason::LoadThrew,
+                       e->fail_detail);
+            e->status = PluginStatus::Failed;
+            e->reason = PluginFailReason::LoadThrew;
+            result.ok = false;
+            // Poison this phase's hard dependents immediately; the order guarantees
+            // they come later.
+            for (auto &other : entries_) {
+                if (other.manifest.id == id) {
+                    continue;
+                }
+                for (const auto &edge : hard_edges(other.spec)) {
+                    if (edge.target != id) {
+                        continue;
+                    }
+                    EntryOutcome failed;
+                    failed.status = PluginStatus::Failed;
+                    failed.reason = PluginFailReason::MissingHardDep;
+                    failed.detail = id;
+                    reg.outcomes[other.manifest.id][static_cast<std::uint32_t>(phase)] = failed;
+                    other.status = PluginStatus::Failed;
+                    other.reason = PluginFailReason::MissingHardDep;
+                    push_event(other.manifest.id, phase, PluginStatus::Failed,
+                               PluginFailReason::MissingHardDep, id);
+                }
+            }
+        }
+        reg.outcomes[id][static_cast<std::uint32_t>(phase)] = outcome;
+    }
     return result;
+}
+
+LoadResult PluginHost::activate_native(PluginPhase phase) {
+    if (phase != PluginPhase::EarlyNative) {
+        LoadResult result;
+        result.ok = false;
+        return result; // state phases need a registry: dispatch_lua_phase
+    }
+    PluginContext ctx;
+    ctx.is_client = planned_is_client_;
+    ctx.is_windows = planned_is_windows_;
+    ctx.has_luajit = planned_has_luajit_;
+    auto result = run_phase(phase, nullptr, 0, nullptr, ctx);
+    loaded_native_order_ = result.loaded_order;
+    return result;
+}
+
+LoadResult PluginHost::dispatch_lua_phase(PluginPhase phase, lua_State *L,
+                                          std::uint64_t registry_token,
+                                          const PluginStateFacts &facts) {
+    LoadResult result;
+    if (phase == PluginPhase::EarlyNative) {
+        result.ok = false;
+        return result;
+    }
+    RegistryState &reg = registry_state(registry_token);
+    const auto key = static_cast<std::uint32_t>(phase);
+    if (reg.latched.count(key) != 0 && reg.latched[key]) {
+        // Each registry runs one phase once; re-entry returns the recorded outcome.
+        for (const auto &id : reg.loaded[key]) {
+            result.loaded_order.push_back(id);
+        }
+        return result;
+    }
+    reg.latched[key] = true;
+    PluginContext ctx;
+    ctx.is_client = planned_is_client_;
+    ctx.is_windows = planned_is_windows_;
+    ctx.has_luajit = facts.has_luajit;
+    ctx.is_mastersim = facts.is_mastersim;
+    return run_phase(phase, L, registry_token, &reg, ctx);
+}
+
+void PluginHost::release_registry(std::uint64_t registry_token) {
+    registries_.erase(registry_token);
 }
 
 bool PluginHost::unload_plugin(std::string_view id, PluginContext &ctx) {
     Entry *e = find(id);
-    if (!e || e->status != PluginStatus::Loaded) {
+    if (e == nullptr || e->native != NativeState::Active || e->plugin == nullptr) {
         return false;
     }
     if (!e->manifest.support_reload) {
         return false;
     }
     e->plugin->unload(ctx);
+    e->native = NativeState::Pending;
     e->status = PluginStatus::Registered;
-    e->loaded_phases.clear();
     push_event(id, PluginPhase::None, PluginStatus::Registered, PluginFailReason::None, "unloaded");
     return true;
 }

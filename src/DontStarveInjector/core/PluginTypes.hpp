@@ -107,6 +107,9 @@ struct PluginContext {
     // Host-filled role facts the manifest's `requires` is evaluated against.
     bool is_windows = false;
     bool has_luajit = false;
+    // State phases only: TheWorld.ismastersim. A state without a world reads
+    // false, exactly like the Lua host's `TheWorld ~= nil and ... or false`.
+    bool is_mastersim = false;
     const ConfigView *config = nullptr;
     // Host-filled before load(): requires_services (hard) + soft_requires present only.
     std::unordered_map<std::string, void *> services;
@@ -118,11 +121,15 @@ struct PluginRequires {
     int8_t is_client = -1;
     int8_t is_windows = -1;
     int8_t has_luajit = -1;
+    // Only a state phase can evaluate this (TheWorld exists); a process phase
+    // (EarlyNative) cannot, so a package that declares it needs a state phase.
+    int8_t is_mastersim = -1;
 
     bool satisfied_by(const PluginContext &ctx) const {
         return matches(is_client, ctx.is_client) && matches(is_windows, ctx.is_windows) &&
-               matches(has_luajit, ctx.has_luajit);
+               matches(has_luajit, ctx.has_luajit) && matches(is_mastersim, ctx.is_mastersim);
     }
+    bool constrains_state_phase() const { return is_mastersim >= 0; }
 
 private:
     static bool matches(int8_t want, bool actual) {

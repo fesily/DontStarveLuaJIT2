@@ -124,7 +124,7 @@ class GenPluginsManifestTest(unittest.TestCase):
 
             partial = json.loads(completed.out_path.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
             self.assertEqual(partial["schema_version"], 2)
-            self.assertEqual(partial["abi_version"], "2")
+            self.assertEqual(partial["abi_version"], "3")
             self.assertEqual(partial["platform"], "windows")
             self.assertEqual(len(partial["plugins"]), 1)
             entry = partial["plugins"][0]
@@ -299,7 +299,7 @@ class GenPluginsManifestTest(unittest.TestCase):
             "repo": "fesily/DontStarveLuaJIT2",
             "release_tag": "v1.2.3",
             "mod_version": "1.2.3",
-            "abi_version": "2",
+            "abi_version": "3",
             "platform": platform,
             "plugins": [
                 {
@@ -360,7 +360,7 @@ class GenPluginsManifestTest(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             merged = json.loads((td / "out.json").read_text(encoding="utf-8"))
             self.assertEqual(merged["schema_version"], 2)
-            self.assertEqual(merged["abi_version"], "2")
+            self.assertEqual(merged["abi_version"], "3")
             self.assertNotIn("platform", merged)
             plats = merged["plugins"][0]["platforms"]
             self.assertTrue(plats["windows"]["available"])
@@ -376,7 +376,7 @@ class GenPluginsManifestTest(unittest.TestCase):
             ),
             "abi drift": (
                 [self._partial("windows", abi_version="1"), self._partial("linux")],
-                "abi_version '2' differs from '1'",
+                "abi_version '3' differs from '1'",
             ),
             "cross-platform version": (
                 [

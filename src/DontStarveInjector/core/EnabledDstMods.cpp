@@ -144,7 +144,9 @@ std::string client_modindex_name() {
     return engine_reports_dev_build() ? "modindex_dev" : "modindex";
 }
 
-std::vector<std::string> client_enabled_mod_names() {
+// The profile file this role's enablement is read from. Empty when the role has no
+// attributable owner (no Steam identity, no shard overrides).
+std::filesystem::path client_profile_path() {
     std::filesystem::path profile = env_path("DS_LUAJIT_TEST_CLIENT_MODINDEX_PATH");
     if (profile.empty()) {
         const auto account = steam_account_id_for_admission();
@@ -165,7 +167,14 @@ std::vector<std::string> client_enabled_mod_names() {
         }
         profile = save / client_modindex_name();
     }
+    return profile;
+}
 
+std::vector<std::string> client_enabled_mod_names() {
+    const auto profile = client_profile_path();
+    if (profile.empty()) {
+        return {};
+    }
     // modindex is a Klei persistent string; GetPersistentString decodes it.
     const auto text = GetPersistentString(profile);
     if (!text) {
@@ -174,11 +183,21 @@ std::vector<std::string> client_enabled_mod_names() {
         return {};
     }
     std::string error;
-    return parse_enabled_mod_table(*text, util::path_to_utf8(profile),
-                                   EnabledEntryFilter::ClientIndexEntry, &error);
+    auto names = parse_enabled_mod_table(*text, util::path_to_utf8(profile),
+                                         EnabledEntryFilter::ClientIndexEntry, &error);
+    if (!error.empty()) {
+        // "Read it but got nothing" must be distinguishable from "no mods enabled".
+        const std::string tail = text->size() > 60 ? text->substr(text->size() - 60) : *text;
+        std::fprintf(stderr,
+                     "[plugin-discover] client profile unparsed path=%s bytes=%zu tail=%s "
+                     "reason=%s\n",
+                     util::path_to_utf8(profile).c_str(), text->size(), tail.c_str(),
+                     error.c_str());
+    }
+    return names;
 }
 
-std::vector<std::string> server_enabled_mod_names() {
+std::filesystem::path server_profile_path() {
     std::filesystem::path profile = env_path("DS_LUAJIT_TEST_MODOVERRIDES_PATH");
     if (profile.empty()) {
         const auto game_info = GetServerGameInfo();
@@ -189,9 +208,14 @@ std::vector<std::string> server_enabled_mod_names() {
         }
         std::string reason;
         profile = GetServerModOverridesForAdmission(game_info, ownerdir, &reason);
-        if (profile.empty()) {
-            return {};
-        }
+    }
+    return profile;
+}
+
+std::vector<std::string> server_enabled_mod_names() {
+    const auto profile = server_profile_path();
+    if (profile.empty()) {
+        return {};
     }
     return parse_modoverrides_enabled_names(profile);
 }
@@ -327,6 +351,14 @@ std::vector<std::string> parse_modoverrides_enabled_names(const std::filesystem:
     std::string error;
     return parse_enabled_mod_table(bytes, util::path_to_utf8(path),
                                    EnabledEntryFilter::ProfileEntry, &error);
+}
+
+std::uint32_t enabled_mod_account_id() {
+    return steam_account_id_for_admission();
+}
+
+std::filesystem::path enabled_mod_profile_path(bool is_client) {
+    return is_client ? client_profile_path() : server_profile_path();
 }
 
 std::vector<EnabledDstMod> enumerate_enabled_dst_mods(bool is_client) {

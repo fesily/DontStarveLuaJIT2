@@ -23,8 +23,10 @@ mods/<你的mod>/
   scripts/                        -- 可选：Lua 插件面自己的 modimport 根
 ```
 
-一个 mod 最多同时提供同一插件的**两个面**：原生（EarlyNative）与 Lua（拥有者 env 注册时的钩子）。
-两个面共用 `modinfo.lua` 里声明的同一个 `plugin_id`。
+一个 mod 最多同时提供同一插件的**两个面**：原生（模块）与 Lua（`plugin_main.lua`）。两个面
+共用 `modinfo.lua` 里声明的同一个 `plugin_id`，由顶层 `phases` 决定各自在哪些阶段执行
+（缺省 `AfterModMain`）；原生模块在它自己的第一个 native 阶段才被映射，Lua 面在同阶段的
+原生面之后执行（详见 §3）。
 
 ---
 
@@ -56,14 +58,18 @@ plugin_id = "vendor.feature"   -- 插件唯一身份，见 §5 字符集
 -- 可选字段（从根清单读取）
 -- when / can_load                     -- 宿主在加载前门控
 -- configuration_options = { ... }     -- 选项规则见 docs/plugin-system.md §5
--- 外部包不进入 PluginHost 阶段表：phases / depends / soft_depends / conflicts 不参与加载
+-- 外部包和其它包进入同一张阶段表：
+--   phases      决定两个面在哪些阶段执行；缺省 AfterModMain。纯 Lua 面可写
+--               "AfterLuaBridge"（更早，此时还没有本 mod 的 owner env）或 "AfterModMain"。
+--   depends / soft_depends / conflicts  参与全包排序（顶层 id 空间）。
 -- when = function(ctx) return ctx.is_mastersim ~= false end
 ```
 
 `plugin_main.lua`（Lua 插件面）
 
 ```lua
--- 拥有者 env 注册后、其 modmain 之前，由运行时钩子执行；每个 modmain 状态执行一次。
+-- 宿主在本 state 的阶段分发中执行：AfterLuaBridge 时没有 owner env（用桥接环境）；
+-- AfterModMain 时用本 mod 已注册的 owner env，每个 modmain 状态执行一次。
 -- 这里只返回/定义插件体；when / phases / depends / configuration_options 全部来自
 -- 根 modinfo.lua（host 字段），不要在这个文件里定义。print 等引擎函数可用；
 -- GameInjector / GameLuaInjector 由宿主显式授予（本 env 的 raw 全局，且 when/can_load
@@ -109,7 +115,14 @@ mods/MyPack/plugin_myfeature.dylib   -- macOS（macOS 同时识别 .dylib 与 .s
 luajit_plugin_pack = true
 plugin_id = "vendor.feature"
 version = "1.0.0"
-phases = { "EarlyNative", "AfterModMain" }   -- 有模块就必须含 "EarlyNative"
+-- 阶段与面：
+--   字符串 "EarlyNative" / "AfterLuaBridge" / "AfterModMain" 选中哪个面：
+--     EarlyNative 只选原生；其余阶段优先 Lua 面，没有 Lua 入口时选原生。
+--   显式表可以给每个面单独指定：
+--     phases = { { phase = "AfterLuaBridge", native = true },
+--                { phase = "AfterModMain", native = true, lua = true } }
+--   原生面可以从任一 state 阶段开始（晚加载）：先映射模块，再跑该阶段回调。
+phases = { "EarlyNative", "AfterModMain" }
 priority = 10                                -- 一个数，两个面同一顺序
 requires = { is_windows = true, is_client = true }   -- 声明式角色闸门，两面都评
 configuration_options = { … }                -- 行上的 host_gate 就是原生面的闸门
@@ -136,7 +149,7 @@ MyPlugin g_plugin;
 } // namespace
 
 DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;   // "2"；缺失或不符 → abi_mismatch，init 不执行
+    return DS_PLUGIN_ABI_VERSION;   // "3"；缺失或不符 → abi_mismatch，init 不执行
 }
 
 DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
@@ -146,8 +159,9 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
 }
 ```
 
-原生登记是一个全有或全无的事务：恰好提交 1 个 `IPlugin`，option schema / service /
-GameInjector export / signature provider 无键冲突，才会发布；投影 id 已被占用时窗口根本
+原生登记是一个全有或全无的事务：恰好提交 1 个 `IPlugin`，service /
+GameInjector export / signature provider 无键冲突，且每个声明了 native 面的 state 阶段都注册了
+`register_lua_phase_callback`，才会发布；投影 id 不在计划里时窗口根本
 不打开（`registration_rejected`），`ds_plugin_module_init` 不执行；
 失败时全部回滚（进入过 `ds_plugin_module_init` 的模块保持映射，不会 `dlclose`）。
 
@@ -155,20 +169,24 @@ GameInjector export / signature provider 无键冲突，才会发布；投影 id
 
 ## 3. 两个入口的执行语义
 
-| 文件 | 谁执行 | 次数 |
+| 入口 | 谁执行 | 次数 |
 |---|---|---|
 | `modmain.lua` | DST 游戏 | 每个 mod 脚本装载状态一次（专用服一次启动会有前端/脚本状态 + shard 状态两次） |
-| `plugin_main.lua` | 运行时的 `InitializeModMain` 环境钩子 | 拥有者 env 注册后、该 mod 的 modmain 之前一次；每个跑 modmain 的 `lua_State` 一次；`when` 为假时**零次** |
+| `plugin_main.lua` | C++ 宿主的阶段分发 | 每个 `lua_State` 的每个声明阶段一次（阶段锁存）；`when`/`can_load` 为假时**零次** |
+| 原生 `register_lua_phase_callback` | C++ 宿主的阶段分发 | 每个 `lua_State` 的每个声明 native 阶段一次，先于同包同阶段的 Lua 面 |
 | `scripts/**.lua` | 你的 `plugin_main.lua` 通过 `modimport` | 由你控制；每个面执行一次时通常一次 |
 
-- `plugin_main.lua` **不会**被 DST 执行；`modmain.lua` **不会**被运行时钩子执行。
-  两个入口可以并存，各自执行一次。
-- `worldgen` 状态不跑 `modmain.lua`，也不会建立准入表；在那里调用读取 API 一律被拒绝。
+- `plugin_main.lua` **不会**被 DST 执行；`modmain.lua` **不会**被宿主执行（宿主只按阶段表
+  跑 `plugin_main.lua` 和模块回调）。两个入口可以并存，各自执行各自的次数。
+- 没有本 mod modmain 的状态（`worldgen`、前端状态）不派发 `AfterModMain`：那里没有 owner
+  env，`AfterModMain` 的两个面都不执行；显式声明 `AfterLuaBridge` 的面仍在该状态执行
+  （父环境是桥接环境）。
 - Lua 面在隔离环境中执行：`external = true`。`when`/`can_load`/`load` 三个阶段都能拿到
   宿主**显式授予**的 `injector`/`game_lua_injector`（`plugin_main.lua` 的 env 里是
   `GameInjector`/`GameLuaInjector` raw 全局），但拿不到本运行时的 `mod_env`/`controller`。
-  包 env 的父是**拥有者 mod 的 env**：Lua 面在 `InitializeModMain` 钩子里、拥有者 env 已路由到
-  共享 `declared` 授权之后加载，因此 `GLOBAL` 就是那份共享 proxy，`GLOBAL.rawget`/
+  包 env 的父在 `AfterModMain` 是**拥有者 mod 的 env**（DST 已创建全部 env 并完成
+  共享 `declared` 授权，宿主在安装器 `_M:Main` 里一次派发），在 `AfterLuaBridge` 是框架环境，
+  因此 `GLOBAL` 就是那份共享 proxy，`GLOBAL.rawget`/
   `rawget(GLOBAL, …)`/`rawset` 与宿主一致，且不拿 `luajit.registry`。注入器两表只作为
   本 env 的 raw 全局（以及 `when`/`can_load` 的 ctx 字段）；父 env 对这两个名字的查找被屏蔽，
   `GLOBAL.GameInjector` 仅 installer 面（本 mod 自己的插件）可用。
@@ -259,27 +277,27 @@ local source, reason = GameInjector.DS_LUAJIT_pack_readfile(modname, "scripts/ex
 -- 拒绝时: nil, reason
 ```
 
-- 两个 API 只查**当前 `lua_State`** 的准入表：别的状态、`worldgen` 状态、未准入的 mod 都拒绝。
+- 两个 API 只查**本进程的启动计划**（`PluginHost::package_for_owner`）：未在本轮启动准入的 mod 一律 `not_admitted`；模块/入口文件的读取由 core.vm 自己完成，同样按计划里的 root identity 每次复核。
 - `relpath` 是包内相对路径（`/` 分隔）：绝对路径、盘符路径、`..`、反斜杠、NUL 一律拒绝。
 - 根内任何符号链接/重解析点都被拒绝（POSIX `O_NOFOLLOW`，Windows 句柄归一化后比较路径前缀）。
 - `pack_readfile(modname, "modinfo.lua")` 返回**已审核字节**，永远不会重新执行清单。
-- 运行时的 Lua 面加载不再调用 `pack_readfile`：它用引擎 `kleiloadlua` 读包根下的
-  `modinfo.lua`/`plugin_main.lua`/`modimport` 目标；`pack_readfile` 保留给需要已审核字节的
-  调用方。
+- 运行时的 Lua 面完全由 core.vm 的 runner 读取：`plugin_main.lua` 与嵌套 `modimport`
+  走与 `pack_readfile` 相同的受控读取（计划里的 root identity + 包内相对路径 + 二进制
+  chunk 拒绝）；`pack_readfile` 保留给需要读取同一份字节的调用方。
 - 单次读取上限 1 MiB。
 
 `pack_readfile` / `pack_root` 直接返回的 `reason`：
 
 | reason | 含义 |
 |---|---|
-| `no_state` | 当前 `lua_State` 还没建立本轮准入表（含 worldgen） |
+| `not_admitted` | 该 mod 不在本轮启动计划（未启用/被拒/身份冲突） |
 | `bad_args` | 参数不是字符串 |
 | `rejected_path` | 路径越界/绝对/盘符/`..`/反斜杠/ADS 冒号 |
 | `symlink_rejected` | 根或根内任一组件是符号链接/重解析点 |
 | `root_replaced` | 准入后根目录对象被替换（device/inode 或卷序列号不符） |
 | `not_found` | 文件不存在 |
 | `not_regular` | 目标不是普通文件（目录、FIFO、设备） |
-| `not_admitted` | 该 mod 不在本轮准入表（未启用/被拒/身份冲突） |
+
 | `too_large` | 超过 1 MiB |
 | `root_open_failed` / `root_unverifiable` / `not_a_directory` | 根或路径组件不可确认（被替换/权限） |
 | `open_failed` / `stat_failed` / `read_failed` | 底层打开/读取失败（原因随附） |
@@ -386,7 +404,7 @@ harness 用真实 `modoverrides.lua` / `client_save/modindex(_dev)` 授权（不
 - ❌ 用 `plugin_id` 之外的目录名另起身份；或让 `<mod>/plugins/` 承载插件。
 - ❌ 客户端原生依赖 `-force_enable_mods`/`modsettings.lua`/临时启用 → 不会获得原生权限。
 - ❌ 读取根外路径、绝对路径、符号链接 → 一律 `nil, reason`。
-- ❌ 依赖 Lua face 在 `worldgen` 执行 → 那里没有准入表，读取被拒绝。
+- ❌ 依赖 Lua face 在 `worldgen` 执行 → 那个状态没有 owner env，该面的 AfterModMain 记为 `owner_unavailable`。
 
 参考：`docs/plugin-system.md` §14（运行时规则）、`tests/fixtures/external_pack_mod/`
 （模板）、`tests/plugin_external_pack/run.py`（真机 harness）。

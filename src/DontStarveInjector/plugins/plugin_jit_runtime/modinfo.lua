@@ -24,6 +24,7 @@ conflicts = {}
 support_reload = false
 requires = { has_luajit = true }
 priority = 70
--- AlwaysOn when has_luajit: ForceJitOpt + EnabledJIT always apply from config.
+-- AlwaysOn when has_luajit: ForceJitOpt + EnabledJIT apply from the resolved config
+-- (EnabledJIT is a hand-written Mod/modinfo.lua option, not a package row).
 configuration_options = {}
 

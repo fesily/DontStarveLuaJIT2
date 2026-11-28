@@ -6,6 +6,7 @@
 #include "game/InjectorFileHijack.hpp"
 #include "game/PrivateLuaRegistry.hpp"
 #include "game/GameLuaInternal.hpp"
+#include "injector/PluginStageDispatch.hpp"
 #include "DontStarveSignature.hpp"
 #include "CoreVmSignatures.hpp"
 #include "core/SignatureResolveApi.hpp"
@@ -201,6 +202,27 @@ struct GameLuaContextImpl : GameLuaContext {
 
         do_lua_env(*this, L, "GAME_INIT");
         gameLuaInjectorFramework.init(*this, L);
+        // One registry per state: every state phase dispatches under this token, and
+        // the plan's per-owner Lua faces reuse this state's own package tables.
+        ds::core_vm::detail::plugin_state_open(L);
+        // Both VM branches meet here, with the framework's myenv ready: hand the event
+        // bus the first state phase (`after_lua_bridge`), which runs package Lua faces
+        // before any DST modmain exists.
+        {
+            const int top = api._lua_gettop(L);
+            api.push_private_root(L);
+            api._lua_getfield(L, -1, GameLuaInjectorName);
+            if (api._lua_istable(L, -1)) {
+                api._lua_getfield(L, -1, "push_event");
+                api._lua_pushstring(L, "after_lua_bridge");
+                if (api._lua_pcall(L, 1, 0, 0) != 0) {
+                    spdlog::error("after_lua_bridge push failed: {}",
+                                  api._lua_tostring(L, -1) ?: "?");
+                    api._lua_pop(L, 1);
+                }
+            }
+            api._lua_settop(L, top);
+        }
 
         if (InjectorConfig::instance()->enable_lua_debugger) {
             dontstarveinjector::lua_debugger_helper::initialize_lua_debugger();
@@ -338,6 +360,9 @@ struct GameLuaContextImpl : GameLuaContext {
         HOOK_LUA_API(lua_close) + [](lua_State *L) {
             lua_event_notifyer(LUA_EVENT::close_state, L);
             spdlog::info("lua_close:{}", (void *) L);
+            // Before the state's closures go away: drop this registry's recorded
+            // phase outcomes and its token.
+            ds::core_vm::detail::plugin_state_close(L);
             (*currentCtx)->_lua_close(L);
             // The state's closures are gone with it: release their hook slots.
             (*currentCtx).cfuncHooks.drop_state(L);

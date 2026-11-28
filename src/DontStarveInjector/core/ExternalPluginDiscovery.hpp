@@ -1,11 +1,11 @@
 #pragma once
-#include "config/InjectorHostConfig.hpp"
-#include "PluginHost.hpp"
+#include "ExternalPackFs.hpp"
+#include "PluginModinfo.hpp"
+#include "PluginTypes.hpp"
+#include "config/InjectorHostConfig.hpp" // DS_INJECTOR_CXX_API
 
 #include <filesystem>
-#include <functional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace ds::plugin {
@@ -17,28 +17,37 @@ namespace ds::plugin {
 DS_INJECTOR_CXX_API bool path_under_root(const std::filesystem::path &root,
                                          const std::filesystem::path &candidate);
 
-struct ExternalDiscoverReport {
-    size_t mods_seen = 0;
-    size_t plugins_accepted = 0; // native registrations that published
-    size_t modules_loaded = 0;
-    std::vector<std::string> skipped; // reason lines
-    std::vector<std::string> loaded_modules;
+// One external pack this startup may run. The whole record is frozen here: the
+// reviewed manifest bytes, the pinned root identity, the resolved phase plan, the
+// current-platform module, the Lua entry and the owner's own option view. Nothing
+// after this point re-reads a pack root, so enabling/disabling a pack at runtime
+// needs a restart (the plan is process-fixed).
+struct ExternalPluginCandidate {
+    std::string modname;       // DST owner mod name (the real one, never an alias)
+    std::string root;          // canonical pack root (UTF-8 generic)
+    PackRootIdentity root_id{};
+    PluginModinfo info;        // reviewed manifest, phase_plan resolved
+    std::string modinfo_bytes; // exact bytes this startup reviewed
+    std::string plugin_id;
+    std::string stem;
+    std::filesystem::path module;    // current-platform module; empty => Lua only
+    std::filesystem::path lua_entry; // plugin_main.lua when the pack ships one
+    ConfigView config;               // owner's startup options (defaults + saved)
 };
 
-// Optional test seam: if set, called instead of real LoadLibrary path.
-// `stem` comes from C (never the module file name) and `manifest` is the native
-// projection already parsed out of the reviewed root modinfo.lua.
-using ExternalModuleLoadFn = std::function<bool(const std::filesystem::path &module_path,
-                                                std::string_view stem, PluginManifest manifest,
-                                                std::string *skip_reason)>;
+struct ExternalDiscoverReport {
+    size_t mods_seen = 0;
+    size_t plugins_accepted = 0;
+    std::vector<std::string> skipped; // "modname: reason"
+    std::vector<ExternalPluginCandidate> candidates;
+};
 
-// Startup (EarlyNative) admission: one external mod == one plugin rooted at the
-// mod directory. Native candidates are the root's plugin_*<ext> files; the
-// profile decides enablement, the root manifest decides identity. Lua faces are
-// bound later per lua_State (see ExternalPluginAdmission.hpp).
+// Startup admission: one external mod == one plugin rooted at the mod directory.
+// The profile decides enablement, the root manifest decides identity, the pinned
+// root identity decides which files count, and the owner's saved
+// configuration_options decide the gate — this installation's env/cmd and luajit
+// config file never do. Accepted packs enter the process plan here and only here.
 DS_INJECTOR_CXX_API ExternalDiscoverReport
-discover_and_load_external_plugins(PluginHost &host, bool is_client,
-                                   const std::filesystem::path &this_mod_root,
-                                   ExternalModuleLoadFn load_fn = {});
+discover_enabled_external_plugins(bool is_client, const std::filesystem::path &this_mod_root);
 
 } // namespace ds::plugin

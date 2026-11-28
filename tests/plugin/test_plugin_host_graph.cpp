@@ -62,8 +62,9 @@ TEST_CASE("test_plugin_host_graph/empty_registry") {
     PluginHost host;
     ConfigView cfg;
     PluginContext ctx;
-    host.resolve(cfg, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test(cfg);
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE(lr.loaded_order.empty());
     REQUIRE(lr.ok);
 }
@@ -84,8 +85,9 @@ TEST_CASE("test_plugin_host_graph/topo_linear") {
     host.register_test_plugin(&b, b.man);
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
-    host.resolve(ConfigView{}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test(ConfigView{});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(lr.loaded_order.size(), 2);
     REQUIRE_EQ(lr.loaded_order[0], "B");
     REQUIRE_EQ(lr.loaded_order[1], "A");
@@ -123,8 +125,9 @@ TEST_CASE("test_plugin_host_graph/topo_diamond") {
     host.register_test_plugin(&c, c.man);
     host.register_test_plugin(&d, d.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(lr.loaded_order.size(), 4);
     auto pos = [&](const char *id) {
         auto it = std::find(lr.loaded_order.begin(), lr.loaded_order.end(), id);
@@ -146,8 +149,9 @@ TEST_CASE("test_plugin_host_graph/soft_dep_missing") {
     PluginHost host;
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(a.load_count, 1);
     REQUIRE_EQ(host.status("A"), PluginStatus::Loaded);
     REQUIRE_EQ(host.fail_reason("A"), PluginFailReason::None);
@@ -168,8 +172,9 @@ TEST_CASE("test_plugin_host_graph/soft_dep_present") {
     host.register_test_plugin(&a, a.man);
     host.register_test_plugin(&z, z.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(lr.loaded_order.size(), 2);
     REQUIRE_EQ(lr.loaded_order[0], "Z");
     REQUIRE_EQ(lr.loaded_order[1], "A");
@@ -184,8 +189,9 @@ TEST_CASE("test_plugin_host_graph/hard_dep_missing") {
     PluginHost host;
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(a.load_count, 0);
     REQUIRE_EQ(host.status("A"), PluginStatus::Failed);
     REQUIRE_EQ(host.fail_reason("A"), PluginFailReason::MissingHardDep);
@@ -205,8 +211,9 @@ TEST_CASE("test_plugin_host_graph/conflict_both_enabled") {
     host.register_test_plugin(&a, a.man);
     host.register_test_plugin(&b, b.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(a.load_count, 0);
     REQUIRE_EQ(b.load_count, 0);
     REQUIRE_EQ(host.status("A"), PluginStatus::Failed);
@@ -232,8 +239,9 @@ TEST_CASE("test_plugin_host_graph/conflict_one_enabled") {
     ConfigView cfg;
     cfg["enA"] = ConfigValue::boolean(true);
     cfg["enB"] = ConfigValue::boolean(false);
-    host.resolve(cfg, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test(cfg);
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(a.load_count, 1);
     REQUIRE_EQ(b.load_count, 0);
     REQUIRE_EQ(host.status("A"), PluginStatus::Loaded);
@@ -259,8 +267,9 @@ TEST_CASE("test_plugin_host_graph/cycle_three") {
     host.register_test_plugin(&b, b.man);
     host.register_test_plugin(&c, c.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(a.load_count, 0);
     REQUIRE_EQ(b.load_count, 0);
     REQUIRE_EQ(c.load_count, 0);
@@ -283,12 +292,13 @@ TEST_CASE("test_plugin_host_graph/phase_barrier") {
     host.register_test_plugin(&x, x.man);
     host.register_test_plugin(&y, y.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto early = host.load_phase(PluginPhase::EarlyNative);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto early = host.activate_native(PluginPhase::EarlyNative);
     REQUIRE_EQ(early.loaded_order.size(), 1);
     REQUIRE_EQ(early.loaded_order[0], "X");
     REQUIRE_EQ(y.load_count, 0);
-    auto late = host.load_phase(PluginPhase::AfterModMain);
+    auto late = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(late.loaded_order.size(), 1);
     REQUIRE_EQ(late.loaded_order[0], "Y");
     REQUIRE_EQ(y.load_count, 1);
@@ -304,8 +314,9 @@ TEST_CASE("test_plugin_host_graph/phase_skip_disabled") {
     PluginContext ctx;
     ConfigView cfg;
     cfg["on"] = ConfigValue::boolean(false);
-    host.resolve(cfg, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test(cfg);
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(a.load_count, 0);
     REQUIRE_EQ(host.status("A"), PluginStatus::Disabled);
 }
@@ -332,8 +343,9 @@ TEST_CASE("test_plugin_host_graph/load_throw_fails_dependents") {
     host.register_test_plugin(&a, a.man);
     host.register_test_plugin(&c, c.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(b.load_count, 1);
     REQUIRE_EQ(a.load_count, 0);
     REQUIRE_EQ(c.load_count, 0);
@@ -358,8 +370,9 @@ TEST_CASE("test_plugin_host_graph/priority_tiebreak") {
     host.register_test_plugin(&b, b.man);
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(lr.loaded_order.size(), 2);
     REQUIRE_EQ(lr.loaded_order[0], "A");
     REQUIRE_EQ(lr.loaded_order[1], "B");
@@ -379,8 +392,9 @@ TEST_CASE("test_plugin_host_graph/profiler_before_hide") {
     host.register_test_plugin(&jit, jit.man);
     host.register_test_plugin(&profiler, profiler.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    auto lr = host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    auto lr = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_EQ(lr.loaded_order.size(), 2);
     REQUIRE_EQ(lr.loaded_order[0], "debug.profiler");
     REQUIRE_EQ(lr.loaded_order[1], "jit.runtime");
@@ -395,8 +409,9 @@ TEST_CASE("test_plugin_host_graph/sticky_no_unload") {
     PluginHost host;
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE_FALSE(host.unload_plugin("A", ctx));
     REQUIRE_EQ(a.unload_count, 0);
     REQUIRE_EQ(host.status("A"), PluginStatus::Loaded);
@@ -411,8 +426,9 @@ TEST_CASE("test_plugin_host_graph/reload_unload") {
     PluginHost host;
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
-    host.resolve({}, ctx);
-    host.load_phase(PluginPhase::AfterModMain);
+    host.set_startup_config_for_test({});
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
     REQUIRE(host.unload_plugin("A", ctx));
     REQUIRE_EQ(a.unload_count, 1);
 }
@@ -430,8 +446,9 @@ TEST_CASE("test_plugin_host_graph/network_rpc_option_matrix") {
         host.register_test_plugin(&rpc, rpc.man);
         PluginContext ctx;
         ConfigView cfg = cfg_true({"NetworkOpt"});
-        host.resolve(cfg, ctx);
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        host.set_startup_config_for_test(cfg);
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE_EQ(lr.loaded_order.size(), 1);
         REQUIRE_EQ(lr.loaded_order[0], "network.rpc");
@@ -445,8 +462,9 @@ TEST_CASE("test_plugin_host_graph/network_rpc_option_matrix") {
         PluginContext ctx;
         ConfigView cfg;
         cfg["NetworkOpt"] = ConfigValue::boolean(false);
-        host.resolve(cfg, ctx);
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        host.set_startup_config_for_test(cfg);
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE(lr.loaded_order.empty());
         REQUIRE_EQ(rpc.load_count, 0);
@@ -469,9 +487,10 @@ TEST_CASE("test_plugin_host_graph/network_sim_option_matrix") {
         PluginContext ctx;
         ConfigView cfg;
         cfg["EnableNetSim"] = ConfigValue::boolean(false);
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_NE(std::find(rr.disabled.begin(), rr.disabled.end(), "network.sim"), rr.disabled.end());
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE(lr.loaded_order.empty());
         REQUIRE_EQ(sim.load_count, 0);
@@ -484,9 +503,10 @@ TEST_CASE("test_plugin_host_graph/network_sim_option_matrix") {
         host.register_test_plugin(&sim, sim.man);
         PluginContext ctx;
         ConfigView cfg = cfg_true({"EnableNetSim"});
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_NE(std::find(rr.enabled.begin(), rr.enabled.end(), "network.sim"), rr.enabled.end());
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE_EQ(lr.loaded_order.size(), 1);
         REQUIRE_EQ(lr.loaded_order[0], "network.sim");
@@ -518,13 +538,14 @@ TEST_CASE("test_plugin_host_graph/network_entity_hard_dep_on_rpc") {
         ConfigView cfg;
         cfg["NetworkOpt"] = ConfigValue::boolean(false);
         cfg["NetworkOptEntity"] = ConfigValue::boolean(true);
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_EQ(host.status("network.rpc"), PluginStatus::Disabled);
         REQUIRE_EQ(host.status("network.entity"), PluginStatus::Failed);
         REQUIRE_EQ(host.fail_reason("network.entity"), PluginFailReason::MissingHardDep);
         REQUIRE_NE(std::find(rr.failed.begin(), rr.failed.end(), "network.entity"), rr.failed.end());
-        host.load_phase(PluginPhase::EarlyNative);
-        host.load_phase(PluginPhase::AfterModMain);
+        host.activate_native(PluginPhase::EarlyNative);
+        host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
         REQUIRE_EQ(rpc.load_count, 0);
         REQUIRE_EQ(entity.load_count, 0);
     }
@@ -538,18 +559,19 @@ TEST_CASE("test_plugin_host_graph/network_entity_hard_dep_on_rpc") {
         host.register_test_plugin(&entity, entity.man);
         PluginContext ctx;
         ConfigView cfg = cfg_true({"NetworkOpt", "NetworkOptEntity"});
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE(rr.failed.empty());
         REQUIRE_EQ(host.status("network.rpc"), PluginStatus::Registered);
         REQUIRE_EQ(host.status("network.entity"), PluginStatus::Registered);
 
-        auto lr_early = host.load_phase(PluginPhase::EarlyNative);
+        auto lr_early = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr_early.ok);
         REQUIRE_EQ(lr_early.loaded_order.size(), 1);
         REQUIRE_EQ(lr_early.loaded_order[0], "network.rpc");
         REQUIRE_EQ(rpc.load_count, 1);
 
-        auto lr_late = host.load_phase(PluginPhase::AfterModMain);
+        auto lr_late = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
         REQUIRE(lr_late.ok);
         REQUIRE_EQ(entity.load_count, 1);
         REQUIRE_EQ(host.status("network.entity"), PluginStatus::Loaded);
@@ -574,11 +596,12 @@ TEST_CASE("test_plugin_host_graph/network_entity_hard_dep_on_rpc") {
         ConfigView cfg;
         cfg["NetworkOpt"] = ConfigValue::boolean(true);
         cfg["NetworkOptEntity"] = ConfigValue::boolean(false);
-        host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_EQ(host.status("network.rpc"), PluginStatus::Registered);
         REQUIRE_EQ(host.status("network.entity"), PluginStatus::Disabled);
-        host.load_phase(PluginPhase::EarlyNative);
-        host.load_phase(PluginPhase::AfterModMain);
+        host.activate_native(PluginPhase::EarlyNative);
+        host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1);
         REQUIRE_GE(rpc.load_count, 1);
         REQUIRE_EQ(entity.load_count, 0);
     }
@@ -600,10 +623,11 @@ TEST_CASE("test_plugin_host_graph/render_vbpool_option_matrix") {
         ctx.is_client = true;
         ConfigView cfg;
         cfg["EnableVBPool"] = ConfigValue::boolean(true);
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_NE(std::find(rr.enabled.begin(), rr.enabled.end(), "render.vbpool"), rr.enabled.end());
         REQUIRE(rr.failed.empty());
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE_EQ(lr.loaded_order.size(), 1);
         REQUIRE_EQ(lr.loaded_order[0], "render.vbpool");
@@ -620,9 +644,10 @@ TEST_CASE("test_plugin_host_graph/render_vbpool_option_matrix") {
         ctx.is_client = true;
         ConfigView cfg;
         cfg["EnableVBPool"] = ConfigValue::boolean(false);
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_NE(std::find(rr.disabled.begin(), rr.disabled.end(), "render.vbpool"), rr.disabled.end());
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE(lr.loaded_order.empty());
         REQUIRE_EQ(vb.load_count, 0);
@@ -639,11 +664,14 @@ TEST_CASE("test_plugin_host_graph/render_vbpool_option_matrix") {
         ctx.is_client = false;
         ConfigView cfg;
         cfg["EnableVBPool"] = ConfigValue::boolean(true);
-        auto rr = host.resolve(cfg, ctx);
-        REQUIRE_NE(std::find(rr.disabled.begin(), rr.disabled.end(), "render.vbpool"), rr.disabled.end());
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        host.set_startup_config_for_test(cfg);
+    (void)host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.loaded_order.empty());
         REQUIRE_EQ(vb.load_count, 0);
+        // `can_load` is the object's own last word, evaluated when its native face is
+        // about to activate.
+        REQUIRE_EQ(host.status("render.vbpool"), PluginStatus::Disabled);
     }
     vb.allow = true;
 }
@@ -687,10 +715,11 @@ TEST_CASE("test_plugin_host_graph/render_angle_backend_parameter_matrix") {
         ctx.is_client = true;
         ConfigView cfg;
         cfg["AngleBackend"] = ConfigValue::string(backend);
-        auto rr = host.resolve(cfg, ctx);
+        host.set_startup_config_for_test(cfg);
+    auto rr = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
         REQUIRE_NE(std::find(rr.enabled.begin(), rr.enabled.end(), "render.angle"), rr.enabled.end());
         REQUIRE(rr.failed.empty());
-        auto lr = host.load_phase(PluginPhase::EarlyNative);
+        auto lr = host.activate_native(PluginPhase::EarlyNative);
         REQUIRE(lr.ok);
         REQUIRE_EQ(lr.loaded_order.size(), 1);
         REQUIRE_EQ(lr.loaded_order[0], "render.angle");
@@ -709,10 +738,11 @@ TEST_CASE("test_plugin_host_graph/render_angle_backend_parameter_matrix") {
         ctx.is_client = false;
         ConfigView cfg;
         cfg["AngleBackend"] = ConfigValue::string("vulkan");
-        auto rr = host.resolve(cfg, ctx);
-        REQUIRE_NE(std::find(rr.disabled.begin(), rr.disabled.end(), "render.angle"), rr.disabled.end());
-        host.load_phase(PluginPhase::EarlyNative);
+        host.set_startup_config_for_test(cfg);
+    (void)host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+        host.activate_native(PluginPhase::EarlyNative);
         REQUIRE_EQ(angle.load_count, 0);
+        REQUIRE_EQ(host.status("render.angle"), PluginStatus::Disabled);
     }
 }
 
@@ -729,8 +759,11 @@ TEST_CASE("test_plugin_host_graph/requires_services_missing_fails") {
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
-    auto r = host.resolve(cfg, ctx);
-    REQUIRE_NE(std::find(r.failed.begin(), r.failed.end(), "need.svc"), r.failed.end());
+    host.set_startup_config_for_test(cfg);
+    auto r = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    REQUIRE_NE(std::find(r.enabled.begin(), r.enabled.end(), "need.svc"), r.enabled.end());
+    const auto lr = host.activate_native(PluginPhase::EarlyNative);
+    REQUIRE_FALSE(lr.ok);
     REQUIRE_EQ(host.fail_reason("need.svc"), PluginFailReason::MissingService);
 }
 
@@ -752,10 +785,11 @@ TEST_CASE("test_plugin_host_graph/requires_services_present_injects") {
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
-    auto r = host.resolve(cfg, ctx);
+    host.set_startup_config_for_test(cfg);
+    auto r = host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
     REQUIRE_EQ(std::find(r.failed.begin(), r.failed.end(), "has.svc"), r.failed.end());
     REQUIRE_NE(std::find(r.enabled.begin(), r.enabled.end(), "has.svc"), r.enabled.end());
-    auto lr = host.load_phase(PluginPhase::EarlyNative);
+    auto lr = host.activate_native(PluginPhase::EarlyNative);
     REQUIRE(lr.ok);
     REQUIRE(a.seen == reinterpret_cast<void *>(&dummy_svc));
 }
@@ -778,9 +812,10 @@ TEST_CASE("test_plugin_host_graph/failed_provider_poisons_dependents") {
     host.register_test_plugin(&a, a.man);
     PluginContext ctx;
     ConfigView cfg;
-    auto r = host.resolve(cfg, ctx);
+    host.set_startup_config_for_test(cfg);
+    (void)host.resolve_startup(ctx.is_client, ctx.is_windows, ctx.has_luajit);
+    const auto lr = host.activate_native(PluginPhase::EarlyNative);
+    REQUIRE_FALSE(lr.ok);
     REQUIRE_EQ(host.fail_reason("B"), PluginFailReason::MissingService);
     REQUIRE_EQ(host.fail_reason("A"), PluginFailReason::MissingHardDep);
-    REQUIRE_NE(std::find(r.failed.begin(), r.failed.end(), "A"), r.failed.end());
-    REQUIRE_NE(std::find(r.failed.begin(), r.failed.end(), "B"), r.failed.end());
 }

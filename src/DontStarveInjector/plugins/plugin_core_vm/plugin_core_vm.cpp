@@ -13,6 +13,7 @@
 #include "util/PathText.hpp"
 
 #include "GameLua.hpp"
+#include "injector/PluginStageDispatch.hpp"
 #include "LuaEvent.hpp"
 #include "DontStarveSignature.hpp"
 #include "CoreVmSignatures.hpp"
@@ -129,18 +130,20 @@ struct CoreVmPlugin final : IPlugin {
 
 CoreVmPlugin g_core_vm;
 
-bool run_signature_and_replace(const ds::core_vm::BootstrapArgs &args) {
+// The caller reads the resulting VM type from the context, never from this return:
+// a successful replace that degrades to the engine VM must report Puc.
+ds::core_vm::BootstrapVm run_signature_and_replace(const ds::core_vm::BootstrapArgs &args) {
     // Shared function_relocation: process-wide capstone/ctx (refcounted).
     if (!function_relocation::init_ctx()) {
         showError("can't init signature");
-        return false;
+        return ds::core_vm::BootstrapVm::Unavailable;
     }
     auto defer_ctx = create_defer(&function_relocation::deinit_ctx);
 
     auto lua51 = loadlib(lua51_name);
     if (!lua51) {
         showError("can't load lua51");
-        return false;
+        return ds::core_vm::BootstrapVm::Unavailable;
     }
     auto defer1 = create_defer([&lua51]() {
         if (lua51)
@@ -164,7 +167,7 @@ bool run_signature_and_replace(const ds::core_vm::BootstrapArgs &args) {
     ds::sig::ResolveReport lua_anchor{};
     if (!ds::sig::host_resolve("core.vm.lua_module", &lua_anchor) || lua_anchor.target_va == 0) {
         spdlog::error("can't find luamodule base address ({})", lua_anchor.detail);
-        return false;
+        return ds::core_vm::BootstrapVm::Unavailable;
     }
     ProcessMutex mtx("DontStarveInjectorSignature");
     std::lock_guard guard{mtx};
@@ -174,14 +177,30 @@ bool run_signature_and_replace(const ds::core_vm::BootstrapArgs &args) {
     auto res = SignatureUpdater::create_or_update(args.is_client, lua_base);
     if (!res) {
         showError(res.error());
-        return false;
+        return ds::core_vm::BootstrapVm::Unavailable;
     }
     unloadlib(lua51);
     lua51 = nullptr;
     auto &val = res.value();
-    ReplaceLuaModule(mainPath, val.signatures, val.exports);
+    const bool replaced = ReplaceLuaModule(mainPath, val.signatures, val.exports);
     replace_game_branch_flag_to_dev(mainPath);
-    return true;
+    if (!replaced) {
+        spdlog::warn("[plugin_core_vm] ReplaceLuaModule could not reinitialize the VM");
+        return ds::core_vm::BootstrapVm::Unavailable;
+    }
+    // The actual VM type is the context's, not "the replace call returned true".
+    const auto lua_type = GetGameLuaContext().luaType;
+    switch (lua_type) {
+    case GameLuaType::jit:
+    case GameLuaType::jit_gen:
+        return ds::core_vm::BootstrapVm::LuaJit;
+    case GameLuaType::game:
+    case GameLuaType::_51:
+        return ds::core_vm::BootstrapVm::Puc;
+    case GameLuaType::unknown:
+    default:
+        return ds::core_vm::BootstrapVm::Unavailable;
+    }
 }
 
 } // namespace
@@ -194,56 +213,13 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
     if (!host) {
         return false;
     }
-    // OB-S2: VM option schema owned here (modinfo defaults + allowed_sources).
-    // Inline entries match former RegisterCoreOptionSchema VM trio; use Host
-    // API (exported) rather than linking RegisterCoreVmOptionSchema from Injector.
-    using namespace ds::plugin;
-    constexpr auto kDefaultSaveEnv =
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::ModinfoDefault) |
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::SaveFile) |
-        static_cast<ds::config::ConfigSourceMask>(ds::config::ConfigSource::EnvOrCmd);
-    {
-        OptionSchemaEntry e;
-        e.key = std::string{ds::config::keys::kDisableJITWhenServer};
-        e.type = ConfigValueType::Bool;
-        e.default_value = ConfigValue::boolean(ModConfigurationOptions::DisableJITWhenServer.default_value);
-        e.allowed_sources = ds::config::kConfigSourceAll;
-        if (!host->register_option_schema(std::move(e))) {
-            std::fprintf(stderr, "[plugin_core_vm] schema conflict %s\n",
-                         std::string{ds::config::keys::kDisableJITWhenServer}.c_str());
-            return false;
-        }
-    }
-    {
-        OptionSchemaEntry e;
-        e.key = std::string{ds::config::keys::kLuaVmType};
-        e.type = ConfigValueType::String;
-        e.default_value = ConfigValue::string(std::string{ModConfigurationOptions::LuaVmType.default_value});
-        for (const auto &opt : ModConfigurationOptions::LuaVmType.options) {
-            e.allowed.emplace_back(opt);
-        }
-        for (const char *alias : {"lua51", "51", "5.1", "_51", "jit_gen"}) {
-            e.allowed.emplace_back(alias);
-        }
-        e.allowed_sources = ds::config::kConfigSourceAll;
-        if (!host->register_option_schema(std::move(e))) {
-            std::fprintf(stderr, "[plugin_core_vm] schema conflict %s\n",
-                         std::string{ds::config::keys::kLuaVmType}.c_str());
-            return false;
-        }
-    }
-    {
-        OptionSchemaEntry e;
-        e.key = std::string{ds::config::keys::kEnabledGenGC};
-        e.type = ConfigValueType::Bool;
-        e.default_value = ConfigValue::boolean(ModConfigurationOptions::EnabledGenGC.default_value);
-        e.allowed_sources = kDefaultSaveEnv;
-        if (!host->register_option_schema(std::move(e))) {
-            std::fprintf(stderr, "[plugin_core_vm] schema conflict %s\n",
-                         std::string{ds::config::keys::kEnabledGenGC}.c_str());
-            return false;
-        }
-    }
+    // The one process-wide plan: every later state phase dispatches through it, and
+    // each package's Lua face is replayed by this module inside the live lua_State.
+    ds::core_vm::detail::set_plugin_host(host);
+    host->set_lua_entry_runner(&ds::core_vm::detail::run_lua_face);
+    // OB-S2: the VM option schema (LuaVmType / EnabledGenGC / DisableJITWhenServer)
+    // is owned by the cascade (BuildCascadeSchema), not by this module: the module
+    // can be skipped while core.vm still runs, and a package row never overrides it.
     // Publish GameLuaContext via host service table (no peer DLL name coupling).
     // Returns GameLuaContext& — treated as LightUserdata-sized pointer for schema.
     if (!host->register_service("ds_core_vm_get_game_lua_context", &ds_core_vm_get_game_lua_context)) {
@@ -265,19 +241,23 @@ DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host)
         }
     }
     host->register_plugin(&g_core_vm);
+    // The VM trio rows (LuaVmType, EnabledGenGC, DisableJITWhenServer) come from
+    // BuildCascadeSchema() at boot: the runtime schema must not depend on this module
+    // being mapped, so nothing is registered here (this line only proves init ran).
     std::fprintf(stderr,
-                 "[plugin_core_vm] module init registered core.vm + VM schema "
-                 "(%s, %s, %s)\n",
+                 "[plugin_core_vm] module init registered core.vm "
+                 "(VM trio rows: %s, %s, %s come from BuildCascadeSchema)\n",
                  std::string{ds::config::keys::kLuaVmType}.c_str(),
                  std::string{ds::config::keys::kEnabledGenGC}.c_str(),
                  std::string{ds::config::keys::kDisableJITWhenServer}.c_str());
     return true;
 }
 // Hard failures call showError (exit). Soft miss (no luamodule base) returns false.
-DS_PLUGIN_MODULE_EXPORT bool ds_core_vm_run_signature_and_replace(const ds::core_vm::BootstrapArgs *args) {
+DS_PLUGIN_MODULE_EXPORT ds::core_vm::BootstrapVm
+ds_core_vm_run_signature_and_replace(const ds::core_vm::BootstrapArgs *args) {
     if (!args) {
         spdlog::error("[plugin_core_vm] ds_core_vm_run_signature_and_replace: null args");
-        return false;
+        return ds::core_vm::BootstrapVm::Unavailable;
     }
     std::fprintf(stderr, "[plugin_core_vm] running signature + ReplaceLuaModule\n");
 

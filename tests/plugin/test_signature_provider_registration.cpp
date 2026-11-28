@@ -90,10 +90,15 @@ PluginManifest next_module_manifest() {
     return man;
 }
 
-// Mirrors DynamicPluginLoader: open, run init, end, then publish/discard.
+// Mirrors DynamicPluginLoader: the plan registers the package, then open, run init,
+// end, then publish/discard.
 bool run_module(PluginHost &host, const ProviderV1 &provider, bool init_result) {
     bool ok = false;
-    host.begin_module_registration(next_module_manifest(), false);
+    const auto manifest = next_module_manifest();
+    if (!host.register_test_package(manifest)) {
+        return false;
+    }
+    host.begin_module_registration(manifest, false);
     ok = init_result ? host.register_signature_provider(&provider) : false;
     host.register_plugin(&g_provider_module_plugin);
     host.end_module_registration();
@@ -112,8 +117,10 @@ TEST_CASE("test_signature_provider_registration/window_and_versions") {
     auto provider = make_fake(fake);
     REQUIRE_FALSE(host.register_signature_provider(&provider));
     REQUIRE_EQ(host.signature_provider_count(), 0);
+    const auto manifest = next_module_manifest();
+    REQUIRE(host.register_test_package(manifest));
 
-    REQUIRE(host.begin_module_registration(next_module_manifest(), false));
+    REQUIRE(host.begin_module_registration(manifest, false));
     host.register_plugin(&g_provider_module_plugin);
     auto wrong_size = provider;
     wrong_size.struct_size = sizeof(ProviderV1) - 8;
@@ -142,7 +149,9 @@ TEST_CASE("test_signature_provider_registration/failed_init_publishes_nothing") 
     REQUIRE_EQ(host.signature_provider_count(), 0);
 
     // A staged provider from a failed module must not leak into the next one.
-    REQUIRE(host.begin_module_registration(next_module_manifest(), false));
+    const auto manifest = next_module_manifest();
+    REQUIRE(host.register_test_package(manifest));
+    REQUIRE(host.begin_module_registration(manifest, false));
     host.register_plugin(&g_provider_module_plugin);
     REQUIRE(host.register_signature_provider(&provider));
     host.end_module_registration();

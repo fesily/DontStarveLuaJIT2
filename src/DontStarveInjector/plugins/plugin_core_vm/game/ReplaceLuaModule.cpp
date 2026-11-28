@@ -12,7 +12,7 @@ using ds::core_vm::detail::CacheRuntimeSetup;
 using ds::core_vm::detail::RequestVmType;
 using ds::core_vm::detail::ReinitializeCurrentVm;
 
-void ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures, const ListExports_t &exports) {
+bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures, const ListExports_t &exports) {
     auto ictx = InjectorCtx::instance();
 
     // init game lua
@@ -31,5 +31,5 @@ void ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures,
     }
 
     RequestVmType(luaType, nullptr, "Default VM type setup");
-    ReinitializeCurrentVm("ReplaceLuaModule startup");
+    return ReinitializeCurrentVm("ReplaceLuaModule startup");
 }

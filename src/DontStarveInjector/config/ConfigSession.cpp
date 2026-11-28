@@ -67,24 +67,13 @@ DS_INJECTOR_CXX_API const ResolvedConfig *ensure_resolved() {
     return current();
 }
 
-DS_INJECTOR_CXX_API void refresh_cascade_after_plugins(
-    const ds::plugin::ConfigSchemaRegistry &host_schema) {
-    auto &cascade = cascade_option_schema();
-    for (const auto *e : host_schema.all()) {
-        if (e == nullptr) {
-            continue;
-        }
-        // add() keeps the existing entry on a conflict. A VM-key conflict means
-        // plugin_core_vm's copy and the BuildCascadeSchema() seed diverged; the
-        // seeded entries win, so make that visible instead of silently dropping
-        // the plugin's definition.
-        if (!cascade.add(*e)) {
-            spdlog::warn("config: plugin schema '{}' differs from the cascade seed; keeping the seeded entry",
-                         e->key);
-        }
-    }
+DS_INJECTOR_CXX_API void refresh_cascade_for_plugins(
+    const ds::plugin::ConfigSchemaRegistry &schema) {
+    // The caller owns the whole schema (preset keys + every installed package's
+    // scalar rows), so the cascade resolves against exactly that set: no merge, no
+    // late re-add, and the same priority order as ConfigResolve.cpp.
     auto ctx = build_cascade_context();
-    g_resolved_config = ds::config::resolve(cascade, ctx);
+    g_resolved_config = ds::config::resolve(schema, ctx);
 }
 
 } // namespace ds::config

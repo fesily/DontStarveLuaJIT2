@@ -737,274 +737,54 @@ local function main()
 				end
 			end)
 		end
-		-- Path A Lua PluginHost (AfterModMain). M4+ features load from plugins/init.
-		-- Plugin chunks run in this mod's own (installer) env: it already carries the shared
-		-- installer grant (GLOBAL proxy, jit/ffi/package, injector tables), MODROOT/loaders and
-		-- the engine's Add*PostInit, so no second view or rebinding is needed.
+		-- Both automatic state phases are dispatched by the injector's C++ host: it owns
+		-- the package plan, the order, the declared gates and every owner's resolved
+		-- configuration. This mod only hands it the owner environments the engine created
+		-- for this state — an external pack runs in its owner's env, a built-in package in
+		-- the injector's own. `AfterLuaBridge` already ran from the framework event.
 		do
-			local function run_mod_chunk(relpath)
-				local path = MODROOT .. relpath
-				local chunk = kleiloadlua(path)
-				if type(chunk) == "string" then
-					error(string.format("error loading %s:\n%s", path, chunk), 2)
-				end
-				if type(chunk) ~= "function" then
-					error(string.format("expected function chunk for %s, got %s", path, type(chunk)), 2)
-				end
-				setfenv(chunk, env)
-				return chunk()
-			end
-			local function config_for_mod(owning_modname, key)
-				if owning_modname == nil or owning_modname == modname then
-					return GetModConfigData(key)
-				end
-				if type(KnownModIndex) ~= "table"
-					or type(KnownModIndex.GetModConfigurationOptions_Internal) ~= "function" then
-					return nil
-				end
-				local ok, cfg = pcall(function()
-					return KnownModIndex:GetModConfigurationOptions_Internal(owning_modname)
-				end)
-				if not ok or type(cfg) ~= "table" then
-					return nil
-				end
-				for _, option in pairs(cfg) do
-					if type(option) == "table" and option.name == key then
-						if option.saved ~= nil then
-							return option.saved
-						end
-						return option.default
-					end
-				end
-				return nil
-			end
-			local PluginHost = run_mod_chunk("plugins/host.lua")
-			local registry = run_mod_chunk("plugins/init.lua") or {}
-			-- External enabled luajit_plugin_pack mods (faces only; native via C EarlyNative).
-			-- One admission table per VM state: the C side resolves roots, checks the root
-			-- manifest and arbitrates identity against built-ins and this process's native
-			-- registrations. This mod only hands in the game's actual selection.
-			do
-				local ok_disc, discover = pcall(run_mod_chunk, "plugins/discover_external.lua")
-				if ok_disc and type(discover) == "table" and type(discover.run) == "function" then
-					local install_admissions = runtime and runtime.root
-						and rawget(runtime.root, "_install_external_pack_admissions")
-					local pack_root = GameInjector.DS_LUAJIT_external_pack_root
-					local pack_readfile = GameInjector.DS_LUAJIT_pack_readfile
-					local external_modnames = {}
-					local pack_io_ready = type(install_admissions) == "function"
-						and type(pack_root) == "function"
-						and type(pack_readfile) == "function"
-					if pack_io_ready then
-						local function add_modname(candidate)
-							if type(candidate) ~= "string" or candidate == "" then
-								return
-							end
-							local compatible = true
-							if type(KnownModIndex) == "table"
-								and type(KnownModIndex.IsModCompatibleWithMode) == "function" then
-								local okc, value = pcall(function()
-									return KnownModIndex:IsModCompatibleWithMode(candidate)
-								end)
-								if okc then
-									compatible = value ~= false
-								end
-							end
-							if compatible then
-								external_modnames[#external_modnames + 1] = candidate
-							end
-						end
-						if type(ModManager) == "table" and type(ModManager.mods) == "table" then
-							for _, entry in ipairs(ModManager.mods) do
-								if type(entry) == "table" and type(entry.env) == "table" then
-									add_modname(entry.env.modname)
-								end
-							end
-						elseif type(ModManager) == "table"
-							and type(ModManager.GetEnabledModNames) == "function" then
-							local okn, names = pcall(function()
-								return ModManager:GetEnabledModNames()
-							end)
-							if okn and type(names) == "table" then
-								for _, candidate in ipairs(names) do
-									add_modname(candidate)
-								end
-							end
-						end
-						local okb, bind_report = pcall(install_admissions, external_modnames)
-						if okb and type(bind_report) == "table" then
-							print(string.format(
-								"[luajit][plugin-discover] admission bound=%s lua_only=%s native=%s",
-								tostring(bind_report.bound_mods),
-								tostring(bind_report.plugins_lua_only),
-								tostring(bind_report.plugins_native)))
-						elseif not okb then
-							print("[luajit][plugin-discover] admission failed: " .. tostring(bind_report))
-						end
-					else
-						-- Old core.vm or a state without the hand-off: no external Lua faces.
-						print("[luajit][plugin-discover] skip reason=no_pack_io")
-					end
-					-- Candidate registration only; the Lua face loads when the owner env is
-					-- known. The env hook below is installed before any other mod's modmain.
-					local pending_external = {}
-					if pack_io_ready then
-						local ok_run, candidates = pcall(discover.run, {
-							this_modname = modname,
-							modnames = external_modnames,
-							pack_root = pack_root,
-						})
-						if ok_run and type(candidates) == "table" then
-							for i = 1, #candidates do
-								local candidate = candidates[i]
-								if type(candidate) == "table"
-									and type(candidate.modname) == "string" then
-									pending_external[candidate.modname] = candidate
-								end
-							end
-						elseif not ok_run then
-							print("[luajit][plugin-discover] run failed: " .. tostring(candidates))
-						end
-					end
-					local package_load = run_mod_chunk("plugins/package_load.lua")
-					-- The engine's kleiloadlua resolves DST virtual paths (`../mods/<dir>/...`) and
-					-- refuses absolute ones, while the admission hands a canonical realpath. Read
-					-- pack files through the injector instead: pack_readfile is scoped to the
-					-- admitted root (identity pinned) and takes a pack-relative path, so the face
-					-- loads the same bytes the manifest review saw, wherever the pack lives.
-					local function pack_chunk_loader(candidate)
-						local root = candidate.root
-						local modname = candidate.modname
-						local raw_loadstring = rawget(_G, "loadstring") or loadstring
-						return function(path)
-							if type(path) ~= "string" then
-								return "pack read: path must be a string"
-							end
-							if path:sub(1, #root) ~= root then
-								return "pack read: outside the pack root: " .. path
-							end
-							local rel = path:sub(#root + 1):gsub("^/+", "")
-							if rel == "" then
-								return "pack read: empty path"
-							end
-							local bytes, reason = pack_readfile(modname, rel)
-							if type(bytes) ~= "string" then
-								return "pack read " .. rel .. ": " .. tostring(reason)
-							end
-							if bytes:sub(1, 1) == "\27" then
-								return "pack read " .. rel .. ": binary chunks are not accepted"
-							end
-							local chunk, err = raw_loadstring(bytes, "@" .. path)
-							if chunk == nil then
-								return tostring(err)
-							end
-							return chunk
-						end
-					end
-					local function load_external_face(candidate, owner_env)
-						local function config_lookup(key)
-							return config_for_mod(candidate.modname, key)
-						end
-						local pack_api = {
-							MODROOT = candidate.root,
-							kleiloadlua = pack_chunk_loader(candidate),
-							config_modname = candidate.modname,
-							config_for_mod = config_for_mod,
-							external = true,
-							entry_file = "plugin_main.lua",
-							expected_plugin_id = candidate.plugin_id,
-							parent_env = owner_env,
-							injector = GameInjector,
-							game_lua_injector = GameLuaInjector,
-							GetModConfigData = config_lookup,
-							print = print,
-							AddGamePostInit = owner_env and owner_env.AddGamePostInit or nil,
-						}
-						local ok, plugin = pcall(package_load.load_package_from_root,
-							candidate.root, candidate.stem, pack_api)
-						if not ok or type(plugin) ~= "table" then
-							print("[luajit][plugin] external face failed mod="
-								.. tostring(candidate.modname) .. ": " .. tostring(plugin))
-							return
-						end
-						local ctx = {
-							injector = GameInjector,
-							game_lua_injector = GameLuaInjector,
-							has_luajit = hasluajit,
-							is_client = not TheNet:IsDedicated(),
-							is_windows = os_is_windows,
-							config = config_lookup,
-							config_for_mod = config_for_mod,
-						}
-						local gate_ok = true
-						if type(plugin.can_load) == "function" then
-							gate_ok = plugin.can_load(ctx) and true or false
-						end
-						if gate_ok and type(plugin.when) == "function" then
-							gate_ok = plugin.when(ctx) and true or false
-						end
-						if not gate_ok then
-							print("[luajit][plugin] external face disabled mod="
-								.. tostring(candidate.modname))
-							return
-						end
-						local load_ok, err = pcall(plugin.load, ctx)
-						if not load_ok then
-							print("[luajit][plugin] external face error mod="
-								.. tostring(candidate.modname) .. ": " .. tostring(err))
-						else
-							print("[luajit][plugin] external face loaded mod="
-								.. tostring(candidate.modname))
-						end
-					end
-					if manager then
-						manager:add_env_hook(function(name, hooked_env)
-							local candidate = pending_external[name]
-							if candidate ~= nil then
-								pending_external[name] = nil
-								load_external_face(candidate, hooked_env)
-							end
-						end)
+			local owner_envs = {}
+			if type(ModManager) == "table" and type(ModManager.mods) == "table" then
+				for _, mod in ipairs(ModManager.mods) do
+					-- scripts/mods.lua: an enabled mod's `mod` IS its env and carries modname.
+					local owner_env = mod
+					local name = type(owner_env) == "table"
+						and (owner_env.modname or (owner_env.env and owner_env.env.modname))
+					if type(name) == "string" and name ~= "" then
+						owner_envs[name] = owner_env
 					end
 				end
 			end
-			local host = PluginHost.new()
-			host:register_all(registry)
-			local gate_ctx = {
-				injector = GameInjector,
-				game_lua_injector = GameLuaInjector,
-				has_luajit = hasluajit,
-				is_client = not TheNet:IsDedicated(),
-				is_windows = os_is_windows,
-				-- nil when TheWorld is not ready yet; plugins fall back to TheWorld.
-				-- Keep boolean false (client shard) distinct from nil (world not ready).
-				is_mastersim = TheWorld and TheWorld.ismastersim,
-				-- The captured real jit table (nil on a VM without LuaJIT).
-				jit = jit,
-				mod_env = env,
-				config_for_mod = config_for_mod,
-			}
-			print(string.format(
-				"[luajit][plugin] resolve has_luajit=%s is_client=%s LuaVmType=%s",
-				tostring(gate_ctx.has_luajit),
-				tostring(gate_ctx.is_client),
-				tostring(GetModConfigData("LuaVmType"))))
-			host:resolve(function(key) return GetModConfigData(key) end, gate_ctx)
-			local lr = host:load_phase(PluginHost.Phase.AfterModMain)
-			if not lr.ok then
-				print("[luajit][plugin] AfterModMain load reported failures")
-			end
-			for _, ev in ipairs(host:events_list()) do
-				if ev.status == PluginHost.Status.Failed
-					or ev.status == PluginHost.Status.Disabled
-					or ev.status == PluginHost.Status.Loaded then
-					print(string.format(
-						"[luajit][plugin] plugin=%s phase=%s status=%s reason=%s detail=%s",
-						tostring(ev.plugin_id), tostring(ev.phase), tostring(ev.status),
-						tostring(ev.reason), tostring(ev.detail)))
+			local dispatcher = type(GameLuaInjector) == "table"
+				and rawget(GameLuaInjector, "_dispatch_plugin_modmain")
+			if type(dispatcher) == "function" then
+				-- The engine's mod hooks reach a package face through this mod's env (a
+				-- package env is not the engine's mod env). Deferred like the old host:
+				-- the engine registers them when it has a deferred hook, otherwise the
+				-- callback runs immediately.
+				local function deferred(name, fallback)
+					return function(fn)
+						local f = env[name]
+						if type(f) == "function" then
+							return f(fn)
+						end
+						return fallback(fn)
+					end
+				end
+				local immediate = function(fn) return fn() end
+				local hooks = {
+					AddGamePostInit = deferred("AddGamePostInit", immediate),
+					AddSimPostInit = deferred("AddSimPostInit", immediate),
+					AddPlayerPostInit = deferred("AddPlayerPostInit", immediate),
+					AddPrefabPostInit = deferred("AddPrefabPostInit", immediate),
+				}
+				local ok, report = pcall(dispatcher, owner_envs, env, hooks)
+				if not ok then
+					print("[luajit][plugin] modmain dispatch failed: " .. tostring(report))
+				elseif type(report) == "table" and report.ok == false then
+					print("[luajit][plugin] modmain dispatch reported failures")
 				end
 			end
-			_M.plugin_host = host
 		end
 		if self:SwitchVm() then
 			return

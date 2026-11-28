@@ -432,7 +432,7 @@ TEST_CASE("test_plugin_apply_offline/install_package_only") {
 TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     const nlohmann::json manifest = nlohmann::json::parse(R"({
       "schema_version": 2,
-      "abi_version": "2",
+      "abi_version": "3",
       "plugins": [
         {
           "id": "evil.path",
@@ -480,7 +480,7 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     // module stem is used as the package dir (see test_package_layout_install).
     nlohmann::json man2 = nlohmann::json::parse(R"({
       "schema_version": 2,
-      "abi_version": "2",
+      "abi_version": "3",
       "plugins": [{
         "id": "evil.files",
         "version": "1.0.0",
@@ -524,7 +524,7 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     // Traversal attempts are still rejected (absolute members / escaping package dirs).
     nlohmann::json man3 = nlohmann::json::parse(R"({
       "schema_version": 2,
-      "abi_version": "2",
+      "abi_version": "3",
       "plugins": [{
         "id": "evil.escape",
         "version": "1.0.0",
@@ -548,7 +548,7 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
 
     nlohmann::json man4 = nlohmann::json::parse(R"({
       "schema_version": 2,
-      "abi_version": "2",
+      "abi_version": "3",
       "plugins": [{
         "id": "evil.pkg",
         "version": "1.0.0",
@@ -573,7 +573,7 @@ TEST_CASE("test_plugin_apply_offline/reject_pathlike_module_and_files") {
     // Module must be <package><ext> — the loader only looks for plugins/<pkg>/<pkg>.<ext>.
     nlohmann::json man5 = nlohmann::json::parse(R"({
       "schema_version": 2,
-      "abi_version": "2",
+      "abi_version": "3",
       "plugins": [{
         "id": "evil.mismatch",
         "version": "1.0.0",

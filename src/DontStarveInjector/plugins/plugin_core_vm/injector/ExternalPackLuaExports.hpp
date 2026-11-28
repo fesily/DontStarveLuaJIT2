@@ -8,18 +8,11 @@ struct lua_State;
 
 namespace ds::core_vm::detail {
 
-// Registry key holding this lua_State's external pack admission token. The token
-// is created by the private-root builder at bind time; a state that never bound
-// (worldgen) has none, and a destroyed state's key dies with its registry (a new
-// state at the same address cannot inherit the old permissions).
-inline constexpr char kExternalPackStateTokenKey[] =
-    "__ds_luajit_external_pack_state_token";
-
 // GameInjector.DS_LUAJIT_external_pack_root(modname) -> root, plugin_id, stem,
 // has_lua_face | nil, reason. GameInjector.DS_LUAJIT_pack_readfile(modname,
-// relpath) -> source | nil, reason. Both query the admission table of the
-// calling lua_State only: a state that never built one (worldgen), or a mod
-// outside this state's round, is refused.
+// relpath) -> source | nil, reason. Both answer from the process plan: only a pack
+// this startup admitted exists, its root identity is re-checked on every read, and
+// `modinfo.lua` returns the exact bytes the review executed.
 int external_pack_root_export(lua_State *L);
 int pack_readfile_export(lua_State *L);
 
