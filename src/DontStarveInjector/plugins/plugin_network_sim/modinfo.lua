@@ -26,7 +26,9 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { has_luajit = true, is_client = true, is_windows = true }
+-- Client-side simulated latency: LuaJIT (FFI stats read) + client role. The Win-only
+-- hooks live in GameNetworkSim.cpp behind _WIN32, so other platforms load and no-op.
+requires = { has_luajit = true, is_client = true }
 
 configuration_options = {
     {

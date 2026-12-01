@@ -181,6 +181,37 @@ def _copy_if_changed(src: Path, dst: Path) -> bool:
     return True
 
 
+# Scaffolding inside plugins/ that the runtime builds for itself; a copy-only deploy
+# must not resurrect a previous build's copy of it.
+PLUGIN_DIR_REMOVABLE_SUFFIXES = {".lua", ".pkg"}
+
+
+def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
+    """Entries under plugins/ the source no longer ships.
+
+    The package set is per platform: a Windows-only package (network.sim,
+    sim.lagcomp, render.*) has no source directory in a Linux checkout, and the
+    handlers the host used to load from `plugins/*.lua` are compiled in now. A
+    copy-only deploy would leave the previous tree's copies behind, and the scan
+    would parse a manifest whose keys this build does not know. Only `plugins/` is
+    eligible, and only package directories plus `.lua`/`.pkg` files there; every other
+    path in the mod tree is copied, never removed.
+    """
+    src_plugins = source / "plugins"
+    dst_plugins = target / "plugins"
+    if not src_plugins.is_dir() or not dst_plugins.is_dir():
+        return []
+    stale: list[Path] = []
+    for entry in sorted(dst_plugins.iterdir()):
+        if (src_plugins / entry.name).exists():
+            continue
+        if entry.is_dir():
+            stale.append(entry)
+        elif entry.is_file() and entry.suffix in PLUGIN_DIR_REMOVABLE_SUFFIXES:
+            stale.append(entry)
+    return stale
+
+
 def deploy(
     source: Path,
     target: Path,
@@ -225,6 +256,20 @@ def deploy(
         except OSError as exc:
             errors.append("%s: %s" % (twin_rel.as_posix(), exc.strerror or exc))
 
+    pruned: list[str] = []
+    for stale in _stale_plugin_entries(source, target):
+        rel = stale.relative_to(target).as_posix()
+        pruned.append(rel)
+        if dry_run:
+            continue
+        try:
+            if stale.is_dir():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
+        except OSError as exc:
+            errors.append("%s: %s" % (rel, exc.strerror or exc))
+
     result: dict[str, object] = {
         "target": target,
         "packaged": packaged,
@@ -232,6 +277,7 @@ def deploy(
         "copied": copied,
         "unchanged": unchanged,
         "twins": twins,
+        "pruned": pruned,
         "shell": None,
         "errors": errors,
     }
@@ -313,6 +359,9 @@ def main(argv: list[str] | None = None) -> int:
             "" if result["packaged"] else " (source tree, no twins)",
         )
     )
+    if result["pruned"]:
+        log("deploy: pruned  %s (not shipped by this platform's build)"
+            % ", ".join(result["pruned"]))
     if result["shell"]:
         log("deploy: shell   %s" % result["shell"])
     elif not args.no_shell and sys.platform.startswith("win"):

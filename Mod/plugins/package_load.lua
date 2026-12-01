@@ -199,7 +199,7 @@ end
 -- run_lua_face(descriptor, parent_env, api) -> "ran" | "skipped" | nil, error
 --
 -- descriptor: id, plugin_id, stem, modname, root, entry_file, phase, external,
---             is_client, is_windows, has_luajit, is_mastersim, config, source,
+--             is_client, is_windows, has_luajit, config, source,
 --             has_predicates
 -- parent_env: the env the host chose (framework env / owner mod env)
 -- api:        injector, game_lua_injector, read(relpath), config_for_mod, print
@@ -215,7 +215,6 @@ function M.run_lua_face(descriptor, parent_env, api)
         is_client = descriptor.is_client,
         is_windows = descriptor.is_windows,
         has_luajit = descriptor.has_luajit,
-        is_mastersim = descriptor.is_mastersim,
         injector = api.injector,
         game_lua_injector = api.game_lua_injector,
         config = descriptor.config,

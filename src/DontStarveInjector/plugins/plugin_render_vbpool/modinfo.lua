@@ -23,7 +23,8 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { is_client = true, is_windows = true }
+-- Client-only: the VB pool hook is a client renderer path; the module ships win64 only.
+requires = { is_client = true }
 priority = 36
 
 configuration_options = {

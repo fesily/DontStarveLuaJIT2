@@ -27,7 +27,8 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { is_client = true, is_windows = true }
+-- Client-only: the sun model drives client rendering; the module ships win64 only.
+requires = { is_client = true }
 -- Native OptionRuleKind is AlwaysOn; no host_gate (widgets display-only).
 
 configuration_options = {

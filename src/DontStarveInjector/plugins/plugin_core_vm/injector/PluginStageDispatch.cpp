@@ -168,18 +168,6 @@ void copy_root_field_into_state(lua_State *L, const char *field) {
     state_set_value(L, field);
 }
 
-bool world_is_mastersim(lua_State *L) {
-    A()._lua_getglobal(L, "TheWorld");
-    if (!A()._lua_istable(L, -1)) {
-        A()._lua_pop(L, 1);
-        return false; // no world yet reads false, exactly like the Lua host did
-    }
-    A()._lua_getfield(L, -1, "ismastersim");
-    const bool master = A()._lua_toboolean(L, -1) != 0;
-    A()._lua_pop(L, 2);
-    return master;
-}
-
 bool state_is_luajit() {
     const auto type = GetGameLuaContext().luaType;
     return type == GameLuaType::jit || type == GameLuaType::jit_gen;
@@ -376,7 +364,6 @@ DispatchOutcome run_stage(lua_State *L, ds::plugin::PluginPhase phase) {
 
     ds::plugin::PluginStateFacts facts;
     facts.has_luajit = state_is_luajit();
-    facts.is_mastersim = world_is_mastersim(L);
     const auto result = plugin_host()->dispatch_lua_phase(phase, L, token, facts);
     if (const char *trace = std::getenv("DS_LUAJIT_PLUGIN_TRACE"); trace != nullptr && trace[0] == '1') {
         for (const auto &id : plugin_host()->order()) {
@@ -457,8 +444,6 @@ ds::plugin::PluginLuaFaceResult run_lua_face(const ds::plugin::PluginLuaEntryReq
     A()._lua_setfield(L, descriptor, "is_windows");
     A()._lua_pushboolean(L, request.ctx->has_luajit ? 1 : 0);
     A()._lua_setfield(L, descriptor, "has_luajit");
-    A()._lua_pushboolean(L, request.ctx->is_mastersim ? 1 : 0);
-    A()._lua_setfield(L, descriptor, "is_mastersim");
     const bool has_predicates = request.info->has_when || request.info->has_can_load;
     A()._lua_pushboolean(L, has_predicates ? 1 : 0);
     A()._lua_setfield(L, descriptor, "has_predicates");

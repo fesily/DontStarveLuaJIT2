@@ -3,6 +3,13 @@
 -- by half-RTT before the spatial query, then restores them afterward.
 -- Only active on the master sim (server context).
 
+-- Windows-only native face: off Windows the module is not built, so the entity walk
+-- (Win engine offsets) has no implementation. Guard here; the manifest carries no
+-- platform gate.
+if jit == nil or jit.os ~= "Windows" then
+    return
+end
+
 assert(TheWorld.ismastersim)
 local ffi = require("ffi")
 local load_library_ex = require("luavm.ffi_load")

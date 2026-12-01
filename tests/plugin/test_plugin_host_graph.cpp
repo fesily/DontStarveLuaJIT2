@@ -69,6 +69,39 @@ TEST_CASE("test_plugin_host_graph/empty_registry") {
     REQUIRE(lr.ok);
 }
 
+// The plan must not freeze the VM fact. A runtime VM switch is legal, so a package
+// that requires has_luajit is enabled by the plan regardless of the boot VM and is
+// barred only inside a state whose VM actually is not LuaJIT.
+TEST_CASE("test_plugin_host_graph/has_luajit_is_never_plan_frozen") {
+    FakePlugin p;
+    p.man.id = "jit.only";
+    p.man.phases = PluginPhase::AfterModMain;
+    p.man.options = always();
+    p.man.role.has_luajit = 1;
+
+    PluginHost host;
+    host.register_test_plugin(&p, p.man);
+    host.set_startup_config_for_test(ConfigView{});
+    // Boot VM is PUC (a server that skipped the replacement, or a PUC build).
+    host.resolve_startup(/*is_client=*/false, /*is_windows=*/false, /*has_luajit=*/false);
+    REQUIRE(host.status("jit.only") != PluginStatus::Disabled);
+
+    // That state is still PUC: this face does not run there.
+    PluginStateFacts puc;
+    puc.has_luajit = false;
+    auto bar = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 1, puc);
+    REQUIRE(bar.loaded_order.empty());
+    REQUIRE_EQ(p.load_count, 0);
+
+    // After the runtime switch the same plan runs it in the new state.
+    PluginStateFacts jit_vm;
+    jit_vm.has_luajit = true;
+    auto ran = host.dispatch_lua_phase(PluginPhase::AfterModMain, nullptr, 2, jit_vm);
+    REQUIRE_EQ(ran.loaded_order.size(), 1u);
+    REQUIRE_EQ(ran.loaded_order[0], "jit.only");
+    REQUIRE_EQ(p.load_count, 1);
+}
+
 TEST_CASE("test_plugin_host_graph/topo_linear") {
     FakePlugin b, a;
     b.man.id = "B";

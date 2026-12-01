@@ -62,7 +62,7 @@ plugin_id = "vendor.feature"   -- 插件唯一身份，见 §5 字符集
 --   phases      决定两个面在哪些阶段执行；缺省 AfterModMain。纯 Lua 面可写
 --               "AfterLuaBridge"（更早，此时还没有本 mod 的 owner env）或 "AfterModMain"。
 --   depends / soft_depends / conflicts  参与全包排序（顶层 id 空间）。
--- when = function(ctx) return ctx.is_mastersim ~= false end
+-- when = function(ctx) return TheWorld ~= nil and TheWorld.ismastersim end
 ```
 
 `plugin_main.lua`（Lua 插件面）
@@ -124,7 +124,7 @@ version = "1.0.0"
 --   原生面可以从任一 state 阶段开始（晚加载）：先映射模块，再跑该阶段回调。
 phases = { "EarlyNative", "AfterModMain" }
 priority = 10                                -- 一个数，两个面同一顺序
-requires = { is_windows = true, is_client = true }   -- 声明式角色闸门，两面都评
+requires = { is_client = true }                      -- 声明式闸门（仅 is_client / has_luajit）
 configuration_options = { … }                -- 行上的 host_gate 就是原生面的闸门
 
 native = {

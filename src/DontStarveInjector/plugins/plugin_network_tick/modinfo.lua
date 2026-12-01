@@ -23,7 +23,8 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { is_windows = true }
+-- No manifest gate: this face is Windows-only by artifact set (the module is built
+-- only for Win), and both exports no-op elsewhere.
 priority = 45
 
 native = {}

@@ -94,7 +94,6 @@ local function descriptor(root, overrides)
         is_client = true,
         is_windows = false,
         has_luajit = true,
-        is_mastersim = false,
         config = {},
     }
     for k, v in pairs(overrides or {}) do
@@ -238,19 +237,28 @@ local function test_predicate_error_is_isolated()
     assert_eq(parent.never_ran, nil, "entry must not run")
 end
 
-local function test_mastersim_fact_reaches_the_predicate()
+-- A predicate reads engine state itself (the runner no longer projects a mastersim
+-- fact): the manifest may consult TheWorld, and the runner only decides ran/skipped.
+local function test_predicate_reads_engine_state_itself()
     local dir = tmp_dir("ds_pkg_runner_mastersim")
     write_file(dir, "plugin_main.lua", "ran = true\n")
     local manifest = [[
         plugin_id = "vendor.spec"
-        when = function(ctx) return ctx.is_mastersim end
+        when = function(ctx)
+            return TheWorld ~= nil and TheWorld.ismastersim == true
+        end
     ]]
-    assert_eq(PL.run_lua_face(descriptor(dir, {
-        has_predicates = true, source = manifest, is_mastersim = true,
-    }), {}, disk_api(dir)), "ran")
-    assert_eq(PL.run_lua_face(descriptor(dir, {
-        has_predicates = true, source = manifest, is_mastersim = false,
-    }), {}, disk_api(dir)), "skipped")
+    TheWorld = { ismastersim = true }
+    local saw_master = PL.run_lua_face(descriptor(dir, {
+        has_predicates = true, source = manifest,
+    }), {}, disk_api(dir))
+    TheWorld = { ismastersim = false }
+    local saw_client = PL.run_lua_face(descriptor(dir, {
+        has_predicates = true, source = manifest,
+    }), {}, disk_api(dir))
+    TheWorld = nil
+    assert_eq(saw_master, "ran")
+    assert_eq(saw_client, "skipped")
 end
 
 local function test_external_pack_gets_only_the_explicit_grant()
@@ -297,7 +305,7 @@ local tests = {
     test_binary_chunk_is_refused,
     test_can_load_then_when_and_skip,
     test_predicate_error_is_isolated,
-    test_mastersim_fact_reaches_the_predicate,
+    test_predicate_reads_engine_state_itself,
     test_external_pack_gets_only_the_explicit_grant,
     test_owner_hooks_reach_the_entry,
     test_missing_entry_file_is_a_failure,

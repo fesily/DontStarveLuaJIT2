@@ -333,7 +333,7 @@ version = "1.0.0"
 phases = { "EarlyNative", "AfterModMain" }
 priority = 60
 support_reload = true
-requires = { is_client = true, is_windows = true, has_luajit = false }
+requires = { is_client = true, has_luajit = false }
 native = {
     depends = { "core.vm" },
     soft_depends = { "network.rpc" },
@@ -357,11 +357,9 @@ native = {
     REQUIRE_EQ(man.conflicts[0], "network.legacy");
     REQUIRE_EQ(man.requires_services[0], "ds_core_vm_get_game_lua_context");
     REQUIRE_EQ(man.soft_requires_services[0], "ds_register_lua_event_listener");
-    // The role gate is one declaration for both hosts.
+    // The role gate is one declaration for both hosts: process role + evaluating VM.
     REQUIRE_EQ(man.role.is_client, 1);
-    REQUIRE_EQ(man.role.is_windows, 1);
     REQUIRE_EQ(man.role.has_luajit, 0);
-    REQUIRE_EQ(man.role.is_mastersim, -1);
     REQUIRE(man.options.kind == OptionRuleKind::AlwaysOn);
 }
 
@@ -804,60 +802,51 @@ native = { option_rule = "host_gate" }
 
 TEST_CASE("test_external_plugin_modinfo/requires_is_one_role_gate") {
     auto info = parse_body("ds_modinfo_requires", R"lua(
-plugin_id = "render.shadow"
+plugin_id = "save.fork"
 version = "1.0.0"
 phases = { "EarlyNative", "AfterModMain" }
-requires = { is_client = true, is_windows = true }
+requires = { is_client = false, has_luajit = true }
 native = {}
 )lua");
     REQUIRE(info.ok);
-    REQUIRE_EQ(info.native->role.is_client, 1);
-    REQUIRE_EQ(info.native->role.is_windows, 1);
-    REQUIRE_EQ(info.native->role.has_luajit, -1);
+    REQUIRE_EQ(info.native->role.is_client, 0);
+    REQUIRE_EQ(info.native->role.has_luajit, 1);
 
-    PluginContext client_win;
-    client_win.is_client = true;
-    client_win.is_windows = true;
-    REQUIRE(info.native->role.satisfied_by(client_win));
+    PluginContext dedicated_jit;
+    dedicated_jit.is_client = false;
+    dedicated_jit.has_luajit = true;
+    REQUIRE(info.native->role.satisfied_by(dedicated_jit));
 
-    PluginContext server;
-    server.is_client = false;
-    server.is_windows = true;
-    REQUIRE_FALSE(info.native->role.satisfied_by(server));
+    PluginContext client_jit;
+    client_jit.is_client = true;
+    client_jit.has_luajit = true;
+    REQUIRE_FALSE(info.native->role.satisfied_by(client_jit));
 
-    PluginContext linux_client;
-    linux_client.is_client = true;
-    linux_client.is_windows = false;
-    REQUIRE_FALSE(info.native->role.satisfied_by(linux_client));
+    PluginContext dedicated_puc;
+    dedicated_puc.is_client = false;
+    dedicated_puc.has_luajit = false;
+    REQUIRE_FALSE(info.native->role.satisfied_by(dedicated_puc));
 
-    // `is_mastersim` is a role fact only a state phase can observe.
-    auto mastersim = parse_body("ds_modinfo_requires_mastersim", R"lua(
+    // The platform is the built artifact set, and mastersim-shipness is a Lua
+    // predicate's job: neither is a manifest key any more.
+    auto platform_keys = parse_body("ds_modinfo_requires_platform", R"lua(
+plugin_id = "x.y"
+version = "1.0.0"
+phases = { "EarlyNative" }
+requires = { is_windows = true }
+)lua");
+    REQUIRE_FALSE(platform_keys.ok);
+    REQUIRE_EQ(platform_keys.parse_error, "requires: unknown key 'is_windows'");
+
+    auto mastersim_key = parse_body("ds_modinfo_requires_mastersim", R"lua(
 plugin_id = "x.y"
 version = "1.0.0"
 phases = { "EarlyNative", "AfterModMain" }
 requires = { is_mastersim = true }
 native = {}
 )lua");
-    REQUIRE(mastersim.ok);
-    REQUIRE_EQ(mastersim.role.is_mastersim, 1);
-    REQUIRE(resolve_phase_plan(&mastersim, /*has_lua_entry=*/false, /*has_module=*/true));
-    PluginContext master;
-    master.is_client = false;
-    master.is_mastersim = true;
-    REQUIRE(mastersim.role.satisfied_by(master));
-    master.is_mastersim = false;
-    REQUIRE_FALSE(mastersim.role.satisfied_by(master));
-
-    // A process-only package has nowhere to evaluate it.
-    auto process_only = parse_body("ds_modinfo_requires_process", R"lua(
-plugin_id = "x.y"
-version = "1.0.0"
-phases = { "EarlyNative" }
-requires = { is_mastersim = true }
-)lua");
-    REQUIRE_FALSE(process_only.ok);
-    REQUIRE_EQ(process_only.parse_error,
-               "requires.is_mastersim: no state phase evaluates it");
+    REQUIRE_FALSE(mastersim_key.ok);
+    REQUIRE_EQ(mastersim_key.parse_error, "requires: unknown key 'is_mastersim'");
 
     auto unknown_key = parse_body("ds_modinfo_requires_key", R"lua(
 plugin_id = "x.y"

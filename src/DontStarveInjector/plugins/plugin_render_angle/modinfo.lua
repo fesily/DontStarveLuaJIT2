@@ -23,7 +23,9 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { is_client = true, is_windows = true }
+-- Client + Windows: the ANGLE stage ships win64 artifacts only (the scan prunes the
+-- native phase everywhere else).
+requires = { is_client = true }
 priority = 30
 
 native = {}

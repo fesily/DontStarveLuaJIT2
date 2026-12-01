@@ -496,25 +496,29 @@ if (_ds_gum_stage_ok)
     # Cross-platform gum plugins (Linux/macOS often stub until signatures land).
     add_subdirectory(plugins/plugin_network_rpc)
     add_subdirectory(plugins/plugin_network_stats)
-    add_subdirectory(plugins/plugin_network_sim)
-    add_subdirectory(plugins/plugin_sim_lagcomp)
     add_subdirectory(plugins/plugin_debug_profiler)
     add_subdirectory(plugins/plugin_fps_render)
     add_subdirectory(plugins/plugin_network_tick)
     set(_ds_gum_plugins
             plugin_network_rpc
             plugin_network_stats
-            plugin_network_sim
-            plugin_sim_lagcomp
             plugin_debug_profiler
             plugin_fps_render
             plugin_network_tick)
-    # render.vbpool / render.angle / render.shadow need ANGLE stage (3rd/angle/win64) + GLES headers.
+    # Windows-only packages: their whole implementation (and therefore every export the
+    # module registers) lives inside `#ifdef _WIN32`, so off Windows the module would
+    # reference symbols it never defines. The platform is expressed by what is built,
+    # not by a manifest gate.
+    #   network.sim / sim.lagcomp   - Win engine addresses (ReliabilityLayer, entity walk)
+    #   render.vbpool/angle/shadow  - ANGLE stage (3rd/angle/win64) + GLES headers
     if (WIN32)
+        add_subdirectory(plugins/plugin_network_sim)
+        add_subdirectory(plugins/plugin_sim_lagcomp)
         add_subdirectory(plugins/plugin_render_vbpool)
         add_subdirectory(plugins/plugin_render_angle)
         add_subdirectory(plugins/plugin_render_shadow)
-        list(APPEND _ds_gum_plugins plugin_render_vbpool plugin_render_angle plugin_render_shadow)
+        list(APPEND _ds_gum_plugins plugin_network_sim plugin_sim_lagcomp
+                plugin_render_vbpool plugin_render_angle plugin_render_shadow)
     endif()
     foreach(_ds_gum_plugin IN LISTS _ds_gum_plugins)
         target_link_libraries(${_ds_gum_plugin} PRIVATE Frida::Gum)
@@ -522,7 +526,7 @@ if (_ds_gum_stage_ok)
     unset(_ds_gum_plugins)
 else()
     message(WARNING
-        "Skipping gum-using dynamic plugins (network.rpc / network.sim / sim.lagcomp / render.vbpool / render.angle / debug.profiler / fps.render / network.tick): "
+        "Skipping gum-using dynamic plugins (network.rpc / network.stats / debug.profiler / fps.render / network.tick, plus the Windows-only network.sim / sim.lagcomp / render.*): "
         "shared gum stage not available (need 3rd/frida-gum/<plat> lib + Frida::Gum). "
         "Run tools/setup_frida_gum.py, then reconfigure.")
 endif()

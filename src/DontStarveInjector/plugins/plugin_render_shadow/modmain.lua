@@ -1,6 +1,12 @@
 -- plugins/plugin_render_shadow/modmain.lua
 -- Lua only pushes TheWorld.state. Native Evaluate is the sun formula.
 
+-- Windows-only native face: the sun model, the silhouette batch and the GL slots it
+-- drives only exist in the win64 build. Guard at the face; the manifest has no gate.
+if jit == nil or jit.os ~= "Windows" then
+    return
+end
+
 local injector = GameInjector
 
 local function export(name)

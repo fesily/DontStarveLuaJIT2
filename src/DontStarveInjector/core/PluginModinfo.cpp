@@ -785,8 +785,10 @@ bool read_predicate_field(lua_State *L, int env, const char *field, bool *presen
 }
 
 // `requires` is the declarative gate both hosts evaluate: keys whose value must
-// match the host's runtime role. Portable keys only (is_client, is_windows,
-// has_luajit); a key a host cannot know is not offered here.
+// match the host's runtime role. Only facts a package can usefully constrain are
+// offered: the process role (is_client) and the evaluating VM (has_luajit). The
+// platform is the shipped artifact set, and mastersim-shipness is a Lua predicate's
+// job (`ctx.is_mastersim`), so neither is a manifest key.
 bool read_requires(lua_State *L, int env, PluginRequires *out, std::string *error) {
     if (!raw_field_table(L, env, "requires")) {
         return true;
@@ -810,12 +812,8 @@ bool read_requires(lua_State *L, int env, PluginRequires *out, std::string *erro
         const bool want = lua_toboolean(L, -1) != 0;
         if (std::strcmp(key, "is_client") == 0) {
             out->is_client = want ? 1 : 0;
-        } else if (std::strcmp(key, "is_windows") == 0) {
-            out->is_windows = want ? 1 : 0;
         } else if (std::strcmp(key, "has_luajit") == 0) {
             out->has_luajit = want ? 1 : 0;
-        } else if (std::strcmp(key, "is_mastersim") == 0) {
-            out->is_mastersim = want ? 1 : 0;
         } else {
             lua_pop(L, 3);
             *error = std::string{"requires: unknown key '"} + key + "'";
@@ -945,24 +943,6 @@ PluginModinfo parse_plugin_modinfo_bytes(std::string_view bytes, std::string_vie
         }
         bool reload = false;
         out.support_reload = raw_field_bool(L, chunk.env, "support_reload", &reload) && reload;
-        // `is_mastersim` reads TheWorld, which only exists at a state phase: a
-        // process-only package would carry a condition nothing ever evaluates.
-        if (out.role.constrains_state_phase()) {
-            bool state_phase = false;
-            for (const auto &decl : out.phase_decls) {
-                if (decl.phase != PluginPhase::EarlyNative) {
-                    state_phase = true;
-                    break;
-                }
-            }
-            if (!state_phase) {
-                out.parse_error = "requires.is_mastersim: no state phase evaluates it";
-                if (declares_native) {
-                    lua_pop(L, 1);
-                }
-                return out;
-            }
-        }
     }
     if (declares_native) {
         PluginManifest man;
@@ -1059,18 +1039,6 @@ bool resolve_phase_plan(PluginModinfo *info, bool has_lua_entry, bool has_module
 
     if (declares_native && has_module && native_phase_mask(*info) == PluginPhase::None) {
         return reject("phases: a package with a module needs a native phase");
-    }
-    if (info->role.constrains_state_phase()) {
-        bool state_phase = false;
-        for (const auto &row : info->phase_plan) {
-            if (row.phase != PluginPhase::EarlyNative && (row.native || row.lua)) {
-                state_phase = true;
-                break;
-            }
-        }
-        if (!state_phase) {
-            return reject("requires.is_mastersim: no state phase evaluates it");
-        }
     }
     return true;
 }

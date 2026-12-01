@@ -27,7 +27,8 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { is_windows = true }
+-- No manifest gate: this face is Windows-only by artifact set (the module is built
+-- only for Win), and both exports no-op elsewhere.
 
 -- Number options: host is_bool_on treats non-zero as on (default 60fps is enabled).
 -- Native OptionRuleKind is AlwaysOn (identity gate skips AllOf/AnyOf key match).

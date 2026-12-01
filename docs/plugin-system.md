@@ -219,9 +219,15 @@ Dual-face features live as a **DST mini-mod package** under one directory, not a
    - `priority` — one ordering number for both faces; a package with a module must
      be integer-representable (no silent fallback).
    - `support_reload` — one flag for both faces.
-   - `requires` — one declarative role gate evaluated by BOTH hosts:
-     `is_client` / `is_windows` / `has_luajit` (portable keys only; a key a host
-     cannot observe is not offered).
+   - `requires` — one declarative gate evaluated by both hosts, with exactly two
+     keys: `is_client` (the process role, fixed for the process) and `has_luajit`
+     (never frozen by the plan — a runtime VM switch is legal, so each state's gate
+     compares against that state's own VM). The platform is **not** a key: it is the
+     artifact set the package ships (a package whose module this platform does not
+     build has its native phases pruned by the scan), and a Lua face that needs a
+     platform-only export guards itself. `is_mastersim` is not a key either — no
+     package declares it and a `when`/`can_load` predicate reads
+     `TheWorld.ismastersim` directly.
    - the option gate — always derived from the package's own
      `configuration_options` `host_gate` rows, so "turn this option off" means the
      same thing on both faces. There is no per-face gate override.
@@ -352,7 +358,7 @@ LuaJIT surface); ordinary mods take `scrub_env` (stock base).
 | Field | Meaning |
 |---|---|
 | `has_luajit` | LuaJIT VM active |
-| `is_client` / `is_mastersim` / `is_windows` | role / platform gates |
+| `is_client` / `is_windows` | process role / build platform (facts; predicates may read them) |
 | `injector` | `GameInjector` / `DS_LUAJIT_*` surface (external packs get it from the host grant) |
 | `game_lua_injector` | `GameLuaInjector` framework table (same grant) |
 | `config` | function or table of option values |

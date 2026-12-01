@@ -112,8 +112,8 @@ DS_INJECTOR_CXX_API PluginModinfo parse_plugin_modinfo_bytes(std::string_view by
 // `has_lua_entry` is the package's Lua entry (`modmain.lua` built-in /
 // `plugin_main.lua` external), `has_module` a native module for this platform.
 // Rejects a duplicate phase, a phase with no executable face, EarlyNative with a
-// Lua face, a module package with no native phase, a native face without a native
-// manifest, and `requires.is_mastersim` without a state phase to evaluate it.
+// Lua face, a module package with no native phase, and a native face without a
+// native manifest.
 // A native phase whose module this platform does not ship is dropped from the plan
 // and reported through native_pruned.
 // Fills info->phase_plan / native_pruned; on failure info->plan_error is set.

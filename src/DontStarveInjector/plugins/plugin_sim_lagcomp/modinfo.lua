@@ -26,7 +26,9 @@ depends = {}
 soft_depends = {}
 conflicts = {}
 support_reload = false
-requires = { has_luajit = true, is_client = false, is_windows = true }
+-- Server-side lag compensation: LuaJIT (FFI) + dedicated server. The Win-only entity
+-- walk lives in GameSimHook.cpp behind _WIN32.
+requires = { has_luajit = true, is_client = false }
 
 configuration_options = {
     {

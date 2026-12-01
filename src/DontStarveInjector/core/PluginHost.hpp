@@ -98,11 +98,10 @@ enum class PluginLuaFaceResult : std::uint8_t { Ran, Skipped, Failed };
 using PluginLuaEntryRunner =
     PluginLuaFaceResult (*)(const PluginLuaEntryRequest &, lua_State *, std::string *error);
 
-// Facts only the current state can know. They re-evaluate `requires` for the state
-// phases: `has_luajit` is that VM's own truth, `is_mastersim` is TheWorld's.
+// The one fact only the current state can know: `has_luajit` re-evaluates the
+// `requires` gate for this state (the VM can differ from the boot VM).
 struct PluginStateFacts {
     bool has_luajit = false;
-    bool is_mastersim = false;
 };
 
 // Loader seam: the Injector wires this to DynamicPluginLoader so a module is mapped

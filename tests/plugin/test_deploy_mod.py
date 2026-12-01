@@ -124,6 +124,49 @@ class DeployTest(unittest.TestCase):
         self.assertIsNone(result["shell"])
         self.assertFalse((game / "bin64" / "Winmm.dll").exists())
 
+    def test_stale_platform_package_dir_is_pruned(self) -> None:
+        source, target, game = self._setup()
+        # A package this platform's build no longer ships (Windows-only before).
+        stale = target / "plugins" / "plugin_network_sim"
+        stale.mkdir(parents=True)
+        (stale / "modinfo.lua").write_text("requires = { is_windows = true }")
+        (stale / "plugin_network_sim.dll.pkg").write_text("old win build")
+        # Anything that is not a built-in package dir is copied, never removed.
+        keep = target / "plugins" / "update_pending"
+        keep.mkdir(parents=True)
+        (keep / "leftover.lua").write_text("scaffolding")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual(result["pruned"], ["plugins/plugin_network_sim"])
+        self.assertFalse(stale.exists())
+        self.assertTrue((keep / "leftover.lua").is_file())
+
+    def test_stale_plugin_lua_is_pruned(self) -> None:
+        source, target, game = self._setup()
+        # Scaffolding the host no longer loads (the old Lua plugin host files).
+        (target / "plugins").mkdir(parents=True, exist_ok=True)
+        (target / "plugins" / "host.lua").write_text("old host")
+        (target / "plugins" / "init.lua").write_text("old registry")
+        # Files outside plugins/ are never pruned, whatever their suffix.
+        (target / "signatures_client.json").write_text("{}")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertIn("plugins/host.lua", result["pruned"])
+        self.assertIn("plugins/init.lua", result["pruned"])
+        self.assertFalse((target / "plugins" / "host.lua").exists())
+        self.assertFalse((target / "plugins" / "init.lua").exists())
+        self.assertTrue((target / "signatures_client.json").is_file())
+
+    def test_dry_run_does_not_prune(self) -> None:
+        source, target, game = self._setup()
+        stale = target / "plugins" / "plugin_render_angle"
+        stale.mkdir(parents=True)
+        result = dm.deploy(source, target, game_dir=game, dry_run=True)
+        self.assertEqual(result["pruned"], ["plugins/plugin_render_angle"])
+        self.assertTrue(stale.is_dir())
+
     def test_source_tree_gets_no_twins(self) -> None:
         source, target, game = self._setup()
         result = dm.deploy(source, target, game_dir=game)

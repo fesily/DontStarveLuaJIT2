@@ -106,10 +106,9 @@ struct PluginContext {
     bool is_client = true;
     // Host-filled role facts the manifest's `requires` is evaluated against.
     bool is_windows = false;
+    // Live for this evaluation: the boot VM for EarlyNative, the state's own VM for
+    // a state phase (the host never keeps a stale copy).
     bool has_luajit = false;
-    // State phases only: TheWorld.ismastersim. A state without a world reads
-    // false, exactly like the Lua host's `TheWorld ~= nil and ... or false`.
-    bool is_mastersim = false;
     const ConfigView *config = nullptr;
     // Host-filled before load(): requires_services (hard) + soft_requires present only.
     std::unordered_map<std::string, void *> services;
@@ -117,19 +116,23 @@ struct PluginContext {
 
 // Declarative gate shared by both hosts (`requires` in the package manifest).
 // A value of -1 means "not constrained"; 0/1 mean "must be false/true".
+//
+// Only facts a manifest can usefully constrain live here:
+//   * is_client  - the process role, fixed for the process (client vs dedicated server).
+//   * has_luajit - the VM of the evaluating scope; the plan never freezes it (a
+//                  runtime VM switch is a per-state fact), so it is compared against
+//                  the live value at every gate evaluation.
+// `is_windows` is not a gate: the platform is the artifact set the package ships
+// (the scan prunes native phases without a module), and a Lua face that needs a
+// platform-only export guards itself. `is_mastersim` does not exist here at all: no
+// package declares it, and a Lua predicate reads `TheWorld.ismastersim` itself.
 struct PluginRequires {
     int8_t is_client = -1;
-    int8_t is_windows = -1;
     int8_t has_luajit = -1;
-    // Only a state phase can evaluate this (TheWorld exists); a process phase
-    // (EarlyNative) cannot, so a package that declares it needs a state phase.
-    int8_t is_mastersim = -1;
 
     bool satisfied_by(const PluginContext &ctx) const {
-        return matches(is_client, ctx.is_client) && matches(is_windows, ctx.is_windows) &&
-               matches(has_luajit, ctx.has_luajit) && matches(is_mastersim, ctx.is_mastersim);
+        return matches(is_client, ctx.is_client) && matches(has_luajit, ctx.has_luajit);
     }
-    bool constrains_state_phase() const { return is_mastersim >= 0; }
 
 private:
     static bool matches(int8_t want, bool actual) {

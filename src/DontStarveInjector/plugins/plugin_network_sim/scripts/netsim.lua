@@ -9,6 +9,8 @@ if type(GameInjector) ~= "table" then
     GameInjector = _G.GameInjector
 end
 if not GameInjector then return end
+-- Windows-only native face (Win RakNet addresses); the module is not built elsewhere.
+if jit == nil or jit.os ~= "Windows" then return end
 if GameInjector.DS_LUAJIT_net_sim_enable == nil then return end
 
 local ffi_get_stats

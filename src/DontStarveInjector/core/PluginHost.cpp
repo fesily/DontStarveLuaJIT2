@@ -618,7 +618,6 @@ PluginContext PluginHost::context_for(const Entry &e) const {
     ctx.is_client = planned_is_client_;
     ctx.is_windows = planned_is_windows_;
     ctx.has_luajit = planned_has_luajit_;
-    ctx.is_mastersim = false;
     ctx.config = &e.spec.config;
     return ctx;
 }
@@ -848,15 +847,17 @@ ResolveResult PluginHost::resolve_startup(bool is_client, bool is_windows, bool 
         e.enabled = false;
     }
 
-    // Phase 1: option gate + role. `is_mastersim` is a state fact, so it is NOT
-    // evaluated here; the state phase re-evaluates the whole `requires` set.
+    // Phase 1: option gate + the process-fixed role fact. The VM fact is NOT frozen
+    // here: it is per state (a runtime VM switch is legal), so `has_luajit` is left
+    // unconstrained at plan time and re-evaluated by every state-phase gate against
+    // that state's own VM.
     PluginContext gate_ctx;
     gate_ctx.is_client = is_client;
     gate_ctx.is_windows = is_windows;
     gate_ctx.has_luajit = has_luajit;
     for (auto &e : entries_) {
         PluginRequires plan_role = e.manifest.role;
-        plan_role.is_mastersim = -1;
+        plan_role.has_luajit = -1;
         const bool options_ok = EvaluateOptionRule(e.manifest.options, e.spec.config);
         e.enabled = options_ok && plan_role.satisfied_by(gate_ctx);
         if (!e.enabled) {
@@ -1359,8 +1360,8 @@ LoadResult PluginHost::dispatch_lua_phase(PluginPhase phase, lua_State *L,
     PluginContext ctx;
     ctx.is_client = planned_is_client_;
     ctx.is_windows = planned_is_windows_;
+    // The state's own VM, never the boot copy: a VM switch between states is legal.
     ctx.has_luajit = facts.has_luajit;
-    ctx.is_mastersim = facts.is_mastersim;
     return run_phase(phase, L, registry_token, &reg, ctx);
 }
 
