@@ -1,8 +1,12 @@
 # Plugin System Contributor Guide
 
-Path A remains the primary path: single `Injector` shared library with static native registration + explicit Lua registry.
-Phase B skeleton adds optional dynamic `plugin_*.dll` / `plugin_*.so` modules that register the same `IPlugin` contract (see §11).
-No mandatory per-plugin DLL split; business features stay static until a later migration plan.
+One `Injector` shared library owns the whole plan; every feature — built-in or external —
+is a **package**: one `modinfo.lua` beside its own module/Lua face. There is no C++
+registration list and no Lua registry.
+
+The loader maps a native module when the plan first reaches that package's native phase
+(§11), and the same C++ host dispatches the state phases (§2). Business features are
+never wired into `Inject()`, `LoadGameModConfig()` or `_M:Main` (§3.5).
 
 Design source of truth: `docs/superpowers/specs/2026-08-03-plugin-architecture-design.md`.
 This guide maps **what is in code today** and how to extend it.
@@ -44,7 +48,10 @@ Features that used to be hard-wired in `Inject()`, `LoadGameModConfig`, or `modm
 | Native | `EarlyNative` | `network.rpc`, `render.vbpool`, `render.angle`, `save.fork`, `debug.profiler`, … |
 | Lua | `AfterModMain` | `jit.*`, `debug.profiler` (incl. former `gc.policy`), `network.*`, `save.fork`, … |
 
-Dual-face plugins share **one id**. Example: `network.rpc` has a native EarlyNative face (`GameNetWorkHookRpc4`) and a Lua AfterModMain face (`Mod/plugins/plugin_network_rpc/` package via `load_package`).
+Dual-face plugins share **one id and one manifest**. Example: `network.rpc` has a native
+EarlyNative face (`GameNetWorkHookRpc4`) and a Lua AfterModMain face
+(`plugins/plugin_network_rpc/modmain.lua`); the host runs the native face of a phase before
+that package's Lua face, and a native failure blocks the same package's Lua face.
 
 
 ## 2. Load phases
@@ -85,6 +92,20 @@ options). A module is mapped exactly when the host reaches its first native phas
 
 Within a phase: topological order on hard/soft depends, then **priority ascending** for ties (lower runs first).
 
+### 2.1 What is frozen at plan time, and what is evaluated per state
+
+`resolve_startup(is_client, is_windows, has_luajit)` freezes the **package set, order and
+option gate**. It does not freeze the VM fact:
+
+| Fact | Frozen? | Why |
+|---|---|---|
+| `is_client` | yes | the process role never changes |
+| `is_windows` | not a gate at all | the platform is the artifact set (§3.4 step 6) |
+| `has_luajit` | **no** | a runtime VM switch is legal: `LuaVmType` can be flipped and a `SwitchVm` takes effect on the next `lua_State`. The plan therefore leaves it unconstrained and every state-phase gate compares against that state's own VM. Baking the boot value into `enabled` would leave a package that requires LuaJIT disabled forever after a PUC→JIT switch, silently. |
+
+`PluginHost` also keeps `planned_has_luajit_` for the `EarlyNative` pass, where there is no
+`lua_State` yet and the boot VM is the right answer.
+
 **Fail-fast:** missing hard dep, conflict, or cycle → `Failed` + structured `PluginEvent`; that plugin's `load` is not called. Independent plugins continue. L0 failure still aborts inject. **Missing `plugin_core_vm` is not fail-fast** — log + continue without JIT.
 
 **Unload:** sticky by default (`support_reload = false`). Native gum probes and Lua metatable wraps are not torn down unless a plugin opts in.
@@ -99,19 +120,19 @@ the plan reaches its first native phase; nothing is mapped at Inject time.
 
 Shipped modules today:
 
-| Module DLL | Plugin id | Hook / role |
-|---|---|---|
-| `plugin_core_vm` | `core.vm` | **Optional.** Signature + `ReplaceLuaModule` + `luaopen_GameInjector`. **Recommended for JIT.** Feature plugins work without it. |
-| `plugin_network_rpc` | `network.rpc` | `GameNetWorkHookRpc4` |
-| `plugin_network_stats` | `network.stats` | per-client RTT only: `UpdateNetStats` listener + read-only ring probe (no interceptor, no core.vm dependency); exports `DS_LUAJIT_net_client_ping(userid)` |
-| `plugin_network_sim` | `network.sim` | outbound net simulation |
-| `plugin_save_fork` | `save.fork` | clone/fork save path |
-| `plugin_sim_lagcomp` | `sim.lagcomp` | lagcomp entity snapshot (needs GameLua context from core.vm when available) |
-| `plugin_render_vbpool` | `render.vbpool` | `DS_LUAJIT_set_vbpool_enabled` |
-| `plugin_render_shadow` | `render.shadow` | Sun-driven DynamicShadow (`GenerateVB`); Lua AfterModMain applies config |
-| `plugin_render_angle` | `render.angle` | `InitGameOpenGl` |
-| `plugin_debug_profiler` | `debug.profiler` | **Optional.** Tracy / replace-profiler / FullGC / FrameGC. Soft no-op when missing; independent of `core.vm`. |
-| `plugin_dummy` | `debug.dummy` | log only |
+| Module DLL | Plugin id | Builds on | Hook / role |
+|---|---|---|---|
+| `plugin_core_vm` | `core.vm` | all | **Optional.** Signature + `ReplaceLuaModule` + `luaopen_GameInjector`. **Recommended for JIT.** Feature plugins work without it. |
+| `plugin_network_rpc` | `network.rpc` | all | `GameNetWorkHookRpc4` |
+| `plugin_network_stats` | `network.stats` | all | per-client RTT only: `UpdateNetStats` listener + read-only ring probe (no interceptor, no core.vm dependency); exports `DS_LUAJIT_net_client_ping(userid)` |
+| `plugin_network_sim` | `network.sim` | **Windows only** | outbound net simulation (whole implementation inside `#ifdef _WIN32`) |
+| `plugin_save_fork` | `save.fork` | all | clone/fork save path |
+| `plugin_sim_lagcomp` | `sim.lagcomp` | **Windows only** | lagcomp entity snapshot (needs GameLua context from core.vm when available) |
+| `plugin_render_vbpool` | `render.vbpool` | **Windows only** (`if(WIN32)` + ANGLE/GLES stage) | `DS_LUAJIT_set_vbpool_enabled` |
+| `plugin_render_shadow` | `render.shadow` | **Windows only** | Sun-driven DynamicShadow (`GenerateVB`); Lua AfterModMain applies config |
+| `plugin_render_angle` | `render.angle` | **Windows only** | `InitGameOpenGl` |
+| `plugin_debug_profiler` | `debug.profiler` | all | **Optional.** Tracy / replace-profiler / FullGC / FrameGC. Soft no-op when missing; independent of `core.vm`. |
+| `plugin_dummy` | `debug.dummy` | all | log only |
 
 ### core.vm internal modules
 
@@ -142,10 +163,14 @@ namespace {
 using namespace ds::plugin;
 
 // The module carries BEHAVIOR only. Identity, phase, ordering, dependencies and the
-// option gate come from the package's modinfo.lua (see §3.1.1), which the loader
+// option gate come from the package's modinfo.lua (see §3.4), which the loader
 // parses and hands to PluginHost::begin_module_registration.
 struct MyFeaturePlugin final : IPlugin {
-    bool can_load(const PluginContext &ctx) const override { return ctx.is_client; }
+    // Optional and LAST: runs after the module is mapped and its registration committed,
+    // so it can only refuse `load()`. Role/VM/platform conditions belong in modinfo
+    // (`requires` / the artifact set); use this only for something no manifest field can
+    // express, e.g. an instruction-set requirement.
+    bool can_load(const PluginContext &) const override { return true; }
     void load(PluginContext &) override { MyFeatureInstall(); /* fail-fast */ }
     void unload(PluginContext &) override {}
 };
@@ -173,7 +198,7 @@ ds_add_dynamic_plugin(plugin_my_feature
     plugins/plugin_my_feature/plugin_my_feature.cpp)
 ```
 
-Output lands in `$<TARGET_FILE_DIR:Injector>/plugins/plugin_my_feature.dll`.
+Output lands in `$<TARGET_FILE_DIR:Injector>/plugins/plugin_my_feature/plugin_my_feature.<ext>`.
 Deploy that folder under the same mod root as the real Injector module (`<mod>/plugins/`). The plugins root is derived from that module dir, so a legacy install whose Injector lives in game `bin64` reads `bin64/plugins/` — the two trees are never scanned together (§11).
 
 Hook entrypoints called from modules must be exported from Injector
@@ -192,7 +217,7 @@ resolve_startup               // one frozen order (deps, priorities, gates)
 activate_native(EarlyNative)   // core.vm bootstraps here; other modules map at their phase
 ```
 
-### 3.3 ConfigView / option schema (SSOT)
+### 3.3.1 ConfigView / option schema (SSOT)
 
 EarlyNative resolve uses a **schema-driven `ConfigView`**, not a hand-maintained
 field list on `GameJitModConfig`. See **§12 ConfigView SSOT** for the full model.
@@ -253,11 +278,18 @@ Dual-face features live as a **DST mini-mod package** under one directory, not a
 5. **Do not** add a flat dual-face face at `Mod/plugins/<face>.lua` or park business
    scripts only under `Mod/scripts/` — they belong in the package directory.
 6. **Windows-only native module** (e.g. `plugin_render_shadow`, which needs the
-   ANGLE/GLES stage) is not built or installed on Linux/macOS, so its package dir
-   is absent there and discovery never lists it — no platform check in Lua, no
-   packaging workaround. Keep the package's own `modinfo.when` for
-   platform-restricted *behavior* once installed; it cannot stand in for the
-   install-time platform split.
+   ANGLE/GLES stage) is not built or installed off Windows, so its package dir is
+   absent there and discovery never lists it. The platform is therefore the
+   **artifact set**, not a manifest key: `requires` has no `is_windows`.
+   If such a package also ships a Lua face that calls its platform-only exports, the
+   face guards itself (`if jit == nil or jit.os ~= "Windows" then return end`) — the
+   scan can only prune the *native* phase, and `modinfo.when` cannot express a
+   platform either, because a manifest cannot read the host platform.
+
+   Deploy note: `tools/deploy_mod.py` prunes `plugins/` entries the source tree no
+   longer ships (whole package dirs plus `.lua`/`.pkg` files), so a platform change
+   does not leave a foreign package behind in a live mod folder. It never touches
+   anything outside `plugins/` and never touches `update_pending/`.
 
 Deployed / staged shape:
 
@@ -282,39 +314,63 @@ Example: `network.rpc` / `save.fork` — see §7.
 
 ## 4. How to add a Lua plugin
 
-### 4.1 Create a package or flat Lua face
+### 4.1 Create the package
 
-**Dual-face / package (preferred for features with native MODULE):** create
-`Mod/plugins/plugin_<stem>/` with `modinfo.lua` + `modmain.lua` (and optional
-`scripts/`). See §3.4.
+Every Lua face lives in a package directory with its own `modinfo.lua`; there is no
+flat `Mod/plugins/<name>.lua` form any more (that path is not scanned, and the old Lua
+registry that listed them is gone).
 
-**Lua-only flat face:** create `Mod/plugins/<name>.lua` and return a plugin table
-(the only faces still listed by hand — packages are discovered, §4.2):
+**Lua-only package** (no module this round) — `plugins/plugin_my_feature/`:
 
 ```lua
-return {
-    id = "my.feature",
-    version = "1.0.0",
-    depends = {},              -- hard; missing → Failed / MissingHardDep
-    soft_depends = {},         -- order only if present
-    conflicts = {},
-    phases = { "AfterModMain" },  -- default if omitted; add "EarlyNative" for a module
-    options = { all_of = { "EnableMyFeature" } },
-    support_reload = false,
-    priority = 60,             -- see §5 priority bands
-    when = function(ctx)
-        -- optional gate; false → Disabled
-        return ctx and ctx.has_luajit
-    end,
-    load = function(ctx)
-        modimport("scripts/my_feature")
-        -- or use ctx.injector.DS_LUAJIT_* APIs
-    end,
-    unload = function(ctx)
-        -- sticky default: empty
-    end,
+-- modinfo.lua — the package's only manifest
+name = "My Feature"                 -- DST display fields are required for external packs
+description = "…"
+version = "1.0.0"
+plugin_id = "my.feature"
+phases = { "AfterModMain" }         -- default when omitted
+priority = 60
+support_reload = false              -- sticky unless explicitly reloadable
+depends = {}                        -- package id space (may name a Lua-only package)
+conflicts = {}
+requires = { has_luajit = true }    -- the only role keys: is_client / has_luajit
+configuration_options = {
+    -- One gate for both faces: `host_gate = true` puts the key in the all_of set, so the
+    -- package is not loaded at all when the user leaves it off.
+    { name = "EnableMyFeature", default = false, host_gate = true },
 }
+-- Optional, and only for a Lua face: a dynamic predicate restored from this file's own
+-- source bytes and run in the game VM. It sees the package `ctx` (is_client / is_windows /
+-- has_luajit / injector / config) and the engine globals the face's env has.
+-- when = function(ctx) return TheWorld ~= nil and TheWorld.ismastersim end
 ```
+
+```lua
+-- modmain.lua — the Lua face; runs once per lua_State, after this package's native face
+-- (if any) in that phase. `local ctx = ...` is the package context.
+local ctx = ...
+-- A `false` config value is a value, not "missing": compare against nil, not truthiness.
+if GetModConfigData("EnableMyFeature") == false then
+    return
+end
+modimport("scripts/my_feature")     -- relative to the package root
+```
+
+`host_gate` decides whether a row is a switch at all:
+
+| Row | Effect |
+|---|---|
+| `host_gate = true` or `"all_of"` | the key joins the `all_of` set — the package is loaded only while **every** such key is on |
+| `host_gate = "any_of"` | the key joins the `any_of` set — the package is loaded while **any** such key is on |
+| no `host_gate` (or `false`) | display-only: the row carries a value the face may read, and it never gates the package |
+
+So the gate and the face's own read are not redundant: a gate key whose resolved value is off
+means the face is never scheduled at all (no `modmain.lua` run), while a display-only row
+still reaches the face through `GetModConfigData`. A package with a native face must give a
+gated row a scalar `default` — the host has to be able to read it before any code runs.
+
+**Dual-face package** adds the native MODULE next to those files and a `native = { … }`
+table; see §3.4.
 
 ### 4.2 Nothing to register in Lua
 
@@ -325,9 +381,16 @@ return {
 package absent from this platform never enters the plan, and a broken manifest is
 reported (`[plugin-package] rejected: …`) without taking the others down.
 
-There is no Lua registry, no `GameInjector.DS_LUAJIT_list_plugin_packages`, and no
-`load_package`: `Mod/plugins/package_load.lua` is now a single `run_lua_face`
-runner that core.vm replays for each Lua face the plan schedules.
+There is no Lua registry, no `GameInjector.DS_LUAJIT_list_plugin_packages` and no
+`load_package`: `Mod/plugins/package_load.lua` is a single `run_lua_face` runner that
+core.vm replays for each Lua face the plan schedules. A package that is not in the plan
+(not built here, not enabled, gated off, or failed) is never loaded, and nothing in Lua
+can add one.
+
+A Lua face's own reads are the package's `configuration_options` values: the runner gives
+the env a `GetModConfigData` bound to the owner's frozen view, which falls back to the
+parent env's engine reader for the UI-only rows a package may consult (`EnabledJIT` is a
+hand-written `Mod/modinfo.lua` row, not a package row, so it is read that way).
 
 ### 4.3 Runtime wiring (already in modmain)
 
@@ -368,7 +431,9 @@ LuaJIT surface); ordinary mods take `scrub_env` (stock base).
 
 ## 5. Option rules
 
-Enablement is **options rule** then **when/can_load**. Off or gated → `Disabled` (not an error).
+Enablement is decided by the host (option gate + `requires`), and only a Lua face adds
+`when`/`can_load` on top. Off or gated → `Disabled`, not an error: no `load()` runs and no
+event is a failure.
 
 ### Native (`OptionRule` in `PluginTypes.hpp`)
 
@@ -382,12 +447,29 @@ Enablement is **options rule** then **when/can_load**. Off or gated → `Disable
 
 “On” for bool-ish keys (`is_bool_on`): `true`, non-zero number, string not empty/`off`/`false`/`0`.
 
-### Lua (option rules no longer exist as a table)
+### Which gate applies to which face
 
-The Lua face does not own an option gate any more: the host gate is derived from the
-package's own `host_gate` rows by `core/PluginModinfo.cpp` and evaluated by C++ against
-each owner's resolved view. `when`/`can_load` remain the dynamic escape hatch and run in
-`run_lua_face` (can_load first, then when).
+| Check | Native face | Lua face |
+|---|---|---|
+| option gate (`host_gate` rows) | yes, at plan time (the config is frozen, so a later re-check could only repeat it) | same rows, same decision — one gate for both faces |
+| `requires` | yes — `is_client` at plan time, `has_luajit` at every phase against that state's VM | the host has already decided; a Lua face never re-reads `requires` |
+| `when` / `can_load` | **no** — a manifest predicate is never run before mapping a module | yes, `can_load` then `when`, under `pcall` |
+| `IPlugin::can_load` | yes, but **after** the module is mapped and registered | — |
+| `native.depends` / `requires_services` | yes, before mapping | — |
+
+Consequence worth knowing before you write a manifest: `when` cannot restrict a native
+face. To restrict *when a module may map*, state the condition in `requires` (process
+role / VM) or in the option gate (user option); to restrict *what the module does once
+mapped*, use `IPlugin::can_load`.
+
+### Lua (no option-rule table any more)
+
+A Lua face no longer declares an `options = { all_of = … }` table. Its gate is the
+package's own `configuration_options` `host_gate` rows, projected by
+`core/PluginModinfo.cpp` into the cascade and evaluated once by C++ against that owner's
+resolved view (`all_of` / `any_of` / AlwaysOn) — the same rows the native face uses, so
+turning an option off means the same thing on both faces. `when`/`can_load` remain the
+dynamic escape hatch and run inside `run_lua_face` (`can_load` first, then `when`).
 
 `modinfo` `disabled_by` is **already resolved** before Host sees values; Host does not reimplement it.
 
@@ -401,39 +483,43 @@ Current registration (code). Spec inventory may list future rows (e.g. `steam.wo
 
 ### 6.1 Native (dynamic modules under `plugins/`)
 
-| id | Module | Options | Phase | priority | depends | conflicts | `can_load` |
+| id | Module | Gate / options | Phase | priority | depends | conflicts | Role (`requires` unless noted) |
 |---|---|---|---|---:|---|---|---|
-| `core.vm` | `plugin_core_vm` | AlwaysOn | EarlyNative | 10 | — | — | always (optional DLL; missing ⇒ soft skip VM) |
-| `render.vbpool` | `plugin_render_vbpool` | `all_of` `EnableVBPool` | EarlyNative | 36 | soft: `render.angle` | — | Win client |
-| `render.shadow` | `plugin_render_shadow` | AlwaysOn native; Lua applies `ShadowSunDrive` | EarlyNative + AfterModMain | 35 | — | — | Win client |
-| `render.angle` | `plugin_render_angle` | `AlwaysOn` (`AngleBackend` is a parameter) | EarlyNative | 30 | — | — | Win client |
+| `core.vm` | `plugin_core_vm` | AlwaysOn | EarlyNative | 10 | — | — | always (optional module; missing ⇒ soft skip VM) |
+| `render.vbpool` | `plugin_render_vbpool` | `all_of` `EnableVBPool` | EarlyNative | 36 | soft: `render.angle` | — | client (built on Windows only) |
+| `render.shadow` | `plugin_render_shadow` | AlwaysOn native; Lua applies `ShadowSunDrive` | EarlyNative + AfterModMain | 35 | — | — | client (built on Windows only) |
+| `render.angle` | `plugin_render_angle` | `AlwaysOn` (`AngleBackend` is a parameter) | EarlyNative | 30 | — | — | client (built on Windows only) |
 | `network.rpc` | `plugin_network_rpc` | `all_of` `NetworkOpt` | EarlyNative | 40 | — | — | always |
-| `network.stats` | `plugin_network_stats` | `all_of` `EnableClientPing` | EarlyNative | 42 | — | — | x86-64 (Win/Linux; anchor/decode failure ⇒ disabled) |
-| `network.sim` | `plugin_network_sim` | `all_of` `EnableNetSim` | EarlyNative | 60 | — | — | Win (DLL always maps; load gated) |
-| `save.fork` | `plugin_save_fork` | `all_of` `EnableForkSave` | EarlyNative | 60 | — | — | always (platform-native) |
-| `sim.lagcomp` | `plugin_sim_lagcomp` | `all_of` `EnableLagCompensation` | EarlyNative | 60 | — | — | Win; degrades without core.vm context |
-| `debug.profiler` | `plugin_debug_profiler` | AlwaysOn (native face) | EarlyNative | 20 | — | — | always (optional DLL; missing ⇒ soft no-op for Tracy/FullGC/FrameGC) |
+| `network.stats` | `plugin_network_stats` | `all_of` `EnableClientPing` | EarlyNative | 42 | — | — | x86-64 only (`IPlugin::can_load`; anchor/decode failure ⇒ disabled) |
+| `network.sim` | `plugin_network_sim` | `all_of` `EnableNetSim` | EarlyNative | 60 | — | — | client + `has_luajit` (built on Windows only; anchors are Win addresses) |
+| `save.fork` | `plugin_save_fork` | `all_of` `EnableForkSave` | EarlyNative | 60 | — | — | `has_luajit` + dedicated server |
+| `sim.lagcomp` | `plugin_sim_lagcomp` | `all_of` `EnableLagCompensation` | EarlyNative | 60 | — | — | dedicated server + `has_luajit` (built on Windows only); degrades without core.vm context |
+| `debug.profiler` | `plugin_debug_profiler` | `any_of` on its four rows (native face) | EarlyNative | 20 | — | — | `has_luajit` |
 | `plugin.manager` | `plugin_manager` | AlwaysOn | EarlyNative | 50 | — | — | always (optional DLL; missing ⇒ no package manager and no boot check; inject + other plugins continue) |
 | `debug.dummy` | `plugin_dummy` | AlwaysOn | EarlyNative | 1000 | — | — | always |
 
 ### 6.2 Lua faces (declared in each package's own manifest)
 
-| id | Options | priority | depends | soft_depends | conflicts | `when` (summary) |
+| id | Options | priority | depends | soft_depends | conflicts | `requires` |
 |---|---|---:|---|---|---|---|
 | `jit.tailcall` | `always` | 10 | — | — | — | `has_luajit` |
 | `debug.profiler` | `any_of` EnableProfiler, EnableTracy, DisableForceFullGC, EnableFrameGC | 20 | — | — | — | `has_luajit` |
 | `network.rpc` | `all_of` NetworkOpt | 40 | — | — | — | — |
 | `network.stats` | `all_of` EnableClientPing | 42 | — | — | — | — |
 | `network.entity` | `option` NetworkOptEntity (Lua face reads it; no native face) | 40 | **`network.rpc`** | — | — | — |
-| `fps.render` | `option` TargetRenderFPS | 50 | — | — | — | not non-Windows |
-| `save.fork` | `all_of` EnableForkSave | 60 | — | — | — | `has_luajit` + dedicated |
-| `sim.lagcomp` | `all_of` EnableLagCompensation | 60 | — | — | — | `has_luajit` + Win + mastersim |
-| `network.sim` | `all_of` EnableNetSim | 60 | — | — | — | `has_luajit` + Win + not mastersim |
+| `fps.render` | `option` TargetRenderFPS | 50 | — | — | — | — (Win-only build; face guards `jit.os`) |
+| `save.fork` | `all_of` EnableForkSave | 60 | — | — | — | `has_luajit` + `is_client = false` |
+| `sim.lagcomp` | `all_of` EnableLagCompensation | 60 | — | — | — | `has_luajit` + `is_client = false` (Win-only build) |
+| `network.sim` | `all_of` EnableNetSim | 60 | — | — | — | `has_luajit` + `is_client = true` (Win-only build) |
 | `jit.runtime` | `always` | 70 | — | `jit.tailcall`, `debug.profiler` | — | `has_luajit` |
+
+There is no `when` column: no shipped package declares one. A package that needs a
+dynamic condition adds `when`/`can_load`, and that predicate only ever gates its Lua
+face (§5).
 
 **Hard depends encoded:** only `network.entity` → `network.rpc`.
 
-**Priority bands (AfterModMain, §7.3):**
+**Priority bands (AfterModMain):**
 
 | priority | plugins |
 |---:|---|
@@ -453,43 +539,46 @@ No production `conflicts` entries today; the host still enforces conflicts if yo
 ### `save.fork` (package dual-face + dedicated gate)
 
 - Package: `plugins/plugin_save_fork/` (`modinfo` + `modmain` + `scripts/fork_save.lua` + native MODULE)
-- Registry: discovered from `plugins/plugin_save_fork/modinfo.lua` (§4.2) — no `init.lua` edit
-- Options: `EnableForkSave` (parent modinfo UI; package private `options` names keys)
-- `when`: `has_luajit` and not client / dedicated
+- Discovery: `plugins/plugin_save_fork/modinfo.lua` (§4.2) — nothing lists it
+- Options: `EnableForkSave` (the package row; the UI line is generated into `Mod/modinfo.lua`)
+- Role gate: `requires = { has_luajit = true, is_client = false }` — no `when`
 - `modmain`: `AddGamePostInit` → `modimport("scripts/fork_save")` under package rebind
 - Priority 60; sticky unload
 
 ### `network.rpc` + `network.entity` (package dual-face + hard dep)
 
 - Native + Lua package: `plugins/plugin_network_rpc/` → EarlyNative when `NetworkOpt`;
-  Lua face via `load_package("plugin_network_rpc")` (priority 40)
+  its own `modmain.lua` is the Lua face at priority 40 (the host runs it after the
+  package's native face in that phase)
 - Lua-only peer: `plugins/plugin_network_entity/` — `depends = { "network.rpc" }`; its Lua face returns
   early when `NetworkOptEntity == false`
 - Entity on + rpc off → `MissingHardDep`, entity `load` not called
 
 ### `render.vbpool` / `render.angle` / `render.shadow`
 
-- VBPool: `plugin_render_vbpool` — `EnableVBPool` + Win client → `DS_LUAJIT_set_vbpool_enabled(true)`.
+- VBPool: `plugin_render_vbpool` — `EnableVBPool` + `requires.is_client` (Windows-only build) → `DS_LUAJIT_set_vbpool_enabled(true)`.
+  This package has no Lua face (`modmain.lua`), so the option gates the native face only.
   Soft dep `render.angle` + priority 36: GL 入口点从**引擎自身的 `libGLESv2.dll` IAT 槽**读取（`render.angle` 重绑后的活动渲染器；auto 时即游戏自带 ANGLE），
   不再用 `GetModuleHandleA("libGLESv2.dll")`（那总是游戏自带模块，重绑后其上下文不活动，池调用会静默失效 → 花屏）。
-- Angle: `plugin_render_angle` — AlwaysOn + Win client → `InitGameOpenGl()` (backend string from ConfigView / `business_options`)
+- Angle: `plugin_render_angle` — AlwaysOn + `requires.is_client` (Windows-only build) → `InitGameOpenGl()` (backend string resolved through the cascade as `AngleBackend`)
 - Shadow: `plugin_render_shadow` — native AlwaysOn EarlyNative maps exports; Lua AfterModMain (`Mod/plugins/plugin_render_shadow/`) calls `DS_LUAJIT_shadow_set_enabled` / `_set_length_boost` / `_set_state`. Hook installs on enable, before first in-world `GenerateVB`. Options: `ShadowSunDrive` (bool, default false), `ShadowLengthBoost` (0.5–2.0, default 1.0).
   剪影批（`ShadowSilhouetteBatch`）的 GL 入口点同样经 `util/engine_gles.hpp` 从**引擎 IAT 槽**确定活动渲染器模块（`silhouette live GL module=<...>` 日志），只在 IAT 不可用时回退旧的 `ds_*` → `libGLESv2` 名字探测。
 
 ### `debug.profiler` (package dual-face: Tracy + FullGC + FrameGC)
 
-- Package: `plugins/plugin_debug_profiler/` → AlwaysOn EarlyNative so exports stay mapped when staged
-- Lua face: package `modmain` via `load_package("plugin_debug_profiler")` — AfterModMain priority 20 (before `jit.runtime` HideGlobalJIT)
+- Package: `plugins/plugin_debug_profiler/` → `requires = { has_luajit = true }`, gate
+  `any_of` on its four rows; EarlyNative so exports stay mapped when staged
+- Lua face: the package's own `modmain.lua` — AfterModMain priority 20 (before `jit.runtime`)
 - Owns: `DS_LUAJIT_replace_profiler_api`, `DS_LUAJIT_enable_tracy`, `DS_LUAJIT_enable_framegc`, `DS_LUAJIT_disable_fullgc`, `lj_gc_fullgc_external`
 - Options: `EnableProfiler`, `EnableTracy`, `DisableForceFullGC`, `EnableFrameGC` (modinfo keys unchanged; GenGC still disables FullGC/FrameGC via `disabled_by`)
-- Former separate `gc.policy` Lua plugin is merged here (its shim is gone with the Lua registry)
-- Soft peers: missing `plugin_debug_profiler.dll` → inject continues; GameInjector trampolines no-op; `core.vm` fullgc forwarder calls `oldfn`
+- The former separate `gc.policy` Lua plugin is merged here (that script is gone)
+- Soft peers: missing the `plugin_debug_profiler` module → inject continues; GameInjector trampolines no-op; `core.vm` fullgc forwarder calls `oldfn`
 - Soft peers: missing `plugin_core_vm` → FrameGC / lua_gc path degrades; profiler DLL still loads
 - **L0 has no fullgc reverse dep** (`ds_core_vm_fullgc_*` removed)
 
 ### `modworldgenmain.lua`（世界生成阶段隐藏 jit）
 
-- `scripts/mods.lua:579` 的 worldgen 状态只加载 `modworldgenmain.lua`，`jit.runtime` 的 `HideGlobalJIT`（modmain 阶段）不会在那里执行 → 该状态里 `jit` 是暴露的。
+- `scripts/mods.lua:579` 的 worldgen 状态只加载 `modworldgenmain.lua`，`modmain` 里的环境交接不会在那里执行 → 若不管，该状态里 `jit`/`ffi` 是暴露的（隐藏本身由 surface 的声明式授权无条件完成，没有开关）。
 - 加密模组加载器（风雪/daxsg 家族）会探测 `require("jit")`：取到就走进坏路径（其字节码 VM 报 `attempt to index local 'K'` 或死循环 `lj_BC_TGETV`），把 worldgen 状态带坏（地表世界生成卡在海洋 pass）。
 - 本模组在 `Mod/modworldgenmain.lua` 里补一次同样的交接（`scripts/env` + `scripts/luajit_env_bootstrap`）：surface 捕获后共享 `GLOBAL`/`package`/registry 里不再有 `jit`；只作用于**真正的世界生成状态**（`WORLDGEN_MAIN` 由 `scripts/worldgen_main.lua` 在 `ModManager:LoadMods(true)` 前设置，客户端前端/自定义界面等加载路径没有它 → 不受影响）。隐藏是无条件的（声明 `luajit_compatible` 的 mod 才被授予），没有开关；本模组 env 里白名单外的名字一律走 `GLOBAL`。
 
@@ -500,10 +589,11 @@ No production `conflicts` entries today; the host still enforces conflicts if yo
 
 | Gate | What | How |
 |---|---|---|
-| **L-A** Host graph | topo, soft/hard deps, conflict, cycle, phase barrier, priority, sticky unload | `ctest -R plugin_host_graph --output-on-failure` |
+| **L-A** Host graph | topo, soft/hard deps, conflict, cycle, phase barrier, priority, sticky unload, per-state `has_luajit` gate | `ctest -R plugin_host_graph --output-on-failure` |
 | **L-B** Option rules | all_of / any_of / shorthand / string eq·neq / when | `ctest -R plugin_option_rules --output-on-failure` |
-| **ConfigView build** | schema → business → core merge; Host enable matrix | `ctest -R "config_view_build|plugin_config_bridge|config_schema" --output-on-failure` |
-| **L-C / L-E** Lua faces | runner env/predicates/imports, dispatch, mapping per phase | `ctest -R "plugin_package_load|plugin_dynamic_loader" --output-on-failure` |
+| **ConfigView build** | resolved cascade → schema defaults; Host enable matrix | `ctest -R "config_view_build\|plugin_config_bridge\|config_schema" --output-on-failure` |
+| **L-C / L-E** Lua faces | runner env/predicates/imports, dispatch, mapping per phase, config-view fallback | `ctest -R "plugin_package_load\|plugin_dynamic_loader" --output-on-failure` |
+| **deploy** | stale `plugins/` pruning, packaged twins, skip rules | `ctest -R plugin_deploy_mod --output-on-failure` |
 | **L-D** regressions | `fork_save_lua`, pool / VM name tests as applicable | `ctest -R fork_save_lua --output-on-failure` |
 | **L-D0** Dynamic loader | empty dir, noise file, bad library isolation | `ctest -R plugin_dynamic_loader --output-on-failure` |
 | **L-F** trunk surface | no feature entrypoints in Inject / LoadGameModConfig / modmain | `ctest -R plugin_trunk_surface --output-on-failure` (`tests/plugin/check_trunk_surface.py`) |
@@ -585,9 +675,12 @@ When adding a plugin:
      the loader and the release generator will see
 4. **Lua-only (no native MODULE this round)?** → a package too: same
    `modinfo.lua` + `modmain.lua`, no `native` table (`plugin_jit_runtime`, …).
-5. Set `plugin_id`, `version`, `options` (or `host_gate` rows), `depends` /
-   `soft_depends` / `conflicts`, `priority`, `when`/`can_load`; the native face
-   repeats the subset it needs under `native`.
+5. Set `plugin_id`, `version`, `configuration_options` (`host_gate` rows),
+   `depends` / `soft_depends` / `conflicts`, `priority`, and — only if the package
+   must be barred by process role or VM — `requires = { is_client = …, has_luajit = … }`.
+   Do **not** write `is_windows` or `is_mastersim`: the platform is the artifact set,
+   and a mastersim-only behaviour belongs in `when` (`TheWorld.ismastersim`). The
+   native face repeats only the id/service subset it needs under `native`.
 6. Implement `modmain.lua` only; leave `unload` out unless `support_reload = true`.
 7. Do not edit `Inject()` / `LoadGameModConfig` / `_M:Main` feature lists beyond host calls already present: a package is discovered from its `modinfo.lua`, never registered in C++.
 8. Extend L-A/L-B/L-C/L-E as appropriate; run L-F; L-G when game binary available; identity gate for dual-face packages.
@@ -598,11 +691,13 @@ When adding a plugin:
 
 | Path | Role |
 |---|---|
-| `src/DontStarveInjector/core/PluginHost.*` | Native host + option schema registry |
+| `src/DontStarveInjector/core/PluginHost.*` | The one plan: candidates, gates, order, activation, state dispatch, per-registry latches |
 | `src/DontStarveInjector/core/PluginOptionRules.*` | Option evaluation |
 | `src/DontStarveInjector/core/PluginTypes.hpp` | Phases, status, manifest, `IPlugin`, `ConfigView` |
-| `src/DontStarveInjector/core/ConfigSchema.*` | `OptionSchemaEntry`, coerce, core/business schema seeds |
-| `src/DontStarveInjector/core/PluginConfigBridge.*` | `BuildConfigView` merge (schema → business → core) |
+| `src/DontStarveInjector/core/ConfigSchema.*` | `OptionSchemaEntry`, coerce, `BuildCascadeSchema` (L0 identity + VM trio + `AngleBackend`) |
+| `src/DontStarveInjector/core/PluginConfigBridge.*` | `BuildConfigView` (resolved cascade + schema defaults) |
+| `src/DontStarveInjector/core/PluginPackages.*` | `scan_builtin_plugin_packages` + `register_package_options` (manifest rows into the cascade) |
+| `src/DontStarveInjector/config/CascadeEngine.cpp` | `apply_partial`: source mask, coerce, unknown-key ignore |
 | `src/DontStarveInjector/core/PluginModuleAbi.hpp` | Dynamic module C ABI (`ds_plugin_module_init`) |
 | `src/DontStarveInjector/core/DynamicPluginLoader.*` | Scan / load / isolate dynamic modules |
 | `src/DontStarveInjector/core/CoreVmBootstrap.*` | Optional load of `plugin_core_vm` + `ds_core_vm_run_signature_and_replace` |
@@ -613,6 +708,7 @@ When adding a plugin:
 | `src/DontStarveInjector/core/PluginPendingUpdates.*` | L0 pre-load `plugins/update_pending/` moves (no manager needed) |
 | `src/DontStarveInjector/core/PluginProcessLock.*` | L0 cross-process lock over a shared `plugins/` tree (pending moves + manager apply) |
 | `Mod/plugins/package_load.lua` | The one Lua entry runner (`run_lua_face`, embedded into core.vm) |
+| `tools/deploy_mod.py` | Dev deploy: per-file copy + `plugins/` pruning of entries this tree no longer ships |
 | `Mod/plugins/plugin_*/` | Installed packages (`modinfo.lua`, `modmain.lua`, `scripts/`, module) |
 | `src/DontStarveInjector/core/PluginModinfo.*` | The one manifest parser (`parse_plugin_modinfo`) |
 | `tools/plugin_modinfo.cpp` | `ds_plugin_modinfo_tool`: `inspect` / `reserve` over that parser |
@@ -626,7 +722,11 @@ When adding a plugin:
 | `docs/superpowers/specs/2026-08-04-debug-profiler-plugin-design.md` | `debug.profiler` owns Tracy + FullGC + FrameGC |
 | `docs/superpowers/specs/2026-08-04-gamejitmodconfig-pluginization-design.md` | ConfigView SSOT design |
 
-## 11. Dynamic modules (Phase B)
+## 11. Dynamic modules
+
+A module is mapped by the host when the plan reaches its first native phase — never at
+Inject time, so a package that this platform does not build, or whose gate is off, is
+never `LoadLibrary`'d.
 
 1. Create `src/DontStarveInjector/plugins/plugin_<name>/plugin_<name>.cpp`
 2. Export `ds_plugin_module_init` / optional `ds_plugin_module_abi_version` (see `PluginModuleAbi.hpp`)
@@ -651,7 +751,7 @@ EarlyNative business plugins (`network.rpc`, `render.vbpool`, `render.angle`, �
 
 Override paths: `DS_LUAJIT_INJECTOR` / `DS_LUAJIT_INJECTOR_DIR` (real Injector); `DS_LUAJIT_PLUGIN_DIR` (plugins). Marker: `data/unsafedata/ds_luajit_injector.path`.
 
-There is exactly **one plugin root** per process: `DS_LUAJIT_PLUGIN_DIR` when it names an existing directory, otherwise `plugins_dir_from_module_dir(injector_module_dir())` — i.e. the tree that supplied the real Injector module. A set-but-invalid override yields no root (it does **not** fall through to the module dir). There is no modmain/config, game-mods or UGC fallback: if the resolved module has no `plugins/` sibling, the runtime reports "no plugin root" instead of loading plugins from another install. This is what keeps a dev `DS_LUAJIT_INJECTOR=<repo>/Mod/Injector.dll` from running the game's Workshop plugins (or vice versa). `default_plugin_search_dirs()` therefore returns zero or one path; `core.vm` mapping, the signature cache root, the manager inventory and the Lua registry (`list_installed_plugin_packages`, plus `DS_LUAJIT_readfile_abs` for reading the package files) all consume the same entry; the `MODROOT` hint is only used when no root resolves.
+There is exactly **one plugin root** per process: `DS_LUAJIT_PLUGIN_DIR` when it names an existing directory, otherwise `plugins_dir_from_module_dir(injector_module_dir())` — i.e. the tree that supplied the real Injector module. A set-but-invalid override yields no root (it does **not** fall through to the module dir). There is no modmain/config, game-mods or UGC fallback: if the resolved module has no `plugins/` sibling, the runtime reports "no plugin root" instead of loading plugins from another install. This is what keeps a dev `DS_LUAJIT_INJECTOR=<repo>/Mod/Injector.dll` from running the game's Workshop plugins (or vice versa). `default_plugin_search_dirs()` therefore returns zero or one path; `core.vm` mapping, the built-in package scan, the signature cache root and the manager inventory all consume the same entry (`DS_LUAJIT_readfile_abs` reads the package files through it); the `MODROOT` hint is only used when no root resolves.
 
 The shell's mod-alias scan (used only when env/marker do not resolve) is equally single-valued for Workshop content: `-ugc_directory` (custom workshop root, `content/322330` appended) **replaces** the Steam default `…/steamapps/workshop/content/322330`; the two are never scanned together.
 
@@ -659,7 +759,7 @@ One copy per plugin stem still wins inside the loader: modules from external ena
 
 Boot diagnostics: the shell bootstrap (Winmm / InjectorStub) resets and appends `<game>/data/unsafedata/ds_luajit_boot.log` on every boot — header (time/pid/exe), resolve source + module path, load result, exported-entry result, then the shell's outcome. Useful when a failed inject is invisible (Steam hides stderr). `Mod/install_linux.sh` ends with a `[CHECK]` summary (shell / real module / marker / `ldd`) and offers `install_linux.sh selftest` for a live one-process probe.
 
-`DisableJITWhenServer` (or harness `DS_LUAJIT_FORCE_DISABLE_VM=1`) only skips the VM path; it does **not** skip DynamicPluginLoader. Harness negative path: rename `plugin_core_vm.dll` or set `DS_LUAJIT_FORCE_NO_CORE_VM=1`.
+`DisableJITWhenServer` (or harness `DS_LUAJIT_FORCE_DISABLE_VM=1`) only skips the VM path; it does **not** skip module mapping. Harness negative path: rename the `plugin_core_vm` module (or its `.pkg` twin) or set `DS_LUAJIT_FORCE_NO_CORE_VM=1`.
 
 Related designs: `docs/superpowers/specs/2026-08-03-dynamic-plugin-skeleton-design.md`, `docs/superpowers/specs/2026-08-04-core-vm-plugin-design.md`.
 
@@ -677,8 +777,8 @@ Design: `docs/superpowers/specs/2026-08-04-gamejitmodconfig-pluginization-design
 |---|---|---|
 | **L0 core** (typed on `GameJitModConfig`) | Identity + VM / inject gates before plugins | `AlwaysEnableMod`, `DisableJITWhenServer`, `LuaVmType`, `EnabledGenGC`, paths |
 | **Schema registry** | Key, type, default, optional `allowed` strings | Registered by L0 seeds + each plugin |
-| **Business map** (`business_options`) | Cascade values for plugin keys | `NetworkOpt`, `EnableNetSim`, `EnableVBPool`, `AngleBackend` |
-| **ConfigView** | Merge result used by Host | schema defaults → business → core fields |
+| **Package rows** | The scalar `configuration_options` of every scanned package, projected into the same schema | `NetworkOpt`, `EnableNetSim`, `EnableVBPool`, `AngleBackend` |
+| **ConfigView** | Merge result used by Host (and by each external pack's own owner view) | resolved cascade → schema defaults for keys nobody set |
 
 ### 12.2 Registering an option (native plugin)
 
@@ -706,10 +806,9 @@ there is no second registration API.
 ### 12.3 BuildConfigView merge order
 
 ```text
-schema defaults (ConfigSchemaRegistry)
-  → core.business_options  (save / overrides / env)
-  → optional extras arg
-  → core typed fields (AlwaysEnableMod, DisableJITWhenServer, LuaVmType, EnabledGenGC)
+modinfo default  → luajit config file → client save / server overrides → env/cmd
+  (resolved once, against the schema: preset rows + every package's rows)
+  → BuildConfigView fills defaults for keys nobody set
 ```
 
 Call site in `Inject()` (packages come from their manifests, not from a C++ list):
@@ -723,23 +822,24 @@ host.resolve_startup(is_client, is_windows, has_luajit);
 host.activate_native(PluginPhase::EarlyNative);  // core.vm bootstraps in this pass
 ```
 
-`FromGameJitModConfig(cfg)` is a **compat** wrapper: empty schema + core/business
-only (does **not** invent `NetworkOpt`). Prefer `BuildConfigView` with the host
-schema.
-
 ### 12.4 Cascade parse (save / modoverrides)
 
-`LoadGameJitModConfigFromSaveFile` / `FromModOverridesFile` walk saved options
-against a cascade schema (`RegisterCoreOptionSchema` +
-`RegisterBuiltinBusinessOptionSchema`):
+`refresh_cascade_for_plugins(schema)` resolves once against the complete schema
+(preset rows + every package's projected rows), and `apply_partial` walks each
+source's saved options:
 
-- Known key → coerce (Bool / String / Number; String may use `allowed`)
+- Known key, source allowed → coerce (Bool / String / Number; String may use `allowed`)
 - Invalid present value → error log, keep prior/default
 - Nil/absent → skip silently
-- Unknown key → ignore (modinfo-only / Lua-only options still work in UI)
+- Unknown key → ignored (`ignored_unknown`), so a stale key left in a save file by a
+  removed option is harmless
+- A key whose `allowed_sources` excludes this source → ignored (`ignored_source`)
 
-Core keys write typed `GameJitModConfig` fields; business keys write
-`business_options[name]`.
+`allowed_sources` is what keeps a key from being set by a source it should not be:
+the package rows keep the legacy `ModinfoDefault | SaveFile | EnvOrCmd` mask, L0
+identity keys are `LuajitConfig` only, and the VM trio / `AngleBackend` take all
+sources. There is no `business_options` map and no `GameJitModConfig` field per
+business key: the resolved view *is* the configuration plugins read.
 
 ### 12.5 Plugin-owned types
 
@@ -747,25 +847,40 @@ Enums and feature-local types live **with the plugin**. Example:
 `DstAngleBackend` is only under `plugins/plugin_render_angle/`. L0 stores the
 string key `AngleBackend`; `GameOpenGl.cpp` converts string → enum at use.
 
-Env/cmd angle overrides write **strings** into `business_options["AngleBackend"]`
-(`DST_ANGLE_BACKEND` / `ANGLE_DEFAULT_PLATFORM`), not a typed InjectorConfig enum.
+The env/cmd source (`DST_ANGLE_BACKEND`, then `ANGLE_DEFAULT_PLATFORM`) writes the same
+string key into the resolved view, not a typed enum; the string → enum conversion happens
+where the backend is used.
 
 ### 12.6 Shipped business schema (today)
 
-| Key | Type | Default | Owner plugin | Native gate |
-|---|---|---|---|---|
-| `NetworkOpt` | Bool | `true` | `network.rpc` | `AllOf` |
-| `EnableNetSim` | Bool | `false` | `network.sim` | `AllOf` |
-| `EnableVBPool` | Bool | `false` | `render.vbpool` | `AllOf` |
-| `AngleBackend` | String | `auto` (`auto,vulkan,d3d11,d3d9`) | `render.angle` | AlwaysOn (parameter) |
-| `ShadowSunDrive` | Bool | `false` | `render.shadow` | AlwaysOn native; Lua applies |
-| `ShadowLengthBoost` | Number | `1.0` | `render.shadow` | AlwaysOn native; Lua applies |
-| `EnableProfiler` | String | `off` (`off,fzvp,Gz`) | `debug.profiler` | AlwaysOn native; Lua `any_of` |
-| `EnableTracy` | String | `off` (`off,on`) | `debug.profiler` | AlwaysOn native; Lua `any_of` |
-| `DisableForceFullGC` | Bool | `true` | `debug.profiler` | AlwaysOn native; Lua `any_of` |
-| `EnableFrameGC` | Bool | `true` | `debug.profiler` | AlwaysOn native; Lua `any_of` |
+Rows come from the packages that ship them; `AngleBackend` is the one hand-written preset
+row (it lives in `Mod/modinfo.lua` and is code-generated into
+`ModConfigurationOptions::AngleBackend`, so no package may re-declare it — the bake step
+refuses a collision).
 
-`debug.dummy` is AlwaysOn with no option schema (load always when `can_load`).
+| Key | Type | Default | Owner plugin | Gate |
+|---|---|---|---|---|
+| `NetworkOpt` | Bool | `true` | `network.rpc` | `all_of` |
+| `NetworkOptEntity` | Bool | `true` | `network.entity` (Lua only — the face reads it) | `all_of` |
+| `EnableClientPing` | Bool | `true` | `network.stats` | `all_of` |
+| `EnableNetSim` | Bool | `false` | `network.sim` | `all_of` |
+| `EnableVBPool` | Bool | `false` | `render.vbpool` | `all_of` |
+| `EnableForkSave` | Bool | `true` | `save.fork` | `all_of` |
+| `EnableLagCompensation` | Bool | `false` | `sim.lagcomp` | `all_of` |
+| `TargetRenderFPS` | Number | `60` (`60` = off) | `fps.render` | `all_of` |
+| `AngleBackend` | String | `auto` (`auto,vulkan,d3d11,d3d9`) | preset (`Mod/modinfo.lua`) | AlwaysOn (parameter) |
+| `ShadowSunDrive` / `ShadowSilhouetteBatch` | Bool | `false` | `render.shadow` | none (AlwaysOn); the face reads them |
+| `ShadowLengthBoost` | Number | `1.0` (`0.5–2`) | `render.shadow` | none (AlwaysOn) |
+| `ShadowHemisphere` | String | `north` (`north,south`) | `render.shadow` | none (AlwaysOn) |
+| `EnableProfiler` | String | `off` (`off,fzvp,Gz`) | `debug.profiler` | `any_of` |
+| `EnableTracy` | String | `off` (`off,on`) | `debug.profiler` | `any_of` |
+| `DisableForceFullGC` | Bool | `true` | `debug.profiler` | `any_of` |
+| `EnableFrameGC` | Bool | `true` | `debug.profiler` | `any_of` |
+
+`debug.dummy`, `core.vm`, `plugin.manager` and `network.tick` ship no rows (AlwaysOn).
+`EnabledJIT` is a hand-written UI row in `Mod/modinfo.lua`, **not** a package row — a
+package Lua face reads it through `GetModConfigData`, and a native face cannot see it at
+all (it is not in the schema).
 
 ## 13. Plugin install paths and optional `plugin.manager`
 
@@ -781,12 +896,12 @@ Design: `docs/superpowers/specs/2026-08-05-plugin-manager-design.md` (**Accepted
 | Per-plugin zip | From the same Release: `plugin_<stem>-<ver>-<platform>.zip` (e.g. `plugin_network_rpc-1.0.0-windows.zip`). Extract the module **and its `modinfo.lua`** (plus the optional `modmain.lua`/`scripts/`) into `plugins/<stem>/`. There is no identity sidecar. |
 | `plugins/update_pending/` | Drop replacement modules here when the live DLL is locked. L0 `apply_pending_plugin_updates` runs **before** `LoadLibrary` on every inject — no manager needed. |
 
-Also published for humans and tools: `plugin-assets.json` (`schema_version = 2`; ids, versions, assets, sha256, per-platform `package`/`build_config`, module ABI). CI stages `plugins/` via `install(TARGETS … DESTINATION plugins)` so Mod zips include modules even without the manager.
+Also published for humans and tools: `plugin-assets.json` (`schema_version = 2`; ids, versions, assets, sha256, per-platform `package`/`build_config`, and `abi_version`, which must equal this build's `DS_PLUGIN_ABI_VERSION` — `"3"` today). CI stages `plugins/` via `install(TARGETS … DESTINATION plugins)` so Mod zips include modules even without the manager.
 
 ```text
 Release assets (manual baseline):
   {platform}_Mod.zip              full mod + shell package + real Injector + plugins/ + deps/
-  plugin-assets.json              catalog (schema 2 + module ABI)
+  plugin-assets.json              catalog (schema 2 + module ABI "3")
   plugin_<stem>-<ver>-<platform>.zip   single module package
 ```
 
@@ -832,7 +947,8 @@ under `<name>.pkg`:
 - **Local dev deployment is a copy, never a junction.** A junction
   (`…\workshop\content\322330\3444078585` → repo `Mod/`) let Steam updates, `--push-content`
   staging and the materializer write into the source tree. Instead `cmake --install` ends by
-  running `tools/deploy_mod.py`: one-way, per-file, and it also copies
+  running `tools/deploy_mod.py`: one-way, per-file, pruning `plugins/` entries this tree
+  no longer ships (platform-only packages, retired host scripts), and it also copies
   `bin64/windows/Winmm.dll` into the game `bin64` (what `install.bat` does for a release).
   Target: `-DDS_DEPLOY_MOD_DIR=…` when set, else the Workshop item folder when it exists, else
   `<game>/mods/<DS_DEPLOY_MOD_FOLDER>`. Disable with `-DDS_DEPLOY_AFTER_INSTALL=OFF`.
@@ -973,7 +1089,8 @@ The lock file is never deleted by the code (deleting it while held would let a t
 
 | | |
 |---|---|
-| Manifest | catalogue `schema_version: 2` + `abi_version` (both must match this build); platform slot needs explicit `package`, `module`, `files[]`, `build_config`; `module` (**must be `<package><ext>`**) and `files[]` are **relative to that dir** and must list the module and `modinfo.lua`; `||` `| Install target | `<plugins_dir>/<package>/<member>` with subdirs preserved; a locked/live target falls back to `<plugins_dir>/update_pending/<package>/<member>`, moved in next boot. A legacy flat pending member (`update_pending/plugin_x.dll`) is translated into its package dir by the mover |
+| Manifest | catalogue `schema_version: 2` + `abi_version` (both must match this build); platform slot needs explicit `package`, `module`, `files[]`, `build_config`; `module` (**must be `<package><ext>`**) and `files[]` are **relative to that dir** and must list the module and `modinfo.lua` |
+| Install target | `<plugins_dir>/<package>/<member>` with subdirs preserved; a locked/live target falls back to `<plugins_dir>/update_pending/<package>/<member>`, moved in next boot. A legacy flat pending member (`update_pending/plugin_x.dll`) is translated into its package dir by the mover |
 | Atomicity | a package update moves as **one unit**: if any member cannot be written in place (the module is loaded/locked), every member goes to `update_pending/<package>/`, so a running boot never mixes a new Lua face/meta with the old module |
 | Inventory | a package is a `plugins/<stem>/` dir with a current-platform module and a valid `modinfo.lua` (native face required); a missing/unreadable manifest or an id two packages declare keeps it out of the updatable list |
 | Verified apply | after extraction the zip's own `modinfo.lua` must match the catalogue (id, version, native, `build_config`); otherwise nothing is written and the staging copy is dropped |
