@@ -45,6 +45,8 @@ EXPORTS
     cs_version
     cs_vsnprintf
     g_error_free
+    g_free
+    g_object_unref
     gum_address_get_type
     gum_address_spec_is_satisfied_by
     gum_api_resolver_enumerate_matches
