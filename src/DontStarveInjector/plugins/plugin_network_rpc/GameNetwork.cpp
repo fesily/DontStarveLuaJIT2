@@ -1,4 +1,5 @@
 #include "core/PluginServices.hpp"
+#include "core/PluginSdkInvoke.hpp"
 #include "gum_plugin_export.hpp"
 #include "GameNetwork.hpp"
 #include "frida-gum.h"
@@ -350,12 +351,11 @@ NetworkRpcStart GameNetWorkHookRpc4() {
 }
 
 bool RegisterNetworkRpcHostServices(const ds_plugin_registration_v1 &registration) {
-    constexpr uint8_t entity_types[] = {DS_PLUGIN_USERDATA, DS_PLUGIN_USERDATA, DS_PLUGIN_I64};
-    constexpr uint8_t rpc_types[] = {DS_PLUGIN_VOID, DS_PLUGIN_OPTIONAL_I32,
-                                     DS_PLUGIN_OPTIONAL_I32, DS_PLUGIN_OPTIONAL_I32};
-    return registration.provide(registration.context, "network.rpc.register_entity", entity_types,
-                                sizeof(entity_types),
-                                reinterpret_cast<void *>(&DS_LUAJIT_EntityNetWorkExtension_Register)) &&
-           registration.provide(registration.context, "network.rpc.set_next_info", rpc_types,
-                                sizeof(rpc_types), reinterpret_cast<void *>(&DS_LUAJIT_SetNextRpcInfo_C));
+    // The signature and invoke trampoline both come from the C++ pointers, so the
+    // exposed services match their real ABI (USERDATA/I64, VOID + OptI32 x3). A
+    // non-lua_CFunction service cannot be exposed to Lua without that trampoline.
+    return ds::plugin::sdk::provide(registration, "network.rpc.register_entity",
+                                    &DS_LUAJIT_EntityNetWorkExtension_Register) &&
+           ds::plugin::sdk::provide(registration, "network.rpc.set_next_info",
+                                    &DS_LUAJIT_SetNextRpcInfo_C);
 }

@@ -2,6 +2,7 @@
 
 #include "ExternalPackFs.hpp"
 #include "PluginModinfo.hpp"
+#include "SignatureResolveApi.hpp"
 #include "config/InjectorHostConfig.hpp"
 #include "config/path/ConfigPaths.hpp"
 #include "sdk/steam/Workshop.hpp"

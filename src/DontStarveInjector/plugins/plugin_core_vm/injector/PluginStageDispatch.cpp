@@ -199,12 +199,14 @@ bool push_loader(lua_State *L) {
         return false;
     }
     if (A()._luaL_loadbuffer(L, source.data(), source.size(), "@package_load.lua") != 0) {
-        spdlog::error("[plugin] package loader load: {}", A()._lua_tostring(L, -1) ?: "?");
+        const char *message = A()._lua_tostring(L, -1);
+        spdlog::error("[plugin] package loader load: {}", message ? message : "?");
         A()._lua_pop(L, 1);
         return false;
     }
     if (A()._lua_pcall(L, 0, 1, 0) != 0) {
-        spdlog::error("[plugin] package loader run: {}", A()._lua_tostring(L, -1) ?: "?");
+        const char *message = A()._lua_tostring(L, -1);
+        spdlog::error("[plugin] package loader run: {}", message ? message : "?");
         A()._lua_pop(L, 1);
         return false;
     }

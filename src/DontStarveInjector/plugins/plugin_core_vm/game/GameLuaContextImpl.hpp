@@ -186,8 +186,8 @@ struct GameLuaContextImpl : GameLuaContext {
                 api._lua_getfield(L, -1, "push_event");
                 api._lua_pushstring(L, "after_lua_bridge");
                 if (api._lua_pcall(L, 1, 0, 0) != 0) {
-                    spdlog::error("after_lua_bridge push failed: {}",
-                                  api._lua_tostring(L, -1) ?: "?");
+                    const char *message = api._lua_tostring(L, -1);
+                    spdlog::error("after_lua_bridge push failed: {}", message ? message : "?");
                     api._lua_pop(L, 1);
                 }
             }
