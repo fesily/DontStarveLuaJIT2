@@ -74,9 +74,14 @@ TOKEN_PREFIX = "[lc_probe] TOKEN "
 
 # Injector log lines verify bootstrap without granting its API to the probe mod.
 # Every needle of one entry has to appear on the same line.
+#
+# This harness injects mod-locally and does not install the project Mod, so no
+# `ds_luajit_installer` env exists and the native plan's Lua faces stay dormant
+# (they run inside the installer env). Native plugin loading is the evidence
+# available here; it proves the plugin host mapped and started core.vm.
 INJECT_LOG_MARKERS = (
     ("LG_CLIENT_INJECT_OK", ("[core.vm]", "signature + ReplaceLuaModule OK")),
-    ("LG_CLIENT_PLUGINS_OK", ("[plugin] lua jit.runtime loaded",)),
+    ("LG_CLIENT_PLUGINS_OK", ("[DynamicPluginLoader] loaded:", "plugin_core_vm")),
 )
 
 

@@ -17,7 +17,7 @@ AddGamePostInit(function()
         token("LG_INJECT_OK", "GameInjector")
         token("LG_PLUGINS_OK", "inject_present")
     else
-        token("LG_INJECT_MISSING", "GameInjector nil")
+        token("LG_INJECT_SCRUBBED", "GameInjector nil (expected for a stock mod)")
     end
 end)
 

@@ -85,6 +85,16 @@ EVIDENCE_DYN_LOADED = "[DynamicPluginLoader] loaded:"
 EVIDENCE_PLUGIN_DUMMY = "[plugin_dummy]"
 EVIDENCE_PLUGIN_RPC = "[plugin_network_rpc]"
 
+# Log-only evidence for a mod-local injection. The stock probe mod cannot see
+# GLOBAL.GameInjector (luajit_env_bootstrap scrubs it before the first game mod),
+# and the native plan's Lua faces only run inside the installer env, which this
+# harness does not install. Assert injection and native plugin loading from the
+# injector's own stderr mirror instead. Every needle must appear on one line.
+INJECT_LOG_MARKERS = (
+    ("LG_INJECT_OK", ("[core.vm]", "signature + ReplaceLuaModule OK")),
+    ("LG_PLUGINS_OK", ("[DynamicPluginLoader] loaded:", "plugin_core_vm")),
+)
+
 
 def eprint(*args: object) -> None:
     print(*args, file=sys.stderr)
@@ -281,6 +291,10 @@ class ServerProc:
                 except Exception:
                     pass
             low = line
+            for tok, needles in INJECT_LOG_MARKERS:
+                if tok not in self.tokens and all(n in line for n in needles):
+                    self.tokens.add(tok)
+                    print(f"[lg] log-token {tok} (injector log marker)")
             for pat in FATAL_PATTERNS:
                 if pat.lower() in low.lower():
                     self.fatal = True
@@ -573,13 +587,13 @@ def run_core_profile(game_dir: Path, cluster: str, scenario: str = "present") ->
             return 1
 
         inject_ok = marker_path(marker_dir, "LG_INJECT_OK").exists() or ("LG_INJECT_OK" in server.tokens)
-        inject_missing = marker_path(marker_dir, "LG_INJECT_MISSING").exists() or (
-            "LG_INJECT_MISSING" in server.tokens
+        inject_scrubbed = marker_path(marker_dir, "LG_INJECT_SCRUBBED").exists() or (
+            "LG_INJECT_SCRUBBED" in server.tokens
         )
         if not inject_ok:
             print("[lg] WARN: LG_INJECT_OK missing (injector may not be installed / GameInjector absent)")
-        if inject_missing:
-            print("[lg] note: LG_INJECT_MISSING observed (GameInjector nil)")
+        if inject_scrubbed:
+            print("[lg] note: injector tables scrubbed (expected for a stock mod)")
 
         if not wait_markers(marker_dir, ("LG_WORLD_READY", "LG_SIM_PAUSED"), T_WORLD, server):
             server.stop()
