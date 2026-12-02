@@ -76,6 +76,9 @@ endif()
 foreach(_name IN ITEMS lua51DS.dll lua51DS_gengc.dll lua51Original.dll
                        liblua51DS.so liblua51DS_gengc.so liblua51Original.so
                        liblua51DS.dylib liblua51DS_gengc.dylib liblua51Original.dylib)
+  if(DS_PUC_ONLY AND _name MATCHES "lua51DS")
+    continue()
+  endif()
   set(_picked "")
   foreach(_root IN ITEMS
       "${DS_BINARY_DIR}/3rd/luajit/${DS_CFG}"

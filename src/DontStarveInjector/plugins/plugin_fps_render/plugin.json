@@ -1,0 +1,12 @@
+{
+  "id": "fps.render",
+  "native": {
+    "entry": "plugin_fps_render",
+    "enabled_by": "EnableRenderFps",
+    "provides": [
+      "DS_LUAJIT_get_frame_time_s",
+      { "id": "DS_LUAJIT_set_target_fps", "expose_to_lua": true }
+    ]
+  },
+  "lua": { "entry": "modmain.lua", "requires": ["DS_LUAJIT_set_target_fps"] }
+}

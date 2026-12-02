@@ -175,27 +175,17 @@ GameLuaContext *install_private_root(LuaApis &api, lua_State *L) {
     }
 }
 
-// Move GLOBAL.GameLuaInjector into the private root and remove the real GLOBAL fields, exactly
-// like this mod does while the game is loading. Everything after this point must work without
-// the globals.
+// Store the returned framework in the private root, as the native bootstrap does.
 bool adopt_framework(LuaApis &api, lua_State *L, GameLuaContext *key) {
-    if (key == nullptr) {
-        return false;
-    }
-    api.push_private_root(L);
-    api._lua_getglobal(L, GameLuaInjectorName);
-    if (api._lua_istable(L, -1) == 0) {
-        api._lua_pop(L, 2);
+    if (key == nullptr || api._lua_istable(L, -1) == 0) {
         return false;
     }
     api._lua_pushvalue(L, -1);
     api._lua_setglobal(L, "__ds_framework");  // the Lua assertions' local capture
+    api.push_private_root(L);
+    api._lua_pushvalue(L, -2);
     api._lua_setfield(L, -2, GameLuaInjectorName);
-    api._lua_pop(L, 1);
-    api._lua_pushnil(L);
-    api._lua_setglobal(L, GameLuaInjectorName);
-    api._lua_pushnil(L);
-    api._lua_setglobal(L, "GameInjector");
+    api._lua_pop(L, 2);
     return true;
 }
 
@@ -511,8 +501,7 @@ TEST_CASE("injector file hijack: relocation + one-shot afterload on a stock requ
     REQUIRE(api._luaL_loadfile(L, framework_path) == 0);
     push_log_stub(api, L);
     api._lua_pushnil(L);
-    REQUIRE(api._lua_pcall(L, 2, 0, 0) == 0);
-    // root.GameLuaInjector = the framework table; GLOBAL.GameLuaInjector/-GameInjector removed.
+    REQUIRE(api._lua_pcall(L, 2, 1, 0) == 0);
     REQUIRE(adopt_framework(api, L, key));
 
     // Module tree for the relocation/injector cases.
@@ -567,7 +556,7 @@ TEST_CASE("injector file hijack: a rebuilt state reinstalls the root and the glo
     REQUIRE(api._luaL_loadfile(s2, framework_path) == 0);
     push_log_stub(api, s2);
     api._lua_pushnil(s2);
-    REQUIRE(api._lua_pcall(s2, 2, 0, 0) == 0);
+    REQUIRE(api._lua_pcall(s2, 2, 1, 0) == 0);
     REQUIRE(adopt_framework(api, s2, key));
     const std::string failure = run_lua(api, s2, R"LUA(
 local GameLuaInjector = __ds_framework
@@ -613,7 +602,7 @@ TEST_CASE("framework events and force-enable run from the private root without G
         REQUIRE(api._luaL_loadfile(L, framework_path) == 0);
         push_log_stub(api, L);
         api._lua_pushnil(L);
-        REQUIRE(api._lua_pcall(L, 2, 0, 0) == 0);
+        REQUIRE(api._lua_pcall(L, 2, 1, 0) == 0);
         REQUIRE(adopt_framework(api, L, key));
         const std::string standalone = run_lua(api, L, R"LUA(
 saw_nil = false
@@ -630,21 +619,20 @@ if not saw_nil then error("standalone framework must expose a nil GameInjector",
         api._lua_close(L);
     }
 
-    // Published native table: the framework captures it by reference when the chunk runs, so the
-    // event scripts keep it after adopt_framework removes the real GLOBAL fields.
+    // Event scripts capture the native table passed to the framework.
     lua_State *L = api._luaL_newstate();
     REQUIRE(L != nullptr);
     api._luaL_openlibs(L);
     GameLuaContext *key = install_private_root(api, L);
     REQUIRE(key != nullptr);
-    api._lua_newtable(L);
-    api._lua_pushstring(L, "native");
-    api._lua_setfield(L, -2, "marker");
-    api._lua_setglobal(L, "GameInjector");
     REQUIRE(api._luaL_loadfile(L, framework_path) == 0);
     push_log_stub(api, L);
     api._lua_pushnil(L);
-    REQUIRE(api._lua_pcall(L, 2, 0, 0) == 0);
+    api._lua_pushnil(L);
+    api._lua_newtable(L);
+    api._lua_pushstring(L, "native");
+    api._lua_setfield(L, -2, "marker");
+    REQUIRE(api._lua_pcall(L, 4, 1, 0) == 0);
     REQUIRE(adopt_framework(api, L, key));
     REQUIRE(g_hooks.hook_global(api, L, "require", &ds::core_vm::detail::file_hijack_policy, key));
 
@@ -1010,7 +998,7 @@ TEST_CASE("the proxy stays invisible when the hooked loader calls back into Lua"
     REQUIRE(api._luaL_loadfile(L, framework_path) == 0);
     push_log_stub(api, L);
     api._lua_pushnil(L);
-    REQUIRE(api._lua_pcall(L, 2, 0, 0) == 0);
+    REQUIRE(api._lua_pcall(L, 2, 1, 0) == 0);
     REQUIRE(adopt_framework(api, L, key));
 
     const auto dir = std::filesystem::temp_directory_path() /

@@ -19,15 +19,6 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 60
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "save.fork"
-phases = { "EarlyNative", "AfterModMain" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-requires = { has_luajit = true, is_client = false }
-
 configuration_options = {
     {
         name = "EnableForkSave",
@@ -43,6 +34,3 @@ configuration_options = {
         host_gate = true,
     },
 }
-
-
-native = {}

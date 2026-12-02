@@ -1,58 +1,29 @@
-// plugin_render_vbpool — dynamic EarlyNative face of render.vbpool
-#include "gum_plugin_export.hpp"
+#include "core/PluginSdkBindings.hpp"
 #include "VbpoolSignatures.hpp"
-#include "core/SignatureProviderRegistration.hpp"
-#include "core/PluginModuleAbi.hpp"
-#include "core/PluginHost.hpp"
-#include "core/GameInjectorLuaBind.hpp"
-#include "core/PluginTypes.hpp"
-#include "config/ConfigSource.hpp"
-#include "VbpoolOptionKeys.hpp"
-
-#include "core/PluginServices.hpp"
 #include "ctx.hpp"
 
-#include <cstdio>
-
-// Declared/exported by GameRenderHook (Win) / stub (non-Win).
 extern "C" void DS_LUAJIT_set_vbpool_enabled(bool enable);
 
 namespace {
-
-using namespace ds::plugin;
-
-struct RenderVbpoolPlugin final : IPlugin {
-
-    void load(PluginContext &) override {
-        // Static-lib copy of function_relocation needs per-DLL capstone/ctx init.
-        (void) function_relocation::init_ctx();
+int start(const ds_plugin_start_context_v1 *ctx, void *, const char **detail) {
+    if (ctx->is_client) {
+        if (!function_relocation::init_ctx()) {
+            *detail = "render.vbpool: function relocation setup failed";
+            return DS_PLUGIN_FAILED;
+        }
         DS_LUAJIT_set_vbpool_enabled(true);
-        std::fprintf(stderr, "[plugin_render_vbpool] VBPool enabled\n");
     }
-
-    void unload(PluginContext &) override {
-        // Sticky; pool hooks stay for process lifetime.
-    }
-};
-
-RenderVbpoolPlugin g_render_vbpool;
-
-} // namespace
-
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
+    return DS_PLUGIN_STARTED;
+}
 }
 
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    (void) host->register_game_injector_export("DS_LUAJIT_set_vbpool_enabled", &DS_LUAJIT_set_vbpool_enabled);
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    using namespace ds::plugin::sdk;
 #if defined(DS_SIG_HAVE_RENDER_VBPOOL)
-    (void) ds::sig::register_provider_with_host(host, ds::render_vbpool::signature_provider(),
-                                               "plugin_render_vbpool");
+    if (!add_signatures(*sdk, ds::render_vbpool::signature_provider())) {
+        return 0;
+    }
 #endif
-    host->register_plugin(&g_render_vbpool);
-    std::fprintf(stderr, "[plugin_render_vbpool] module init registered render.vbpool\n");
-    return true;
+    return provide(*sdk, "DS_LUAJIT_set_vbpool_enabled", &DS_LUAJIT_set_vbpool_enabled) &&
+           sdk->set_start(sdk->context, &start, nullptr);
 }

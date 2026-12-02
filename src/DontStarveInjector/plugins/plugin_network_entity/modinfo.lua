@@ -16,12 +16,6 @@ client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
 
-plugin_id = "network.entity"
-phases = { "AfterModMain" }
-depends = { "network.rpc" }
-soft_depends = {}
-conflicts = {}
-support_reload = false
 priority = 40
 
 configuration_options = {
@@ -36,6 +30,5 @@ configuration_options = {
         default = true,
         disabled_value = false,
         disabled_by = disable_by_non_win,
-        host_gate = true,
     },
 }

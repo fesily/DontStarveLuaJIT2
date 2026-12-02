@@ -1198,9 +1198,7 @@ COMPAT53_API void luaL_requiref(lua_State* L, const char* modname, lua_CFunction
 #include <dlfcn.h>
 #endif
 #include "config/ConfigSchema.hpp"
-#include "core/PluginPath.hpp"
-#include "ExternalPackLuaExports.hpp"
-#include "core/ExternalPluginDiscovery.hpp"
+#include "injector/PluginStageDispatch.hpp"
 #include "util/PathText.hpp"
 
 #include <fstream>
@@ -1215,38 +1213,6 @@ DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_vm_type_name(int next);
 DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int tt);
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_mod_version();
 
-#include "injector/GameInjectorApply.hpp"
-
-// The single native root the loader uses. The Lua registry lists packages from
-// it and must read their files from the same tree: MODROOT is an engine path
-// (UGC mapping) and may name another install when the Injector is overridden.
-static std::string game_injector_plugin_root() {
-    const auto roots = ds::plugin::default_plugin_search_dirs();
-    return roots.empty() ? std::string{} : ds::util::path_to_utf8(roots.front());
-}
-
-// Read a Lua source file under the native root. Klei's kleiloadlua resolves the
-// engine-loaded mod tree, and the game's captured luaL_loadfile belongs to the
-// original PUC VM (running it on the LuaJIT state crashes), so the injector only
-// hands back source text; Lua compiles it with its own loadstring. The path is
-// jailed to the resolved plugin root on purpose.
-static sol::object game_injector_readfile_abs(sol::this_state ts, const std::string &path) {
-    lua_State *L = ts;
-    const auto roots = ds::plugin::default_plugin_search_dirs();
-    const auto candidate = ds::util::path_from_utf8(path);
-    if (roots.empty() || !ds::plugin::path_under_root(roots.front(), candidate)) {
-        return sol::nil;
-    }
-    std::ifstream in(candidate, std::ios::binary);
-    if (!in) {
-        return sol::nil;
-    }
-    std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (!in.eof() && in.fail()) {
-        return sol::nil;
-    }
-    return sol::make_object(L, source);
-}
 
 // Reads a C function's environment (the stock require package table). The manager needs this
 // before it replaces GLOBAL.package; debug.getfenv is not part of the mod surface.
@@ -1266,6 +1232,7 @@ static int game_injector_get_function_environment(lua_State *L) {
 // here instead of through that header: this TU remaps every lua_* name.
 namespace ds::core_vm::detail {
 int initialize_mod_environment(lua_State *L);
+bool CanSwitchVm();
 }
 
 int luaopen_GameInjector(lua_State* L) {
@@ -1277,10 +1244,9 @@ int luaopen_GameInjector(lua_State* L) {
     module.set_function("DS_LUAJIT_Fengxun_Decrypt", &DS_LUAJIT_Fengxun_Decrypt);
     module.set_function("DS_LUAJIT_set_vm_type", &DS_LUAJIT_set_vm_type);
     module.set_function("DS_LUAJIT_get_vm_type_name", &DS_LUAJIT_get_vm_type_name);
+    module.set_function("DS_LUAJIT_can_switch_vm", &ds::core_vm::detail::CanSwitchVm);
     module.set_function("DS_LUAJIT_update", &DS_LUAJIT_update);
     module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
-    module.set_function("DS_LUAJIT_plugin_root", &game_injector_plugin_root);
-    module.set_function("DS_LUAJIT_readfile_abs", &game_injector_readfile_abs);
 
     // Typed exports from plugins (GiSig trampolines / LuaCFunction), plus the one entry this
     // mod calls before it clears the real GLOBAL fields. A plain C function keeps the return
@@ -1290,15 +1256,11 @@ int luaopen_GameInjector(lua_State* L) {
     lua_setfield(L, -2, "InitializeModEnvironment");
     lua_pushcclosure(L, &game_injector_get_function_environment, 0);
     lua_setfield(L, -2, "GetFunctionEnvironment");
-    // External pack faces: exact-arity closures over the per-state admission table.
-    lua_pushcfunction(L, &ds::core_vm::detail::external_pack_root_export);
-    lua_setfield(L, -2, "DS_LUAJIT_external_pack_root");
-    lua_pushcfunction(L, &ds::core_vm::detail::pack_readfile_export);
-    lua_setfield(L, -2, "DS_LUAJIT_pack_readfile");
-    ds::core_vm::apply_game_injector_exports(L, -1);
+    lua_pushcclosure(L, &ds::core_vm::detail::get_native_plugin_service, 0);
+    lua_setfield(L, -2, "GetPluginService");
     lua_settop(L, lua_gettop(L) - 1);
 
-    lua["GameInjector"] = module;
+    module.push();
     return 1;
 }
 

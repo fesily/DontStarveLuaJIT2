@@ -3,38 +3,14 @@
 -- by half-RTT before the spatial query, then restores them afterward.
 -- Only active on the master sim (server context).
 
--- Windows-only native face: off Windows the module is not built, so the entity walk
--- (Win engine offsets) has no implementation. Guard here; the manifest carries no
--- platform gate.
-if jit == nil or jit.os ~= "Windows" then
-    return
-end
-
-assert(TheWorld.ismastersim)
-local ffi = require("ffi")
-local load_library_ex = require("luavm.ffi_load")
--- The state hand-off clears GLOBAL.GameInjector; the package env carries the owning mod's
--- table, so prefer it and keep the GLOBAL read only for pre-hand-off hosts.
-local GameInjector = GameInjector
-if type(GameInjector) ~= "table" then
-    GameInjector = _G.GameInjector
-end
-if not GameInjector then return end
-
-local lib = load_library_ex("plugin_sim_lagcomp")
-if not lib then
-    -- Backward-compatible fallback if plugin DLL not staged
-    lib = load_library_ex("Injector")
-end
-if not lib then return end
-
-ffi.cdef[[
-void DS_LUAJIT_lag_comp_init(int max_slots);
-void DS_LUAJIT_lag_comp_update_snapshot(void* entity_ptr, int slot, float half_rtt_s);
-void DS_LUAJIT_lag_comp_apply_all(void);
-void DS_LUAJIT_lag_comp_restore_all(void);
-void DS_LUAJIT_lag_comp_clear_slot(int slot);
-]]
+local ctx = ...
+local services = ctx.services
+local get_raw_ptr = services:get("DS_LUAJIT_entity_get_raw_ptr")
+local init = services:get("DS_LUAJIT_lag_comp_init")
+local update_snapshot = services:get("DS_LUAJIT_lag_comp_update_snapshot")
+local apply_all = services:get("DS_LUAJIT_lag_comp_apply_all")
+local restore_all = services:get("DS_LUAJIT_lag_comp_restore_all")
+local clear_slot = services:get("DS_LUAJIT_lag_comp_clear_slot")
 
 local MAX_SLOTS
 local player_slots = {}
@@ -44,7 +20,7 @@ local RTT_REFRESH_INTERVAL = 2
 
 -- Prefer the native per-client RTT (network.stats: DS_LUAJIT_net_client_ping)
 -- over the Lua-side ping field; fall back to client.ping when unavailable.
-local native_client_ping = GameInjector.DS_LUAJIT_net_client_ping
+local native_client_ping = ctx.services:get("DS_LUAJIT_net_client_ping")
 local warned_native_ping_missing = false
 
 local function row_rtt_ms(client)
@@ -68,7 +44,7 @@ local function alloc_slot()
 end
 
 local function free_slot(slot)
-    lib.DS_LUAJIT_lag_comp_clear_slot(slot)
+    clear_slot(slot)
     free_slots[#free_slots + 1] = slot
 end
 
@@ -132,9 +108,9 @@ local function update_all_snapshots()
             local half_rtt = cached_rtt_map[userid] or 0
             local ent_ud = player.entity
             if ent_ud then
-                local raw_ptr = GameInjector.DS_LUAJIT_entity_get_raw_ptr(ent_ud)
+                local raw_ptr = get_raw_ptr(ent_ud)
                 if raw_ptr then
-                    lib.DS_LUAJIT_lag_comp_update_snapshot(raw_ptr, entry.slot, half_rtt)
+                    update_snapshot(raw_ptr, entry.slot, half_rtt)
                 end
             end
         end
@@ -145,15 +121,18 @@ local sim_mt = getmetatable(TheSim).__index
 local original_FindEntities = sim_mt.FindEntities
 
 sim_mt.FindEntities = function(...)
-    lib.DS_LUAJIT_lag_comp_apply_all()
+    apply_all()
     local results = { original_FindEntities(...) }
-    lib.DS_LUAJIT_lag_comp_restore_all()
+    restore_all()
     return unpack(results)
 end
 
 AddSimPostInit(function()
     MAX_SLOTS = TheNet:GetServerMaxPlayers() or 6
-    lib.DS_LUAJIT_lag_comp_init(MAX_SLOTS)
+    if not TheWorld or not TheWorld.ismastersim then
+        return
+    end
+    init(MAX_SLOTS)
 
     for i = MAX_SLOTS - 1, 0, -1 do
         free_slots[#free_slots + 1] = i

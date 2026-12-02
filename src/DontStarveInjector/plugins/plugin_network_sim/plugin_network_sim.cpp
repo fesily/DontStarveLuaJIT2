@@ -1,66 +1,32 @@
-// plugin_network_sim — dynamic EarlyNative face of network.sim
-// Lua face: plugins/plugin_network_sim/ (modinfo + modmain + scripts/netsim).
-// Native APIs: DS_LUAJIT_net_sim_* (lazy hook install on enable).
-#include "gum_plugin_export.hpp"
+#include "core/PluginSdkBindings.hpp"
 #include "NetworkSimSignatures.hpp"
-#include "core/SignatureProviderRegistration.hpp"
-#include "core/PluginModuleAbi.hpp"
-#include "core/PluginHost.hpp"
-#include "core/GameInjectorLuaBind.hpp"
-#include "core/PluginTypes.hpp"
-#include "config/ConfigSource.hpp"
-#include "NetSimOptionKeys.hpp"
-
-#include "core/PluginServices.hpp"
 #include "ctx.hpp"
 
-#include <cstdio>
-
 namespace {
-
-using namespace ds::plugin;
-
-struct NetworkSimPlugin final : IPlugin {
-
-    void load(PluginContext &) override {
-        // function_relocation is static-linked into this DLL; init local capstone/ctx.
-        // Gum is process-global via Injector re-exports. Hooks install lazily on
-        // DS_LUAJIT_net_sim_enable(true) from Lua.
-        (void) function_relocation::init_ctx();
-        std::fprintf(stderr, "[plugin_network_sim] native net_sim APIs ready (lazy hook)\n");
+int start(const ds_plugin_start_context_v1 *, void *, const char **detail) {
+    if (!function_relocation::init_ctx()) {
+        *detail = "network.sim: function relocation setup failed";
+        return DS_PLUGIN_FAILED;
     }
-
-    void unload(PluginContext &) override {
-        // Sticky; SendBitStream hooks are not torn down.
-    }
-};
-
-NetworkSimPlugin g_network_sim;
-
-} // namespace
+    return DS_PLUGIN_STARTED;
+}
+}
 
 extern "C" void DS_LUAJIT_net_sim_enable(bool enable);
 extern "C" void DS_LUAJIT_net_sim_set(unsigned, unsigned, unsigned);
 extern "C" void DS_LUAJIT_net_sim_update();
-extern "C" const void *DS_LUAJIT_net_sim_get_stats();
+extern "C" const NetSimStats *DS_LUAJIT_net_sim_get_stats();
 
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
-}
-
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    (void) host->register_game_injector_export("DS_LUAJIT_net_sim_enable", &DS_LUAJIT_net_sim_enable);
-    (void) host->register_game_injector_export("DS_LUAJIT_net_sim_set", &DS_LUAJIT_net_sim_set);
-    (void) host->register_game_injector_export("DS_LUAJIT_net_sim_update", &DS_LUAJIT_net_sim_update);
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    using namespace ds::plugin::sdk;
 #if defined(DS_SIG_HAVE_NETWORK_SIM)
-    (void) ds::sig::register_provider_with_host(host, ds::network_sim::signature_provider(),
-                                               "plugin_network_sim");
+    if (!add_signatures(*sdk, ds::network_sim::signature_provider())) {
+        return 0;
+    }
 #endif
-    (void) host->register_game_injector_export("DS_LUAJIT_net_sim_get_stats", &DS_LUAJIT_net_sim_get_stats);
-    host->register_plugin(&g_network_sim);
-    std::fprintf(stderr, "[plugin_network_sim] module init registered network.sim\n");
-    return true;
+    return provide(*sdk, "DS_LUAJIT_net_sim_enable", &DS_LUAJIT_net_sim_enable) &&
+           provide(*sdk, "DS_LUAJIT_net_sim_set", &DS_LUAJIT_net_sim_set) &&
+           provide(*sdk, "DS_LUAJIT_net_sim_update", &DS_LUAJIT_net_sim_update) &&
+           provide(*sdk, "DS_LUAJIT_net_sim_get_stats", &DS_LUAJIT_net_sim_get_stats) &&
+           sdk->set_start(sdk->context, &start, nullptr);
 }

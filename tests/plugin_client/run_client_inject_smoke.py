@@ -72,13 +72,11 @@ FATAL_PATTERNS = (
 
 TOKEN_PREFIX = "[lc_probe] TOKEN "
 
-# Injection is proven from the injector's own log lines, not from a probe token: since the
-# V3.6.0 hand-off, Mod/scripts/luajit_env_bootstrap.lua clears GLOBAL.GameInjector before the
-# first game mod runs, so a stock (non `luajit_compatible`) mod must not see the injector tables.
+# Injector log lines verify bootstrap without granting its API to the probe mod.
 # Every needle of one entry has to appear on the same line.
 INJECT_LOG_MARKERS = (
-    ("LG_CLIENT_INJECT_OK", ("[luajit]", "current vm type:")),
-    ("LG_CLIENT_PLUGINS_OK", ("[luajit][plugin] plugin=", "status=Loaded")),
+    ("LG_CLIENT_INJECT_OK", ("[core.vm]", "signature + ReplaceLuaModule OK")),
+    ("LG_CLIENT_PLUGINS_OK", ("[plugin] lua jit.runtime loaded",)),
 )
 
 

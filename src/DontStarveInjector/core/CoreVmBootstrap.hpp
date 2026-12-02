@@ -4,12 +4,18 @@
 
 #include <cstdint>
 
+namespace ds::plugin {
+class PluginHost;
+}
+
 namespace ds::core_vm {
 
 struct BootstrapArgs {
     bool is_client = true;
+    bool use_game_vm = false;
     uintptr_t lua_module_base = 0;
     const char *main_path = nullptr;
+    plugin::PluginHost *plugin_host = nullptr;
 };
 
 // What the VM actually became after signature + ReplaceLuaModule. This is the single
@@ -27,10 +33,6 @@ using RunSigReplaceFn = BootstrapVm (*)(const BootstrapArgs *);
 // the Injector mapped through DynamicPluginLoader.load_module_path. Null when the
 // module is absent or the export is missing.
 DS_INJECTOR_CXX_API RunSigReplaceFn run_signature_and_replace_from_handle(void *handle);
-
-// Intentional VM-path disable: a dedicated server with DisableJITWhenServer, or the
-// DS_LUAJIT_FORCE_DISABLE_VM harness switch. Native plugins keep loading.
-DS_INJECTOR_CXX_API bool vm_bootstrap_disabled(bool is_client);
 
 // Runs signature + ReplaceLuaModule through the already-mapped module. A missing export
 // in normal mode is a hard failure (report + exit); DS_LUAJIT_FORCE_NO_CORE_VM=1 is the

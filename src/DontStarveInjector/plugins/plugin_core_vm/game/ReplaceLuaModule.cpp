@@ -12,9 +12,8 @@ using ds::core_vm::detail::CacheRuntimeSetup;
 using ds::core_vm::detail::RequestVmType;
 using ds::core_vm::detail::ReinitializeCurrentVm;
 
-bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures, const ListExports_t &exports) {
-    auto ictx = InjectorCtx::instance();
-
+bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures,
+                      const ListExports_t &exports, bool use_game_vm) {
     // init game lua
     for (auto &[name, address]: exports) {
         auto offset = signatures.funcs.at(name).offset;
@@ -24,10 +23,15 @@ bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures,
     }
     ds::core_vm::detail::NoteGameLuaExportsForDebugSymbols();
     CacheRuntimeSetup(mainPath, signatures, exports);
-    auto luaType = GameLuaType::jit;
-    (void) ds::config::ensure_resolved();
-    if (auto *rc = ds::config::current()) {
-        luaType = ds::core_vm::get_lua_vm_type(*rc);
+    auto luaType = GameLuaType::game;
+    if (use_game_vm) {
+        ds::core_vm::detail::PinGameVm();
+    } else {
+        luaType = GameLuaType::jit;
+        (void)ds::config::ensure_resolved();
+        if (const auto *rc = ds::config::current()) {
+            luaType = ds::core_vm::get_lua_vm_type(*rc);
+        }
     }
 
     RequestVmType(luaType, nullptr, "Default VM type setup");

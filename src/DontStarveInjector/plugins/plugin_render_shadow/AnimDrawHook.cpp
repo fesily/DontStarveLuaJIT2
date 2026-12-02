@@ -14,6 +14,8 @@
 
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <cstdint>
@@ -40,8 +42,8 @@ uintptr_t g_cache_world = 0;
 
 // Resolve one entry through the shared registry. A miss is reported by the
 // manager's audit line; the caller decides whether it is fatal.
-uintptr_t ResolveEntry(const char *name, ds::sig::ResolveReport &report) {
-    if (!ds::sig::host_resolve(name, &report) || report.target_va == 0) {
+uintptr_t ResolveEntry(const char *name, ds::sig::ResolveReport &report, bool hook = false) {
+    if (!(hook ? ds::sig::host_resolve_hook(name, &report) : ds::sig::host_resolve(name, &report))) {
         report.target_va = 0;
         return 0;
     }
@@ -166,21 +168,6 @@ void __fastcall hooked_CacheWorld(void *game, void *cache) {
     }
 }
 
-void RevertAll(GumInterceptor *interceptor) {
-    if (interceptor == nullptr) {
-        return;
-    }
-    if (original_ShadowDCR != nullptr && g_shadow_dcr != 0) {
-        gum_interceptor_revert(interceptor, reinterpret_cast<void *>(g_shadow_dcr));
-        original_ShadowDCR = nullptr;
-    }
-    if (original_CacheWorld != nullptr && g_cache_world != 0) {
-        gum_interceptor_revert(interceptor, reinterpret_cast<void *>(g_cache_world));
-        original_CacheWorld = nullptr;
-    }
-}
-
-
 } // namespace
 
 bool InstallSilhouetteHooks() {
@@ -229,8 +216,8 @@ bool InstallSilhouetteHooks() {
     ds::sig::ResolveReport hwbind_report{};
     ds::sig::ResolveReport animdraw_report{};
     const uintptr_t anim = ResolveEntry("render.shadow.anim_dcr", anim_report);
-    const uintptr_t shadow = ResolveEntry("render.shadow.shadow_dcr", shadow_report);
-    const uintptr_t cache = ResolveEntry("render.shadow.cache_world", cache_report);
+    const uintptr_t shadow = ResolveEntry("render.shadow.shadow_dcr", shadow_report, true);
+    const uintptr_t cache = ResolveEntry("render.shadow.cache_world", cache_report, true);
     const uintptr_t getframe = ResolveEntry("render.shadow.get_anim_frame", getframe_report);
     const uintptr_t hwbind = ResolveEntry("render.shadow.hw_effect_bind", hwbind_report);
     const uintptr_t animdraw = ResolveEntry("render.shadow.anim_draw", animdraw_report);
@@ -279,24 +266,25 @@ bool InstallSilhouetteHooks() {
                                      reinterpret_cast<void *>(g_shadow_dcr),
                                      reinterpret_cast<void *>(&hooked_ShadowDCR),
                                      reinterpret_cast<void **>(&original_ShadowDCR));
+    if (rs != GUM_REPLACE_OK) {
+        spdlog::error("[render.shadow] ShadowDCR hook failed: {}", static_cast<int>(rs));
+        SetSilhouetteHealthy(false);
+        return false;
+    }
     const auto rc = ds::gum::replace(interceptor,
                                      reinterpret_cast<void *>(g_cache_world),
                                      reinterpret_cast<void *>(&hooked_CacheWorld),
                                      reinterpret_cast<void **>(&original_CacheWorld));
-    if (rs != GUM_REPLACE_OK || rc != GUM_REPLACE_OK) {
-        spdlog::error("[render.shadow] silhouette gum replace failed shadow={} cache={}",
-                      static_cast<int>(rs), static_cast<int>(rc));
-        RevertAll(interceptor);
-        SetSilhouetteHealthy(false);
-        return false;
+    if (rc != GUM_REPLACE_OK) {
+        std::fprintf(stderr, "[render.shadow] fatal: CacheWorld hook failed after ShadowDCR: %d\n",
+                     static_cast<int>(rc));
+        std::exit(EXIT_FAILURE);
     }
 
     installed = true;
     if (!IsHookInstalled()) {
-        RevertAll(interceptor);
-        installed = false;
-        SetSilhouetteHealthy(false);
-        return false;
+        std::fprintf(stderr, "[render.shadow] fatal: GenerateVB hook unavailable after silhouette startup\n");
+        std::exit(EXIT_FAILURE);
     }
     if (BindProgramPinned() && LoadSilShader()) {
         SetSilhouetteHealthy(true);

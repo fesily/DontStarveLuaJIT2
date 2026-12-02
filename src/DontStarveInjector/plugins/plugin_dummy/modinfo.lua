@@ -16,14 +16,3 @@ dst_compatible = true
 client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
-
--- Shared plugin fields (no Lua face in this package).
-plugin_id = "debug.dummy"
-phases = { "EarlyNative" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-priority = 1000
-
-native = {}

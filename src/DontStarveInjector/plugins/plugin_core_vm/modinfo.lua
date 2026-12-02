@@ -1,6 +1,4 @@
 -- plugins/plugin_core_vm/modinfo.lua
--- Native-only package: core.vm installs the Lua VM face and runs the signature path.
--- Identity, phase, ordering and gate live here; the module carries behavior only.
 
 -- Engine-required / compatibility (DST InitializeModInfo)
 name = "Core VM"
@@ -16,14 +14,3 @@ dst_compatible = true
 client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
-
--- Shared plugin fields (no Lua face in this package).
-plugin_id = "core.vm"
-phases = { "EarlyNative" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-priority = 10
-
-native = {}

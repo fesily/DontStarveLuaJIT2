@@ -171,4 +171,5 @@ extern "C" GameLuaContext &ds_core_vm_get_game_lua_context();
 void ReplaceLuaApi(GameLuaType type, const char *shared_library_name);
 // Returns what ReinitializeCurrentVm reported: false when the VM could not be
 // re-initialized (the module then stays on the engine VM).
-bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures, const ListExports_t &exports);
+bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures,
+                      const ListExports_t &exports, bool use_game_vm);

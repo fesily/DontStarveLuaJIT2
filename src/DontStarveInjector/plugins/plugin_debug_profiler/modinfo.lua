@@ -20,17 +20,14 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 20
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "debug.profiler"
-phases = { "EarlyNative", "AfterModMain" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-requires = { has_luajit = true }
-
--- User-facing keys (Lua gate); native OptionRuleKind is AlwaysOn (identity gate skips AllOf/AnyOf key match).
 configuration_options = {
+    {
+        name = "EnableProfilerNative",
+        label = translate({ en = "Enable profiler plugin", zh = "启用性能分析插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "DisableForceFullGC",
         label = translate({ en = "GC Incremental Only", zh = "禁用强制完全gc,仅gc小部分" }),
@@ -78,14 +75,5 @@ configuration_options = {
         },
         default = "off",
         host_gate = "any_of",
-    },
-}
-
-
-native = {
-    soft_depends = { "core.vm" },
-    soft_requires_services = {
-        "ds_core_vm_get_game_lua_context",
-        "ds_register_lua_event_listener",
     },
 }

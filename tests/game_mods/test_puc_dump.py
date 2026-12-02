@@ -105,29 +105,6 @@ def mod_overrides() -> str:
     return "return {\n" + ",\n".join(entries) + ",\n}\n"
 
 
-def stage_plugin_faces(faces_src: Path, plugins_root: Path) -> None:
-    """Mirror the package Lua faces next to this build's plugin modules.
-
-    A real install keeps `Mod/plugins/<face>.lua` and
-    `Mod/plugins/plugin_*/{modinfo,modmain}.lua` beside the modules, and the
-    mod's plugin loader reads every face from that single native plugin root
-    (``GameInjector.DS_LUAJIT_plugin_root``) — a package without ``modinfo.lua``
-    is invisible to discovery, and a missing flat face is a hard load error.
-    The build tree only carries the modules, so the Lua faces are copied in.
-    Only ``.lua`` files are staged: the modules always come from this build.
-    """
-    plugins_root.mkdir(parents=True, exist_ok=True)
-    for face in sorted(faces_src.glob("*.lua")):
-        shutil.copyfile(face, plugins_root / face.name)
-    for package in sorted(p for p in faces_src.iterdir() if p.is_dir()):
-        for item in sorted(package.rglob("*.lua")):
-            if not item.is_file():
-                continue
-            target = plugins_root / package.name / item.relative_to(package)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(item, target)
-
-
 def _fmt_status(status: int | None) -> str:
     if status is None:
         return "running"
@@ -191,6 +168,10 @@ def run_round(
 
     refused = [pattern for pattern in REFUSAL_EVIDENCE if proc.logs.contains(pattern)]
     failures = [pattern for pattern in FAILURE_EVIDENCE if proc.logs.contains(pattern)]
+    for plugin in ("debug.profiler", "jit.tailcall", "jit.runtime"):
+        marker = f"[plugin] face failed id={plugin}"
+        if proc.logs.contains(marker):
+            failures.append(marker)
     missing_markers = []
     for folder, _ in PROBES:
         if not proc.logs.contains(f"{TOKEN_MAIN} {folder}"):
@@ -275,7 +256,6 @@ def main(argv: list[str]) -> int:
         print("[harness] FAIL: injector shell/real module missing (game is present)")
         return 1
 
-    stage_plugin_faces(TOOL_SRC / "plugins", plugins_root)
     inject_env = {
         "DS_LUAJIT_INJECTOR": str(injector),
         "DS_LUAJIT_PLUGIN_DIR": str(plugins_root),

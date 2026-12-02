@@ -316,7 +316,7 @@ TEST_CASE("test_enabled_dst_mods/server_ambiguous_owner_dirs_skipped") {
     REQUIRE(enumerate_enabled_dst_mods(false).empty());
 }
 
-TEST_CASE("test_enabled_dst_mods/workshop_ambiguous_root_rejected") {
+TEST_CASE("test_enabled_dst_mods/workshop_root_follows_engine_precedence") {
     auto guard = guard_env();
     clear_seams();
     auto sandbox = make_temp_dir("ds_enabled_mods_ws_amb");
@@ -324,8 +324,6 @@ TEST_CASE("test_enabled_dst_mods/workshop_ambiguous_root_rejected") {
     fs::create_directories(install / "mods");
     auto ws_a = sandbox / "ws_a";
     auto ws_b = sandbox / "ws_b";
-    // Steam/kLei content roots name items by numeric id; two distinct roots
-    // holding the same id make the name ambiguous.
     fs::create_directories(ws_a / "333");
     fs::create_directories(ws_b / "333");
     auto persist = sandbox / "persist";
@@ -336,7 +334,15 @@ TEST_CASE("test_enabled_dst_mods/workshop_ambiguous_root_rejected") {
     set_env("DS_LUAJIT_TEST_GAME_INSTALL", install.string().c_str());
     const std::string seams = ws_a.string() + ";" + ws_b.string();
     set_env("DS_LUAJIT_TEST_WORKSHOP_CONTENT", seams.c_str());
-    REQUIRE(enumerate_enabled_dst_mods(false).empty());
+    auto mods = enumerate_enabled_dst_mods(false);
+    REQUIRE_EQ(mods.size(), 1);
+    CHECK_EQ(mods.front().root, fs::weakly_canonical(ws_a / "333"));
+
+    const auto local = install / "mods" / "workshop-333";
+    fs::create_directories(local);
+    mods = enumerate_enabled_dst_mods(false);
+    REQUIRE_EQ(mods.size(), 1);
+    CHECK_EQ(mods.front().root, fs::weakly_canonical(local));
 }
 
 #if !defined(_WIN32)

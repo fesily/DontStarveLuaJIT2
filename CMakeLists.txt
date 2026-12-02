@@ -172,7 +172,21 @@ add_custom_command(OUTPUT ${Lua51_output_dir}/lua51.dll ${Lua51_output_dir}/lua5
 
 add_custom_target(build_lua51 DEPENDS ${Lua51_output_dir}/lua51${CMAKE_SHARED_LIBRARY_SUFFIX})
 
-add_subdirectory("3rd/luajit")
+option(DS_PUC_ONLY "Build the DST host without LuaJIT runtime targets" OFF)
+if (NOT DS_PUC_ONLY)
+    add_subdirectory("3rd/luajit")
+else ()
+    # The bridge still compiles the dynamic Lua API declarations in PUC-only builds.
+    # Generate that header without creating any LuaJIT library or executable targets.
+    set(_ds_jit_source "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/src")
+    set(_ds_jit_headers "${CMAKE_CURRENT_BINARY_DIR}/puc-only-headers")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_ds_jit_source}/luajit_rolling.h")
+    file(READ "${_ds_jit_source}/luajit_rolling.h" _ds_jit_header)
+    string(REGEX REPLACE "#error[^\n]*\n" "" _ds_jit_header "${_ds_jit_header}")
+    file(GENERATE OUTPUT "${_ds_jit_headers}/luajit.h" CONTENT "${_ds_jit_header}")
+    set(LUAJIT_INCLUDE_DIR "${_ds_jit_source};${_ds_jit_headers}")
+endif ()
 
 # Host tool for codegen: default-variant CLI.
 # luajit-arenagc currently AVs on tools/modinfo2cpp.lua (Windows c0000005 /
@@ -187,11 +201,11 @@ file(GLOB DS_PLUGIN_MODINFO_LUA CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_*/modinfo.lua")
 
 add_custom_command(OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/src/modinfo.hpp
-        COMMAND $<TARGET_FILE:${LUAJIT_HOST_EXECUTABLE_TARGET}>
+        COMMAND $<TARGET_FILE:lua>
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/bake_plugin_options.lua" --write
-        COMMAND $<TARGET_FILE:${LUAJIT_HOST_EXECUTABLE_TARGET}>
+        COMMAND $<TARGET_FILE:lua>
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/modinfo2cpp.lua"
-        DEPENDS ${LUAJIT_HOST_EXECUTABLE_TARGET}
+        DEPENDS lua
             ${CMAKE_CURRENT_SOURCE_DIR}/Mod/modinfo.lua
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/modinfo2cpp.lua
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/bake_plugin_options.lua
@@ -223,22 +237,22 @@ endif()
 # Post-add_subdirectory assertions: verify the registered target and
 # executable names actually exist.  This catches descriptor/target drift
 # early instead of letting downstream consumers fail with obscure errors.
-if(NOT TARGET luajit-5.1)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit-5.1)
     message(FATAL_ERROR
         "LuaJIT variant 'default': registered TARGET 'luajit-5.1' "
         "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
-if(NOT TARGET luajit)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit)
     message(FATAL_ERROR
         "LuaJIT variant 'default': registered EXECUTABLE 'luajit' "
         "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
-if(NOT TARGET luajit-5.1-gengc)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit-5.1-gengc)
     message(FATAL_ERROR
         "LuaJIT variant 'gengc': registered TARGET 'luajit-5.1-gengc' "
         "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
-if(NOT TARGET luajit-gengc)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit-gengc)
     message(FATAL_ERROR
         "LuaJIT variant 'gengc': registered EXECUTABLE 'luajit-gengc' "
         "does not exist after add_subdirectory(\"3rd/luajit\")")
@@ -246,7 +260,9 @@ endif()
 
 # Generate the variant contract file consumed by the characterization test
 # (tests/luajit_variant_registry_test.cmake).
-luajit_generate_variant_contract(${CMAKE_BINARY_DIR}/luajit_variant_contract.txt)
+if (NOT DS_PUC_ONLY)
+    luajit_generate_variant_contract(${CMAKE_BINARY_DIR}/luajit_variant_contract.txt)
+endif ()
 
 if (CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(LUA_LIBRARIES_PREFIX_PATH ${CMAKE_CURRENT_SOURCE_DIR}/src/x64)
@@ -443,48 +459,7 @@ add_subdirectory("3rd/fast_assert")
 
 add_subdirectory("3rd/lua51original")
 
-# --- Package manifest tool + generated built-in identity list ------------------
-# One parser for every consumer: tools/plugin_modinfo.cpp compiles the Injector's
-# own core/PluginModinfo.cpp, so the release generator, the identity reservation
-# below and the plugin manager all read the exact same contract.
 find_package(nlohmann_json CONFIG REQUIRED)
-
-add_executable(ds_plugin_modinfo_tool
-    "${CMAKE_CURRENT_SOURCE_DIR}/tools/plugin_modinfo.cpp"
-    "${DONTSTARVEINJECTOR_ROOT}/core/PluginModinfo.cpp"
-    "${DONTSTARVEINJECTOR_ROOT}/core/PluginModuleAbi.cpp")
-target_include_directories(ds_plugin_modinfo_tool PRIVATE
-    "${DONTSTARVEINJECTOR_ROOT}"
-    "${PROJECT_SOURCE_DIR}/3rd/lua51original/src"
-    "${CMAKE_BINARY_DIR}/3rd/lua51original")
-target_compile_features(ds_plugin_modinfo_tool PRIVATE cxx_std_23)
-target_link_libraries(ds_plugin_modinfo_tool PRIVATE liblua_static nlohmann_json::nlohmann_json)
-
-# Built-in plugin identities, generated from the packages' own manifests. The
-# external admission reserves these ids/stems so a workshop pack can never take a
-# built-in identity — even for a package this platform does not build.
-set(DS_BUILTIN_PLUGIN_IDENTITIES_INC
-    "${CMAKE_BINARY_DIR}/generated/BuiltinPluginIdentities.inc")
-set(DS_PLUGIN_MODINFO_LUA_REL "")
-foreach(_ds_manifest IN LISTS DS_PLUGIN_MODINFO_LUA)
-    file(RELATIVE_PATH _ds_manifest_rel "${CMAKE_CURRENT_SOURCE_DIR}" "${_ds_manifest}")
-    list(APPEND DS_PLUGIN_MODINFO_LUA_REL "${_ds_manifest_rel}")
-endforeach()
-add_custom_command(
-    OUTPUT "${DS_BUILTIN_PLUGIN_IDENTITIES_INC}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/generated"
-    COMMAND $<TARGET_FILE:ds_plugin_modinfo_tool> reserve
-        "${DS_BUILTIN_PLUGIN_IDENTITIES_INC}" ${DS_PLUGIN_MODINFO_LUA_REL}
-    DEPENDS ds_plugin_modinfo_tool ${DS_PLUGIN_MODINFO_LUA}
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    VERBATIM)
-add_custom_target(create_builtin_plugin_identities
-    DEPENDS "${DS_BUILTIN_PLUGIN_IDENTITIES_INC}")
-
-# The release workflow reads this file instead of guessing the tool's location.
-file(GENERATE
-    OUTPUT "${CMAKE_BINARY_DIR}/$<CONFIG>/plugin_modinfo_tool_path.txt"
-    CONTENT "$<TARGET_FILE:ds_plugin_modinfo_tool>\n")
 
 add_subdirectory("src/FunctionRelocation")
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
@@ -554,6 +529,10 @@ endforeach()
 # Iterating Debug after RelWithDebInfo previously overwrote release lua51DS.dll
 # with a Debug-CRT binary (ucrtbased) → LoadLibrary 0x7E under normal game launch.
 if (WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/lua51")
+    set(_ds_install_vm_names lua51Original.dll)
+    if (NOT DS_PUC_ONLY)
+        list(APPEND _ds_install_vm_names lua51DS.dll lua51DS_gengc.dll)
+    endif ()
     install(CODE "
       set(_ds_deps \"\${CMAKE_INSTALL_PREFIX}/deps\")
       file(MAKE_DIRECTORY \"\${_ds_deps}\")
@@ -586,7 +565,7 @@ if (WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/lua51")
         message(FATAL_ERROR \"ds_mod_deps: lua51.dll not found under src/lua51/{debug,release} or Mod/deps. Build it first (target build_lua51 / src/lua51/build_lua51.bat).\")
       endif()
       # LuaJIT / original VMs for the active config only (no cross-config overwrite).
-      foreach(_name IN ITEMS lua51DS.dll lua51DS_gengc.dll lua51Original.dll)
+      foreach(_name IN ITEMS ${_ds_install_vm_names})
         set(_ds_picked \"\")
         foreach(_root IN ITEMS
             \"${CMAKE_BINARY_DIR}/3rd/luajit/\${_ds_cfg}\"

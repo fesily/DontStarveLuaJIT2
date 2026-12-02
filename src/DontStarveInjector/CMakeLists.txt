@@ -21,13 +21,11 @@ set(SOURCES
         sdk/steam/Workshop.cpp
         config/InjectorHostConfig.cpp
         core/PluginHost.cpp
-        core/PluginModuleAbi.cpp
         core/PluginServices.cpp
         core/GameInjectorLuaRegistry.cpp
         core/SignatureManager.cpp
         core/InjectorSignatures.cpp
         core/InjectorProviderRegistration.cpp
-        core/PluginOptionRules.cpp
         config/ConfigSchema.cpp
         config/CascadeEngine.cpp
         config/ConfigResolve.cpp
@@ -43,15 +41,10 @@ set(SOURCES
         core/PluginConfigBridge.cpp
         core/DynamicPluginLoader.cpp
         core/PluginPath.cpp
-        core/PluginPendingUpdates.cpp
-        core/PluginProcessLock.cpp
         core/CoreVmBootstrap.cpp
         core/PluginModinfo.cpp
         core/PluginPackages.cpp
-        core/ExternalOwnerConfig.cpp
         core/ExternalPackFs.cpp
-        core/ExternalPluginAdmission.cpp
-        core/ExternalPluginDiscovery.cpp
         core/EnabledDstMods.cpp
 )
 
@@ -168,8 +161,6 @@ set_target_properties(Injector PROPERTIES
 
 add_dependencies(Injector create_missfuncs)
 add_dependencies(Injector create_modinfo_hpp)
-# generated/BuiltinPluginIdentities.inc (root CMakeLists.txt: ds_plugin_modinfo_tool).
-add_dependencies(Injector create_builtin_plugin_identities)
 target_include_directories(Injector PRIVATE ${CMAKE_BINARY_DIR})
 
 target_include_directories(Injector PRIVATE ${SOL2_INCLUDE_DIRS})
@@ -367,37 +358,27 @@ add_subdirectory(util)
 # - Injector → Mod root (.); shell → bin64/<platform> under Mod
 # - GAME_INSTALL_PREFIX: shell only; never plugin packages into game bin64
 
-# Stage one package's manifest (+ Lua face) beside its module in the build tree and
-# install the same bytes. The single source of truth is <source_dir>/modinfo.lua:
-#   - every package needs it (a native-only package included — the native table is
-#     what makes the module loadable at all);
-#   - native packages get `plugin_build_config = "<config>"` appended to the
-#     installed/distributed copy only, so the source tree stays as the author
-#     wrote it while the manager can tell a foreign-config package apart;
-#   - a Lua-only package needs modmain.lua as its lifecycle entry.
-# Content is copied verbatim: file(READ) keeps the bytes and file(GENERATE) only
-# expands the appended marker's $<CONFIG>.
+# Stage each target's manifest, options and Lua files next to its module.
 function(ds_stage_plugin_package name source_dir has_native)
     set(_src_modinfo "${source_dir}/modinfo.lua")
     if (NOT EXISTS "${_src_modinfo}")
-        message(FATAL_ERROR
-            "package ${name}: missing ${_src_modinfo}. modinfo.lua is a package's only "
-            "manifest (plugin_id, version and, for a module, the native table).")
+        message(FATAL_ERROR "package ${name}: missing ${_src_modinfo}")
     endif ()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_src_modinfo}")
 
     set(_stage_dir "$<TARGET_FILE_DIR:Injector>/plugins/${name}")
-    if (has_native)
-        file(READ "${_src_modinfo}" _modinfo_body)
-        file(GENERATE
-            OUTPUT "${_stage_dir}/modinfo.lua"
-            CONTENT "${_modinfo_body}\nplugin_build_config = \"$<CONFIG>\"\n")
-    else ()
-        file(GENERATE OUTPUT "${_stage_dir}/modinfo.lua" INPUT "${_src_modinfo}")
-    endif ()
+    file(GENERATE OUTPUT "${_stage_dir}/modinfo.lua" INPUT "${_src_modinfo}")
     install(FILES "${_stage_dir}/modinfo.lua"
         DESTINATION plugins/${name}
         COMPONENT plugins)
+
+    if (EXISTS "${source_dir}/plugin.json")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_dir}/plugin.json")
+        file(GENERATE OUTPUT "${_stage_dir}/plugin.json" INPUT "${source_dir}/plugin.json")
+        install(FILES "${_stage_dir}/plugin.json" DESTINATION plugins/${name} COMPONENT plugins)
+    else()
+        message(FATAL_ERROR "package ${name}: missing ${source_dir}/plugin.json")
+    endif ()
 
     set(_src_modmain "${source_dir}/modmain.lua")
     if (EXISTS "${_src_modmain}")
@@ -428,7 +409,8 @@ function(ds_add_dynamic_plugin name)
     target_include_directories(${name} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${DONTSTARVEINJECTOR_ROOT}
-        ${DONTSTARVEINJECTOR_UTIL_DIR})
+        ${DONTSTARVEINJECTOR_UTIL_DIR}
+        ${PROJECT_SOURCE_DIR}/src/SignatureProvider)
     target_compile_features(${name} PRIVATE cxx_std_23)
     target_link_libraries(${name} PRIVATE Injector)
     # Multi-config generators (Ninja Multi-Config / VS) need per-config props;
@@ -473,7 +455,6 @@ endfunction()
 
 # Lua-only packages: no module, same package layout/staging/install rules.
 add_subdirectory(plugins/plugin_jit_tailcall)
-add_subdirectory(plugins/plugin_network_entity)
 add_subdirectory(plugins/plugin_jit_runtime)
 
 # Always-on / cross-platform plugins. Gum only for plugins that call gum/cs.
@@ -481,7 +462,6 @@ add_subdirectory(plugins/plugin_dummy)
 add_subdirectory(plugins/plugin_save_fork)
 add_subdirectory(plugins/plugin_core_vm)
 target_link_libraries(plugin_core_vm PRIVATE Frida::Gum)
-add_subdirectory(plugins/plugin_manager)
 
 # Gum plugins link Frida::Gum shared directly (no Injector re-export; selective).
 # Stage layout is platform-agnostic (3rd/frida-gum/<plat>/lib + Frida::Gum).
@@ -493,18 +473,13 @@ if (TARGET Frida::Gum AND FRIDA_GUM_RUNTIME AND EXISTS "${FRIDA_GUM_RUNTIME}")
 endif()
 
 if (_ds_gum_stage_ok)
-    # Cross-platform gum plugins (Linux/macOS often stub until signatures land).
-    add_subdirectory(plugins/plugin_network_rpc)
-    add_subdirectory(plugins/plugin_network_stats)
     add_subdirectory(plugins/plugin_debug_profiler)
-    add_subdirectory(plugins/plugin_fps_render)
-    add_subdirectory(plugins/plugin_network_tick)
-    set(_ds_gum_plugins
-            plugin_network_rpc
-            plugin_network_stats
-            plugin_debug_profiler
-            plugin_fps_render
-            plugin_network_tick)
+    set(_ds_gum_plugins plugin_debug_profiler)
+    if ((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        add_subdirectory(plugins/plugin_network_stats)
+        list(APPEND _ds_gum_plugins plugin_network_stats)
+    endif()
     # Windows-only packages: their whole implementation (and therefore every export the
     # module registers) lives inside `#ifdef _WIN32`, so off Windows the module would
     # reference symbols it never defines. The platform is expressed by what is built,
@@ -512,13 +487,18 @@ if (_ds_gum_stage_ok)
     #   network.sim / sim.lagcomp   - Win engine addresses (ReliabilityLayer, entity walk)
     #   render.vbpool/angle/shadow  - ANGLE stage (3rd/angle/win64) + GLES headers
     if (WIN32)
+        add_subdirectory(plugins/plugin_fps_render)
+        add_subdirectory(plugins/plugin_network_tick)
+        add_subdirectory(plugins/plugin_network_rpc)
+        add_subdirectory(plugins/plugin_network_entity)
         add_subdirectory(plugins/plugin_network_sim)
         add_subdirectory(plugins/plugin_sim_lagcomp)
         add_subdirectory(plugins/plugin_render_vbpool)
         add_subdirectory(plugins/plugin_render_angle)
         add_subdirectory(plugins/plugin_render_shadow)
-        list(APPEND _ds_gum_plugins plugin_network_sim plugin_sim_lagcomp
-                plugin_render_vbpool plugin_render_angle plugin_render_shadow)
+        list(APPEND _ds_gum_plugins plugin_fps_render plugin_network_tick plugin_network_rpc
+                plugin_network_sim plugin_sim_lagcomp plugin_render_vbpool plugin_render_angle
+                plugin_render_shadow)
     endif()
     foreach(_ds_gum_plugin IN LISTS _ds_gum_plugins)
         target_link_libraries(${_ds_gum_plugin} PRIVATE Frida::Gum)
@@ -655,7 +635,6 @@ set(_ds_mod_deps_seed_targets Injector)
 foreach(_ds_seed_plugin IN ITEMS
         plugin_core_vm
         plugin_debug_profiler
-        plugin_manager
         plugin_fps_render
         plugin_network_tick
         plugin_network_rpc

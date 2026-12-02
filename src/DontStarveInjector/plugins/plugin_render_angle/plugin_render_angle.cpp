@@ -1,52 +1,19 @@
-// plugin_render_angle — dynamic EarlyNative face of render.angle
-#include "core/PluginModuleAbi.hpp"
-#include "core/PluginHost.hpp"
-#include "core/GameInjectorLuaBind.hpp"
-#include "core/PluginTypes.hpp"
-#include "config/ConfigSource.hpp"
-#include "AngleOptionKeys.hpp"
-
-#include "core/PluginServices.hpp"
+#include "core/PluginSdkBindings.hpp"
 #include "GameOpenGl.hpp"
 
-#include <cstdio>
-
 namespace {
-
-using namespace ds::plugin;
-
-struct RenderAnglePlugin final : IPlugin {
-
-    void load(PluginContext &ctx) override {
-        // Backend string is already in ConfigView / GameJitModConfig; InitGameOpenGl
-        // reads the resolved singleton (same cascade the bridge mirrors).
-        (void) ctx;
+int start(const ds_plugin_start_context_v1 *ctx, void *, const char **) {
+    if (ctx->is_client) {
         InitGameOpenGl();
-        std::fprintf(stderr, "[plugin_render_angle] InitGameOpenGl called\n");
     }
-
-    void unload(PluginContext &) override {
-        // Sticky ANGLE IAT rebind.
-    }
-};
-
-RenderAnglePlugin g_render_angle;
-
-} // namespace
-
-// GAME_API defined in GameOpenGl.cpp
-extern "C" const char *DS_LUAJIT_get_render_backend_name();
-
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
+    return DS_PLUGIN_STARTED;
+}
 }
 
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    (void) host->register_game_injector_export("DS_LUAJIT_get_render_backend_name", &DS_LUAJIT_get_render_backend_name);
-    host->register_plugin(&g_render_angle);
-    std::fprintf(stderr, "[plugin_render_angle] module init registered render.angle\n");
-    return true;
+extern "C" const char *DS_LUAJIT_get_render_backend_name();
+
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    return ds::plugin::sdk::provide(*sdk, "DS_LUAJIT_get_render_backend_name",
+                                   &DS_LUAJIT_get_render_backend_name) &&
+           sdk->set_start(sdk->context, &start, nullptr);
 }

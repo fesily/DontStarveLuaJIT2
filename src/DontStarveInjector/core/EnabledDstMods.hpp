@@ -27,10 +27,8 @@ struct DstModRoots {
 // DS_LUAJIT_TEST_WORKSHOP_CONTENT.
 DS_INJECTOR_CXX_API DstModRoots default_dst_mod_roots(bool is_client);
 
-// Stateless mod-name -> canonical root mapping. workshop-<digits> names resolve
-// under Workshop content roots; every other name under <game_install>/mods.
-// `reason` on failure: "unsafe_name" | "no_local_mods" | "no_root" |
-// "ambiguous_root".
+// The engine-visible local copy takes precedence over Workshop content roots.
+// Remaining Workshop roots are tried in the order supplied by the process.
 DS_INJECTOR_CXX_API std::filesystem::path
 resolve_dst_mod_root(const std::string &mod_name, const DstModRoots &roots,
                      std::string *reason = nullptr);

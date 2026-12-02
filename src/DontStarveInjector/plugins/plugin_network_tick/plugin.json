@@ -1,0 +1,7 @@
+{
+  "id": "network.tick",
+  "native": {
+    "entry": "plugin_network_tick",
+    "provides": [{ "id": "DS_LUAJIT_replace_network_tick", "expose_to_lua": true }]
+  }
+}

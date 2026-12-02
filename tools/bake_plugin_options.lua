@@ -469,7 +469,7 @@ local function collect(plugins_root)
                     end
                     pkgs[#pkgs + 1] = {
                         stem = name,
-                        plugin_id = env.plugin_id or name,
+                        plugin_id = name,
                         priority = tonumber(env.priority) or 0,
                         display_name = env.name,
                         rows = rows,

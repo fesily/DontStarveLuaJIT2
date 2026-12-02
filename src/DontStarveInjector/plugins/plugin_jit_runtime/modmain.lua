@@ -127,6 +127,7 @@ end
 
 -- Run with the package loader's context.
 local ctx = ...
+ctx.jit = jit
 local has_luajit = ctx and ctx.has_luajit
 ForceJitOpt(has_luajit)
 
@@ -137,7 +138,7 @@ if has_luajit then
         jit_mod.off()
     end
     local enabled_jit = get_config(ctx, "EnabledJIT")
-    if enabled_jit then
+    if enabled_jit and type(AddSimPostInit) == "function" then
         AddSimPostInit(function()
             local j = ctx and ctx.jit
             if j and j.on then
@@ -147,8 +148,6 @@ if has_luajit then
     end
 end
 
-local injector = ctx and ctx.injector
-local manager = ctx and ctx.encrypted_mod_manager
+local manager, frostxx = ctx.services:get("jit.tailcall.mod_metadata")()
 local encrypted = (manager and manager.EncryptedMods) or {}
-local frostxx = (ctx and ctx.frostxx_mods) or {}
-HookKleiloadlua(encrypted, frostxx, injector, ctx)
+HookKleiloadlua(encrypted, frostxx or {}, GameInjector, ctx)

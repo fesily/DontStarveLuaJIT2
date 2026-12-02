@@ -78,7 +78,8 @@ local function GetEncryptedModManager(ctx)
 
     local function InitEncryptedModManager()
         local self = EncryptedModManager
-        local ModDirectoryNames = TheSim:GetModDirectoryNames()
+        local sim = rawget(GLOBAL, "TheSim")
+        local ModDirectoryNames = sim and sim:GetModDirectoryNames()
         if not ModDirectoryNames then
             return
         end
@@ -203,12 +204,6 @@ local EnableFrostxxMods = false
 -- through ctx.encrypted_mod_manager / ctx.frostxx_mods.
 local ctx = ...
 local EncryptedModManager = GetEncryptedModManager(ctx)
-if ctx then
-    ctx.encrypted_mod_manager = EncryptedModManager
-    -- frostxx decrypt path only when the compile-time flag is on
-    if EnableFrostxxMods then
-        ctx.frostxx_mods = EncryptedModManager.frostxxMods or {}
-    else
-        ctx.frostxx_mods = {}
-    end
-end
+ctx.services:publish("jit.tailcall.mod_metadata", function()
+    return EncryptedModManager, EnableFrostxxMods and EncryptedModManager.frostxxMods or {}
+end)

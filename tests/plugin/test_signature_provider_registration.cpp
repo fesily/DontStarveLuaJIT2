@@ -70,58 +70,37 @@ ProviderV1 make_fake(FakeProvider &fake) {
     return provider;
 }
 
-// Every module commits its plugin object plus whatever it registers; the window
-// carries the package manifest projection. Each window needs its own id: a
-// published id can never be registered again.
-struct ProviderModulePlugin final : IPlugin {
-    bool can_load(const PluginContext &) const override { return true; }
-    void load(PluginContext &) override {}
-    void unload(PluginContext &) override {}
-};
+bool start(const PluginContext &, std::string &) { return true; }
 
-ProviderModulePlugin g_provider_module_plugin;
-
-PluginManifest next_module_manifest() {
+std::string open_registration(PluginHost &host) {
     static int counter = 0;
-    PluginManifest man;
-    man.id = "provider.module." + std::to_string(++counter);
-    man.version = "1.0.0";
-    man.phases = PluginPhase::EarlyNative;
-    return man;
+    PluginPackageSpec spec;
+    spec.info.ok = true;
+    const auto id = spec.info.plugin_id = "provider.module." + std::to_string(++counter);
+    spec.info.native.emplace();
+    REQUIRE(host.register_package(std::move(spec)));
+    REQUIRE(host.begin_module_registration(id));
+    return id;
 }
 
 // Mirrors DynamicPluginLoader: the plan registers the package, then open, run init,
 // end, then publish/discard.
 bool run_module(PluginHost &host, const ProviderV1 &provider, bool init_result) {
-    bool ok = false;
-    const auto manifest = next_module_manifest();
-    if (!host.register_test_package(manifest)) {
-        return false;
+    open_registration(host);
+    if (host.register_signature_provider(&provider) && init_result) {
+        return host.publish_module_registration(start);
     }
-    host.begin_module_registration(manifest, false);
-    ok = init_result ? host.register_signature_provider(&provider) : false;
-    host.register_plugin(&g_provider_module_plugin);
-    host.end_module_registration();
-    if (ok && init_result) {
-        ok = host.publish_module_registration();
-    } else {
-        host.discard_module_registration();
-    }
-    return ok;
+    host.discard_module_registration();
+    return false;
 }
 
 TEST_CASE("test_signature_provider_registration/window_and_versions") {
-    PluginHost host; // DS_PLUGIN_HOST_STATIC: window starts open
-    host.end_module_registration();
+    PluginHost host;
     FakeProvider fake;
     auto provider = make_fake(fake);
     REQUIRE_FALSE(host.register_signature_provider(&provider));
     REQUIRE_EQ(host.signature_provider_count(), 0);
-    const auto manifest = next_module_manifest();
-    REQUIRE(host.register_test_package(manifest));
-
-    REQUIRE(host.begin_module_registration(manifest, false));
-    host.register_plugin(&g_provider_module_plugin);
+    open_registration(host);
     auto wrong_size = provider;
     wrong_size.struct_size = sizeof(ProviderV1) - 8;
     REQUIRE_FALSE(host.register_signature_provider(&wrong_size));
@@ -136,8 +115,7 @@ TEST_CASE("test_signature_provider_registration/window_and_versions") {
     REQUIRE_FALSE(host.register_signature_provider(&empty_count));
     fake.entry_count_value = 1;
     REQUIRE(host.register_signature_provider(&provider));
-    host.end_module_registration();
-    host.publish_module_registration();
+    REQUIRE(host.publish_module_registration(start));
     REQUIRE_EQ(host.signature_provider_count(), 1);
 }
 
@@ -149,12 +127,8 @@ TEST_CASE("test_signature_provider_registration/failed_init_publishes_nothing") 
     REQUIRE_EQ(host.signature_provider_count(), 0);
 
     // A staged provider from a failed module must not leak into the next one.
-    const auto manifest = next_module_manifest();
-    REQUIRE(host.register_test_package(manifest));
-    REQUIRE(host.begin_module_registration(manifest, false));
-    host.register_plugin(&g_provider_module_plugin);
+    open_registration(host);
     REQUIRE(host.register_signature_provider(&provider));
-    host.end_module_registration();
     host.discard_module_registration();
     REQUIRE_EQ(host.signature_provider_count(), 0);
 }

@@ -1,6 +1,7 @@
 #include "PluginPackages.hpp"
 
 #include "PluginPath.hpp"
+#include "PluginServiceManifest.hpp"
 #include "util/PathText.hpp"
 
 #include <algorithm>
@@ -88,22 +89,45 @@ PluginPackageScan scan_builtin_plugin_packages() {
             PluginPackage package;
             package.root = root;
             package.stem = stem;
+            const auto json_path = root / "plugin.json";
+            const bool has_service_manifest = std::filesystem::is_regular_file(json_path, probe_ec);
+            if (!has_service_manifest) {
+                scan.rejected.push_back(stem + ": missing plugin.json");
+                continue;
+            }
             package.info = parse_plugin_modinfo(root / "modinfo.lua");
             if (!package.info.ok) {
                 scan.rejected.push_back(stem + ": modinfo:" + package.info.parse_error);
                 continue;
             }
-            const bool has_lua_entry =
-                std::filesystem::is_regular_file(root / "modmain.lua", probe_ec);
-            if (has_lua_entry) {
-                package.lua_entry = root / "modmain.lua";
+            PluginServiceManifest service_manifest;
+            {
+                std::ifstream input(json_path, std::ios::binary);
+                std::string bytes(kPluginModinfoMaxBytes + 1, '\0');
+                input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                bytes.resize(static_cast<std::size_t>(input.gcount()));
+                std::string error;
+                if (bytes.size() > kPluginModinfoMaxBytes ||
+                    !parse_service_manifest(bytes, package.info, service_manifest, error) ||
+                    (service_manifest.native_entry && *service_manifest.native_entry != stem) ||
+                    ((package.info.plugin_id == "core.vm") != (stem == "plugin_core_vm"))) {
+                    scan.rejected.push_back(stem + ": invalid plugin.json: " + error);
+                    continue;
+                }
             }
-            const bool has_module = find_module(root, stem, &package.module);
-            if (!resolve_phase_plan(&package.info, has_lua_entry, has_module)) {
-                scan.rejected.push_back(stem + ": " + package.info.plan_error);
+            const auto lua_entry = root / service_manifest.lua_entry.value_or("modmain.lua");
+            const bool has_lua_entry = service_manifest.lua_entry &&
+                std::filesystem::is_regular_file(lua_entry, probe_ec);
+            if (service_manifest.lua_entry && !has_lua_entry) {
+                scan.rejected.push_back(stem + ": missing Lua entry " + *service_manifest.lua_entry);
                 continue;
             }
-            if (package.info.phase_plan.empty()) {
+            if (has_lua_entry) {
+                package.lua_entry = lua_entry;
+            }
+            const bool has_module = service_manifest.native_entry &&
+                find_module(root, stem, &package.module);
+            if (!has_module && !has_lua_entry) {
                 scan.no_face.push_back(stem + ": no executable face on this platform");
                 continue;
             }
@@ -113,18 +137,6 @@ PluginPackageScan scan_builtin_plugin_packages() {
     std::sort(scan.packages.begin(), scan.packages.end(),
               [](const PluginPackage &a, const PluginPackage &b) { return a.stem < b.stem; });
     return scan;
-}
-
-ConfigSchemaRegistry owner_option_schema(const PluginModinfo &info) {
-    constexpr auto kSavedOnly =
-        static_cast<::ds::config::ConfigSourceMask>(::ds::config::ConfigSource::SaveFile);
-    ConfigSchemaRegistry schema;
-    for (const auto &row : info.configuration) {
-        OptionSchemaEntry entry = row;
-        entry.allowed_sources = kSavedOnly;
-        (void)schema.add(std::move(entry));
-    }
-    return schema;
 }
 
 bool register_package_options(ConfigSchemaRegistry &into, const ConfigSchemaRegistry &preset,

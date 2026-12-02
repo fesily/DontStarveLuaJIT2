@@ -1,6 +1,5 @@
 -- plugins/plugin_debug_profiler/modmain.lua
 -- EnableProfiler / EnableTracy + GC policy (FullGC / FrameGC).
--- Priority 20: must load before jit.runtime (70) HideGlobalJIT so jit.zone / jit.p remain requireable.
 -- Absorbs former gc.policy: always reset fullgc/framegc when load runs, then apply flags.
 
 local function get_config(key)
@@ -10,29 +9,20 @@ local function get_config(key)
     return nil
 end
 
-local injector = GameInjector
-if not injector then
-    return
-end
+local ctx = ...
+local injector = setmetatable({}, {
+    __index = function(_, key)
+        return ctx.services:get(key)
+    end,
+})
 
--- `_G` is the plugin's authorised view; ProfilerJitEx/ProfilerJit are consumed by engine
--- scripts, so write them into the real GLOBAL (the view forwards assignments, but rawset
--- would keep them local).
-local engine = rawget(_G, "GLOBAL") or _G
+local engine = GLOBAL
 
 local function EnableProfiler(mode)
     local zone = require("jit.zone")
     local sim = getmetatable(TheSim).__index
     local old_profiler_push = sim.ProfilerPush
     local old_profiler_pop = sim.ProfilerPop
-    engine.ProfilerJitEx = {
-        start = function(m)
-            injector.DS_LUAJIT_enable_profiler(1)
-        end,
-        stop = function()
-            injector.DS_LUAJIT_enable_profiler(0)
-        end,
-    }
     local profiler = require("jit.p")
     local enabled_profiler = false
     sim.ProfilerPush = function(self, name, ...)
@@ -82,20 +72,24 @@ local function ApplyGcPolicy()
         injector.DS_LUAJIT_replace_profiler_api()
         injector.DS_LUAJIT_enable_framegc(true)
 
-        local old_OnSimPaused = _G.OnSimPaused
-        local old_OnSimUnpaused = _G.OnSimUnpaused
+        local old_OnSimPaused = rawget(engine, "OnSimPaused")
+        local old_OnSimUnpaused = rawget(engine, "OnSimUnpaused")
         if old_OnSimPaused and old_OnSimUnpaused then
-            _G.OnSimPaused = function(...)
+            engine.OnSimPaused = function(...)
                 injector.DS_LUAJIT_enable_framegc(false)
                 old_OnSimPaused(...)
             end
 
-            _G.OnSimUnpaused = function(...)
+            engine.OnSimUnpaused = function(...)
                 injector.DS_LUAJIT_enable_framegc(true)
                 old_OnSimUnpaused(...)
             end
         end
     end
+end
+
+if rawget(engine, "WORLDGEN_MAIN") ~= nil then
+    return
 end
 
 -- 1) GC reset + DisableForceFullGC / EnableFrameGC (former gc.policy)

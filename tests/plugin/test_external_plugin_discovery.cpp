@@ -1,6 +1,4 @@
 #include "core/ExternalPackFs.hpp"
-#include "core/ExternalPluginAdmission.hpp"
-#include "core/ExternalPluginDiscovery.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -17,14 +15,6 @@ using namespace ds::plugin;
 
 namespace {
 
-#if defined(_WIN32)
-constexpr const char *kPlatformExt = ".dll";
-#elif defined(__APPLE__)
-constexpr const char *kPlatformExt = ".dylib";
-#else
-constexpr const char *kPlatformExt = ".so";
-#endif
-
 fs::path make_temp_dir(const char *name) {
     auto d = fs::temp_directory_path() / name;
     std::error_code ec;
@@ -38,72 +28,7 @@ void touch(const fs::path &p) {
     std::ofstream(p, std::ios::binary) << "x";
 }
 
-TEST_CASE("test_external_plugin_discovery/path_under_root_accepts_child") {
-    auto root = make_temp_dir("ds_ext_disc_root_ok");
-    auto child = root / "plugin_x" / "plugin_x.so";
-    touch(child);
-    REQUIRE(path_under_root(root, child));
-}
-
-TEST_CASE("test_external_plugin_discovery/path_under_root_rejects_escape") {
-    auto root = make_temp_dir("ds_ext_disc_root_esc");
-    auto outside = root.parent_path() / "ds_ext_disc_evil" / "evil.so";
-    touch(outside);
-    REQUIRE_FALSE(path_under_root(root, outside));
-}
-
-TEST_CASE("test_external_plugin_discovery/list_at_root_finds_platform_module") {
-    auto root = make_temp_dir("ds_ext_disc_list_ok");
-    touch(root / (std::string("plugin_x") + kPlatformExt));
-    touch(root / "plugin_y.txt");
-    touch(root / "readme.so");
-    touch(root / (std::string("other_module") + kPlatformExt));
-    auto scan = list_pack_modules_at_root(root);
-    REQUIRE(scan.count == ExternalModuleCount::One);
-    REQUIRE_EQ(scan.modules.size(), 1);
-    REQUIRE_EQ(scan.modules[0].filename().string(), std::string("plugin_x") + kPlatformExt);
-}
-
-TEST_CASE("test_external_plugin_discovery/list_at_root_ignores_legacy_container") {
-    auto root = make_temp_dir("ds_ext_disc_list_legacy");
-    touch(root / "plugins" / "plugin_x" / (std::string("plugin_x") + kPlatformExt));
-    auto scan = list_pack_modules_at_root(root);
-    REQUIRE(scan.count == ExternalModuleCount::None);
-    REQUIRE(scan.modules.empty());
-}
-
-TEST_CASE("test_external_plugin_discovery/list_at_root_ambiguous") {
-    auto root = make_temp_dir("ds_ext_disc_list_amb");
-    touch(root / (std::string("plugin_a") + kPlatformExt));
-    touch(root / (std::string("plugin_b") + kPlatformExt));
-    auto scan = list_pack_modules_at_root(root);
-    REQUIRE(scan.count == ExternalModuleCount::Ambiguous);
-    REQUIRE_EQ(scan.modules.size(), 2);
-}
-
-#if defined(__APPLE__)
-TEST_CASE("test_external_plugin_discovery/macos_dylib_and_so_are_ambiguous") {
-    auto root = make_temp_dir("ds_ext_disc_list_mac");
-    touch(root / "plugin_a.dylib");
-    touch(root / "plugin_a.so");
-    auto scan = list_pack_modules_at_root(root);
-    REQUIRE(scan.count == ExternalModuleCount::Ambiguous);
-}
-#endif
-
 #if !defined(_WIN32)
-TEST_CASE("test_external_plugin_discovery/symlinked_module_rejected") {
-    auto root = make_temp_dir("ds_ext_disc_list_link");
-    auto outside = root.parent_path() / "ds_ext_disc_link_target" / "plugin_x.so";
-    touch(outside);
-    std::error_code ec;
-    fs::create_symlink(outside, root / "plugin_x.so", ec);
-    REQUIRE_FALSE(static_cast<bool>(ec));
-    auto scan = list_pack_modules_at_root(root);
-    REQUIRE(scan.count == ExternalModuleCount::None);
-    REQUIRE_FALSE(scan.rejected.empty());
-}
-
 TEST_CASE("test_external_plugin_discovery/strict_reader_rejects_links_and_escapes") {
     auto root = make_temp_dir("ds_ext_disc_strict");
     touch(root / "scripts" / "ok.lua");

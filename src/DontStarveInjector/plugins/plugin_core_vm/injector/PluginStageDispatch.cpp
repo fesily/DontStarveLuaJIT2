@@ -1,30 +1,27 @@
-// PluginStageDispatch.cpp — the C++ side of the state-phase dispatch.
-//
-// The plan (packages, order, gates, per-owner configuration) lives in the Injector's
-// PluginHost. What only core.vm can do is run it inside a live lua_State: mount the
-// per-state hooks, replay Mod/plugins/package_load.lua for each Lua face, and append
-// the exports modules publish later to the table this state already holds.
+// Discover and run Lua entries for the engine's completed mod batch.
 #include "PluginStageDispatch.hpp"
 
 #include "GameInjectorApply.hpp"
 #include "GameLua.hpp"
 #include "PluginPackageLoader.c" // generated from Mod/plugins/package_load.lua
 
-#include "core/ExternalPluginAdmission.hpp"
-#include "core/ExternalPluginDiscovery.hpp"
+#include "core/EnabledDstMods.hpp"
 #include "core/PluginPath.hpp"
+#include "core/PluginServiceGraph.hpp"
+#include "core/PluginServiceManifest.hpp"
+#include "ctx.hpp"
 #include "util/PathText.hpp"
 
 #include <spdlog/spdlog.h>
 #include <zlib.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace ds::core_vm::detail {
@@ -36,14 +33,7 @@ LuaApis &A() {
 
 std::mutex g_mu;
 
-struct StateRecord {
-    std::uint64_t token = 0;
-    // Monotonic per-process id: the harness pairs a state's bridge and modmain logs with
-    // the same id, and the token is not printable as a stable small number on its own.
-    std::uint32_t id = 0;
-};
-std::unordered_map<lua_State *, StateRecord> g_states;
-std::uint32_t g_next_state_id = 0;
+std::atomic<std::uint32_t> g_next_state_id = 0;
 
 // One read permission per package root the plan admitted. A Lua closure carries the
 // index, never a pointer: the vector only ever grows.
@@ -76,31 +66,23 @@ std::string decompress_resource(const unsigned char *buffer, unsigned int compre
     return output;
 }
 
-// --- per-state table (plain registry, one entry per lua_State) -----------------
-//
-// The state's plan bookkeeping lives in a table stored under a lightuserdata key in
-// the ordinary registry: it dies with the state, needs no VM-specific root push, and
-// is reachable from the framework event, modmain and the runner alike. The two
-// injector tables are copied into it once (they are the private root's own objects).
-
-char kStateKey = 'P';
-
-
 void push_state(lua_State *L, bool create) {
-    A()._lua_pushlightuserdata(L, &kStateKey);
-    A()._lua_rawget(L, LUA_REGISTRYINDEX);
+    A().push_private_root(L);
+    A()._lua_getfield(L, -1, "plugin_state");
     if (A()._lua_istable(L, -1)) {
+        A()._lua_remove(L, -2);
         return;
     }
     A()._lua_pop(L, 1);
     if (!create) {
+        A()._lua_pop(L, 1);
         A()._lua_pushnil(L);
         return;
     }
     A()._lua_newtable(L);
-    A()._lua_pushlightuserdata(L, &kStateKey);
-    A()._lua_pushvalue(L, -2);
-    A()._lua_rawset(L, LUA_REGISTRYINDEX);
+    A()._lua_pushvalue(L, -1);
+    A()._lua_setfield(L, -3, "plugin_state");
+    A()._lua_remove(L, -2);
 }
 
 // Pops `value` and stores it as state[field].
@@ -151,23 +133,6 @@ std::uint32_t state_id(lua_State *L) {
     return static_cast<std::uint32_t>(state_get_integer(L, "state_id"));
 }
 
-// Copies a private-root field into the state table (used once, at state open).
-void copy_root_field_into_state(lua_State *L, const char *field) {
-    GetGameLuaContext()->push_private_root(L);
-    if (!A()._lua_istable(L, -1)) {
-        A()._lua_pop(L, 1);
-        return;
-    }
-    A()._lua_pushstring(L, field);
-    A()._lua_rawget(L, -2);
-    A()._lua_remove(L, -2);
-    if (A()._lua_isnoneornil(L, -1)) {
-        A()._lua_pop(L, 1);
-        return;
-    }
-    state_set_value(L, field);
-}
-
 bool state_is_luajit() {
     const auto type = GetGameLuaContext().luaType;
     return type == GameLuaType::jit || type == GameLuaType::jit_gen;
@@ -175,36 +140,11 @@ bool state_is_luajit() {
 
 // --- package file reads -------------------------------------------------------
 
-bool read_builtin_file(const ReadSpec &spec, const std::string &relpath, std::string *bytes,
-                       std::string *reason) {
-    const auto root = ds::util::path_from_utf8(spec.root);
-    const auto candidate = root / ds::util::path_from_utf8(relpath);
-    if (!ds::plugin::path_under_root(root, candidate)) {
-        *reason = "outside_root";
-        return false;
-    }
-    std::ifstream in(candidate, std::ios::binary);
-    if (!in) {
-        *reason = "open_failed";
-        return false;
-    }
-    bytes->assign(std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{});
-    if (in.bad()) {
-        *reason = "read_failed";
-        return false;
-    }
-    return true;
-}
-
 bool read_package_file(const ReadSpec &spec, const std::string &relpath, std::string *bytes,
                        std::string *reason) {
-    if (!spec.external) {
-        return read_builtin_file(spec, relpath, bytes, reason);
-    }
-    // External packs re-check the reviewed root identity on every read: a root that was
-    // swapped after admission cannot feed the Lua face different bytes.
     const auto read = ds::plugin::external_pack_read_file(
-        ds::util::path_from_utf8(spec.root), relpath, kReadMaxBytes, &spec.root_id);
+        ds::util::path_from_utf8(spec.root), relpath, kReadMaxBytes,
+        spec.external ? &spec.root_id : nullptr);
     if (read.status != ds::plugin::PackFileStatus::Ok) {
         *reason = read.reason.empty() ? "pack_read_failed" : read.reason;
         return false;
@@ -278,17 +218,15 @@ bool push_loader(lua_State *L) {
     return true;
 }
 
-std::size_t read_spec_index(const ds::plugin::PluginLuaEntryRequest &request) {
+std::size_t read_spec_index(const ds::plugin::PluginPackageSpec &package) {
     ReadSpec spec;
-    spec.external = request.external;
-    spec.root = request.root != nullptr ? ds::util::path_to_utf8_generic(*request.root) : "";
+    spec.external = package.external;
+    spec.root = ds::util::path_to_utf8_generic(package.root);
     while (!spec.root.empty() && (spec.root.back() == '/' || spec.root.back() == '\\')) {
         spec.root.pop_back();
     }
-    if (request.root_id != nullptr) {
-        spec.root_id = *request.root_id;
-    }
-    spec.modname = std::string{request.owner_modname};
+    spec.root_id = package.root_id;
+    spec.modname = package.owner_modname;
     std::lock_guard lock(g_mu);
     for (std::size_t i = 0; i < g_read_specs.size(); ++i) {
         const auto &candidate = g_read_specs[i];
@@ -300,10 +238,6 @@ std::size_t read_spec_index(const ds::plugin::PluginLuaEntryRequest &request) {
     }
     g_read_specs.push_back(std::move(spec));
     return g_read_specs.size() - 1;
-}
-
-const char *phase_name(ds::plugin::PluginPhase phase) {
-    return ds::plugin::plugin_phase_name(phase);
 }
 
 // Pushes root.GameInjector / root.GameLuaInjector (nil when absent is fine: the Lua
@@ -323,179 +257,91 @@ struct DispatchOutcome {
     std::vector<std::string> skipped;
 };
 
-std::uint64_t token_of(lua_State *L) {
-    std::lock_guard lock(g_mu);
-    const auto it = g_states.find(L);
-    return it == g_states.end() ? 0 : it->second.token;
-}
+enum class PluginLuaFaceResult { Ran, Skipped, Failed };
 
-// Appends every export this state has not applied yet to root.GameInjector and
-// remembers the new count (so a module that commits later becomes visible).
-void append_new_exports(lua_State *L) {
-    if (!state_get_value(L, "GameInjector")) {
-        return;
-    }
-    if (A()._lua_istable(L, -1)) {
-        const int table = A()._lua_gettop(L);
-        const auto applied = static_cast<std::size_t>(state_get_integer(L, "exports_applied"));
-        const auto now = ds::core_vm::apply_game_injector_exports_from(L, table, applied);
-        if (now != applied) {
-            state_set_integer(L, "exports_applied", static_cast<lua_Integer>(now));
-        }
-    }
-    A()._lua_pop(L, 1);
-}
-
-DispatchOutcome run_stage(lua_State *L, ds::plugin::PluginPhase phase) {
-    DispatchOutcome outcome;
-    if (plugin_host() == nullptr) {
-        std::fprintf(stderr, "[plugin] dispatch without a host (phase=%s)\n", phase_name(phase));
-        outcome.ok = false;
-        return outcome;
-    }
-    const std::uint64_t token = token_of(L);
-    if (token == 0) {
-        std::fprintf(stderr, "[plugin] dispatch without a registry token (phase=%s)\n",
-                     phase_name(phase));
-        outcome.ok = false;
-        return outcome;
-    }
-    append_new_exports(L);
-
-    ds::plugin::PluginStateFacts facts;
-    facts.has_luajit = state_is_luajit();
-    const auto result = plugin_host()->dispatch_lua_phase(phase, L, token, facts);
-    if (const char *trace = std::getenv("DS_LUAJIT_PLUGIN_TRACE"); trace != nullptr && trace[0] == '1') {
-        for (const auto &id : plugin_host()->order()) {
-            const auto status = plugin_host()->registry_status(token, id, phase);
-            std::fprintf(stderr, "[plugin] trace phase=%s id=%s status=%d\n", phase_name(phase),
-                         id.c_str(), static_cast<int>(status));
-        }
-    }
-    outcome.ok = result.ok;
-    outcome.loaded = result.loaded_order;
-    // Per-registry outcomes (a state sees its own results, never another's).
-    for (const auto &id : plugin_host()->order()) {
-        switch (plugin_host()->registry_status(token, id, phase)) {
-        case ds::plugin::PluginStatus::Failed:
-            outcome.failed.push_back(id);
-            break;
-        case ds::plugin::PluginStatus::Disabled:
-            outcome.skipped.push_back(id);
-            break;
-        case ds::plugin::PluginStatus::Loaded:
-        case ds::plugin::PluginStatus::Registered:
-        default:
-            break;
-        }
-    }
-    append_new_exports(L);
-    return outcome;
-}
-
-// --- the host's Lua-face runner ----------------------------------------------
-
-} // namespace
-
-ds::plugin::PluginLuaFaceResult run_lua_face(const ds::plugin::PluginLuaEntryRequest &request,
-                                             lua_State *L, std::string *error) {
-    if (L == nullptr || request.info == nullptr || request.ctx == nullptr) {
-        *error = "invalid_request";
-        return ds::plugin::PluginLuaFaceResult::Failed;
-    }
-    // A package activated earlier in this phase may have committed exports; they must
-    // be on the table this state already holds before any face can consume them.
-    append_new_exports(L);
+PluginLuaFaceResult run_lua_face(const ds::plugin::PluginPackageSpec &package, bool is_client,
+                                lua_State *L, std::string *error) {
     if (!push_loader(L)) {
         *error = "package_loader_unavailable";
-        return ds::plugin::PluginLuaFaceResult::Failed;
+        return PluginLuaFaceResult::Failed;
     }
     const int loader = A()._lua_gettop(L);
     A()._lua_getfield(L, loader, "run_lua_face");
     if (!A()._lua_isfunction(L, -1)) {
         A()._lua_pop(L, 2);
         *error = "run_lua_face_missing";
-        return ds::plugin::PluginLuaFaceResult::Failed;
+        return PluginLuaFaceResult::Failed;
     }
     const int fn = A()._lua_gettop(L);
 
     // descriptor --------------------------------------------------------------
-    const auto spec_index = read_spec_index(request);
+    const auto spec_index = read_spec_index(package);
     A()._lua_newtable(L);
     const int descriptor = A()._lua_gettop(L);
     auto set_string = [&](const char *key, const std::string &value) {
         A()._lua_pushlstring(L, value.data(), value.size());
         A()._lua_setfield(L, descriptor, key);
     };
-    set_string("id", std::string{request.id});
-    set_string("plugin_id", request.info->plugin_id);
-    set_string("stem", std::string{request.id});
-    set_string("modname", std::string{request.owner_modname});
-    set_string("root", request.root != nullptr ? ds::util::path_to_utf8_generic(*request.root) : "");
-    set_string("entry_file", request.lua_entry != nullptr && !request.lua_entry->empty()
-                                 ? ds::util::path_to_utf8_generic(request.lua_entry->filename())
-                                 : std::string{"modmain.lua"});
-    set_string("phase", phase_name(request.phase));
-    A()._lua_pushboolean(L, request.external ? 1 : 0);
-    A()._lua_setfield(L, descriptor, "external");
-    A()._lua_pushboolean(L, request.ctx->is_client ? 1 : 0);
+    set_string("id", package.info.plugin_id);
+    set_string("root", ds::util::path_to_utf8_generic(package.root));
+    set_string("entry_file", ds::util::path_to_utf8_generic(package.lua_entry.filename()));
+    const auto set_service_ids = [&](const char *key, const auto &ids) {
+        A()._lua_newtable(L);
+        int index = 0;
+        for (const auto &id : ids) {
+            A()._lua_pushlstring(L, id.data(), id.size());
+            A()._lua_rawseti(L, -2, ++index);
+        }
+        A()._lua_setfield(L, descriptor, key);
+    };
+    set_service_ids("provides", package.info.lua_services_provided);
+    set_service_ids("requires", package.info.lua_services_required);
+    A()._lua_pushboolean(L, is_client);
     A()._lua_setfield(L, descriptor, "is_client");
-    A()._lua_pushboolean(L, request.ctx->is_windows ? 1 : 0);
+#ifdef _WIN32
+    A()._lua_pushboolean(L, 1);
+#else
+    A()._lua_pushboolean(L, 0);
+#endif
     A()._lua_setfield(L, descriptor, "is_windows");
-    A()._lua_pushboolean(L, request.ctx->has_luajit ? 1 : 0);
+    A()._lua_pushboolean(L, state_is_luajit());
     A()._lua_setfield(L, descriptor, "has_luajit");
-    const bool has_predicates = request.info->has_when || request.info->has_can_load;
-    A()._lua_pushboolean(L, has_predicates ? 1 : 0);
-    A()._lua_setfield(L, descriptor, "has_predicates");
-    if (has_predicates && !request.info->source_bytes.empty()) {
-        set_string("source", request.info->source_bytes);
-    }
     // config: the owner's frozen view (false values preserved).
     A()._lua_newtable(L);
-    if (request.config != nullptr) {
-        for (const auto &[key, value] : *request.config) {
-            switch (value.type) {
-            case ds::plugin::ConfigValueType::Bool:
-                A()._lua_pushboolean(L, value.b ? 1 : 0);
-                break;
-            case ds::plugin::ConfigValueType::Number:
-                A()._lua_pushnumber(L, static_cast<lua_Number>(value.n));
-                break;
-            case ds::plugin::ConfigValueType::String:
-                A()._lua_pushlstring(L, value.s.data(), value.s.size());
-                break;
-            case ds::plugin::ConfigValueType::None:
-            default:
-                A()._lua_pushnil(L);
-                break;
-            }
-            A()._lua_setfield(L, -2, key.c_str());
+    for (const auto &[key, value] : package.config) {
+        switch (value.type) {
+        case ds::plugin::ConfigValueType::Bool:
+            A()._lua_pushboolean(L, value.b ? 1 : 0);
+            break;
+        case ds::plugin::ConfigValueType::Number:
+            A()._lua_pushnumber(L, static_cast<lua_Number>(value.n));
+            break;
+        case ds::plugin::ConfigValueType::String:
+            A()._lua_pushlstring(L, value.s.data(), value.s.size());
+            break;
+        case ds::plugin::ConfigValueType::None:
+        default:
+            A()._lua_pushnil(L);
+            break;
         }
+        A()._lua_setfield(L, -2, key.c_str());
     }
     A()._lua_setfield(L, descriptor, "config");
 
     // api ---------------------------------------------------------------------
     A()._lua_newtable(L);
     const int api = A()._lua_gettop(L);
-    push_state_field_or_nil(L, "GameInjector");
-    A()._lua_setfield(L, api, "injector");
-    push_state_field_or_nil(L, "GameLuaInjector");
-    A()._lua_setfield(L, api, "game_lua_injector");
-    push_state_field_or_nil(L, "hooks");
-    A()._lua_setfield(L, api, "hooks");
-    A()._lua_getglobal(L, "print");
-    A()._lua_setfield(L, api, "print");
+    push_state_field_or_nil(L, "native_services");
+    A()._lua_setfield(L, api, "native_services");
     A()._lua_pushinteger(L, static_cast<lua_Integer>(spec_index));
     A()._lua_pushcclosure(L, &read_closure, 1);
     A()._lua_setfield(L, api, "read");
 
     // parent env --------------------------------------------------------------
     bool have_parent = false;
-    if (request.phase == ds::plugin::PluginPhase::AfterLuaBridge) {
-        have_parent = state_get_value(L, "bridge_env");
-    } else if (request.external && !request.owner_modname.empty()) {
+    if (package.external) {
         if (state_get_value(L, "owner_envs")) {
-            A()._lua_getfield(L, -1, std::string{request.owner_modname}.c_str());
+            A()._lua_getfield(L, -1, package.owner_modname.c_str());
             A()._lua_remove(L, -2);
             have_parent = !A()._lua_isnoneornil(L, -1);
             if (!have_parent) {
@@ -503,18 +349,12 @@ ds::plugin::PluginLuaFaceResult run_lua_face(const ds::plugin::PluginLuaEntryReq
             }
         }
     } else {
-        // A built-in package's state face runs in this state's installer env (its `require`
-        // overlay, MODROOT and deferred hooks live there); the framework env is the fallback
-        // for a state whose installer env was never handed over.
         have_parent = state_get_value(L, "installer_env");
-        if (!have_parent) {
-            have_parent = state_get_value(L, "bridge_env");
-        }
     }
     if (!have_parent) {
         A()._lua_settop(L, loader - 1);
-        *error = request.external ? "owner_unavailable" : "no_parent_env";
-        return ds::plugin::PluginLuaFaceResult::Failed;
+        *error = package.external ? "owner_unavailable" : "no_parent_env";
+        return PluginLuaFaceResult::Failed;
     }
     const int parent = A()._lua_gettop(L);
 
@@ -524,7 +364,7 @@ ds::plugin::PluginLuaFaceResult run_lua_face(const ds::plugin::PluginLuaEntryReq
     A()._lua_pushvalue(L, parent);
     A()._lua_pushvalue(L, api);
     const int status = A()._lua_pcall(L, 3, 2, 0);
-    ds::plugin::PluginLuaFaceResult result = ds::plugin::PluginLuaFaceResult::Failed;
+    auto result = PluginLuaFaceResult::Failed;
     if (status != 0) {
         const char *message = A()._lua_tostring(L, -1);
         *error = message != nullptr ? message : "lua_error";
@@ -534,85 +374,228 @@ ds::plugin::PluginLuaFaceResult run_lua_face(const ds::plugin::PluginLuaEntryReq
     } else {
         const char *verdict = A()._lua_tostring(L, -2);
         if (verdict != nullptr && std::string_view{verdict} == "skipped") {
-            result = ds::plugin::PluginLuaFaceResult::Skipped;
+            result = PluginLuaFaceResult::Skipped;
+            if (const char *message = A()._lua_tostring(L, -1)) {
+                *error = message;
+            }
         } else {
-            result = ds::plugin::PluginLuaFaceResult::Ran;
+            result = PluginLuaFaceResult::Ran;
         }
     }
     A()._lua_settop(L, loader - 1);
-    if (result == ds::plugin::PluginLuaFaceResult::Failed) {
-        std::fprintf(stderr, "[plugin] face failed id=%.*s phase=%s err=%s\n",
-                     static_cast<int>(request.id.size()), request.id.data(),
-                     phase_name(request.phase), error->c_str());
-    }
     return result;
 }
 
+void run_service_lua_plugins(lua_State *L, DispatchOutcome &outcome) {
+    using namespace ds::plugin;
+    if (!plugin_host()) {
+        return;
+    }
+    if (!state_get_value(L, "attempted_packages")) {
+        A()._lua_newtable(L);
+        A()._lua_pushvalue(L, -1);
+        state_set_value(L, "attempted_packages");
+    }
+    const int attempts = A()._lua_gettop(L);
+    const auto attempted = [&](const std::string &id) {
+        A()._lua_getfield(L, attempts, id.c_str());
+        const bool found = !A()._lua_isnoneornil(L, -1);
+        A()._lua_pop(L, 1);
+        return found;
+    };
+    const auto mark_attempt = [&](const std::string &id, const std::vector<std::string> &services) {
+        A()._lua_newtable(L);
+        for (const auto &service : services) {
+            A()._lua_pushboolean(L, 1);
+            A()._lua_setfield(L, -2, service.c_str());
+        }
+        A()._lua_setfield(L, attempts, id.c_str());
+    };
 
-void plugin_state_open(lua_State *L) {
-    // luaL_openlibs may run more than once on one state; the registry identity is the
-    // state's, so the second call reuses the token it already has.
-    std::uint64_t token = 0;
-    StateRecord record{};
-    {
-        std::lock_guard lock(g_mu);
-        const auto it = g_states.find(L);
-        if (it != g_states.end()) {
-            token = it->second.token;
-            record = it->second;
-        } else {
-            token = ds::plugin::PluginHost::allocate_registry_token();
-            record = StateRecord{token, ++g_next_state_id};
-            g_states[L] = record;
+    const bool is_client = InjectorCtx::instance()->DontStarveInjectorIsClient;
+    std::map<std::string, PluginPackageSpec> packages;
+    std::set<std::string> builtin_ids;
+    push_state_field_or_nil(L, "native_exports");
+    const int injector = A()._lua_gettop(L);
+    A()._lua_newtable(L);
+    const int native_services = A()._lua_gettop(L);
+    const bool have_installer = state_get_value(L, "installer_env");
+    if (have_installer) {
+        A()._lua_pop(L, 1);
+    }
+    std::set<std::string> native_ids{"vm.luajit", "ds_core_vm_get_game_lua_context",
+                                     "ds_register_lua_event_listener", "ds_lua_puc51_dump"};
+    for (const auto &id : plugin_host()->package_ids()) {
+        builtin_ids.insert(id);
+        auto package = plugin_host()->package(id);
+        if (!package) {
+            continue;
+        }
+        if (package->info.native) {
+            native_ids.insert(package->info.native->provides_services.begin(),
+                              package->info.native->provides_services.end());
+            if (plugin_host()->status(id) == PluginStatus::Loaded && A()._lua_istable(L, injector)) {
+                for (const auto &service : package->info.native->provides_lua_services) {
+                    A()._lua_pushstring(L, service.c_str());
+                    A()._lua_rawget(L, injector);
+                    A()._lua_setfield(L, native_services, service.c_str());
+                }
+            }
+        }
+        if (have_installer && !package->lua_entry.empty() && !attempted(id)) {
+            packages.emplace(id, std::move(*package));
         }
     }
-    state_set_integer(L, "token", static_cast<lua_Integer>(token));
-    state_set_integer(L, "state_id", static_cast<lua_Integer>(record.id));
-    // Everything already published is part of this state's table from the start.
-    state_set_integer(L, "exports_applied", 0);
-    state_set_integer(L, "token", static_cast<lua_Integer>(token));
-    copy_root_field_into_state(L, "GameInjector");
-    copy_root_field_into_state(L, "GameLuaInjector");
-    append_new_exports(L);
+    state_set_value(L, "native_services");
+    A()._lua_pop(L, 1);
+    std::set<std::string> duplicate_ids;
+    const auto roots = default_dst_mod_roots(is_client);
+    if (state_get_value(L, "owner_envs")) {
+        const int owners = A()._lua_gettop(L);
+        A()._lua_pushnil(L);
+        while (A()._lua_next(L, owners)) {
+            const char *name = A()._lua_type(L, -2) == LUA_TSTRING ? A()._lua_tostring(L, -2) : nullptr;
+            A()._lua_pop(L, 1);
+            if (!name) {
+                continue;
+            }
+            const auto root = resolve_dst_mod_root(name, roots);
+            if (root.empty()) {
+                continue;
+            }
+            const auto root_id = external_pack_root_identity(root);
+            if (!root_id.valid) {
+                continue;
+            }
+            const auto file = external_pack_read_file(root, "plugin.json", kPluginModinfoMaxBytes,
+                                                     &root_id);
+            if (file.status != PackFileStatus::Ok) {
+                continue;
+            }
+            PluginPackageSpec package;
+            PluginServiceManifest manifest;
+            std::string error;
+            if (!parse_service_manifest(file.bytes, package.info, manifest, error, false)) {
+                std::fprintf(stderr, "[plugin] %s: invalid plugin.json: %s\n", name, error.c_str());
+                outcome.ok = false;
+                continue;
+            }
+            if (!manifest.lua_entry) {
+                continue;
+            }
+            package.root = root;
+            package.lua_entry = root / *manifest.lua_entry;
+            package.owner_modname = name;
+            package.external = true;
+            package.root_id = root_id;
+            const auto id = package.info.plugin_id;
+            if (builtin_ids.contains(id)) {
+                std::fprintf(stderr, "[plugin] %s: package ID %s belongs to a built-in\n",
+                             name, id.c_str());
+                outcome.ok = false;
+                continue;
+            }
+            if (attempted(id)) {
+                continue;
+            }
+            if (!packages.try_emplace(id, std::move(package)).second) {
+                duplicate_ids.insert(id);
+            }
+        }
+        A()._lua_pop(L, 1);
+    }
+    const auto fail = [&](const std::string &id, const std::string &reason) {
+        std::fprintf(stderr, "[plugin] lua %s: %s\n", id.c_str(), reason.c_str());
+        outcome.ok = false;
+        outcome.failed.push_back(id);
+    };
+    for (const auto &id : duplicate_ids) {
+        packages.erase(id);
+        mark_attempt(id, {});
+        fail(id, "duplicate package ID");
+    }
+    // Successful providers last for the VM's lifetime, across mod batches.
+    A()._lua_pushnil(L);
+    while (A()._lua_next(L, attempts)) {
+        const int provided = A()._lua_gettop(L);
+        A()._lua_pushnil(L);
+        while (A()._lua_next(L, provided)) {
+            native_ids.emplace(A()._lua_tostring(L, -2));
+            A()._lua_pop(L, 1);
+        }
+        A()._lua_pop(L, 1);
+    }
+    std::vector<ServiceGraphEntry> entries;
+    for (const auto &[id, package] : packages) {
+        entries.push_back({id, &package.info.lua_services_provided,
+                            &package.info.lua_services_required});
+    }
+    const auto order = order_service_entries(entries, native_ids);
+    for (const auto &[id, detail] : order.conflicts) {
+        mark_attempt(id, {});
+        fail(id, detail);
+    }
+    for (const auto &id : order.blocked) {
+        mark_attempt(id, {});
+        fail(id, "service dependency cycle or blocked by cycle");
+    }
+    for (const auto &id : order.ready) {
+        mark_attempt(id, {});
+        const auto &package = packages.at(id);
+        std::string detail;
+        switch (run_lua_face(package, is_client, L, &detail)) {
+        case PluginLuaFaceResult::Ran:
+            mark_attempt(id, package.info.lua_services_provided);
+            outcome.loaded.push_back(id);
+            std::fprintf(stderr, "[plugin] lua %s loaded\n", id.c_str());
+            break;
+        case PluginLuaFaceResult::Skipped:
+            outcome.skipped.push_back(id);
+            std::fprintf(stderr, "[plugin] lua %s skipped: %s\n", id.c_str(), detail.c_str());
+            break;
+        case PluginLuaFaceResult::Failed:
+            fail(id, detail);
+            break;
+        }
+    }
+    A()._lua_pop(L, 1); // attempts
 }
 
-void plugin_state_close(lua_State *L) {
-    std::uint64_t token = 0;
-    {
-        std::lock_guard lock(g_mu);
-        const auto it = g_states.find(L);
-        if (it != g_states.end()) {
-            token = it->second.token;
-            g_states.erase(it);
-        }
+} // namespace
+
+void plugin_state_open(lua_State *L) {
+    if (state_id(L) == 0) {
+        state_set_integer(L, "state_id", ++g_next_state_id);
     }
-    if (token != 0 && plugin_host() != nullptr) {
-        plugin_host()->release_registry(token);
-    }
+    A()._lua_newtable(L);
+    ds::core_vm::apply_game_injector_exports(L, A()._lua_gettop(L));
+    state_set_value(L, "native_exports");
 }
 
 int dispatch_after_lua_bridge(lua_State *L) {
     A()._luaL_checktype(L, 1, LUA_TTABLE);
     std::fprintf(stderr, "[plugin] state id=%u bridge\n", state_id(L));
     std::fflush(stderr);
-    A()._lua_pushvalue(L, 1);
-    state_set_value(L, "bridge_env");
-    const auto outcome = run_stage(L, ds::plugin::PluginPhase::AfterLuaBridge);
-    // (summary table: loaded ids)
     A()._lua_newtable(L);
-    int index = 1;
-    for (const auto &id : outcome.loaded) {
-        A()._lua_pushlstring(L, id.data(), id.size());
-        A()._lua_rawseti(L, -2, index++);
-    }
-    A()._lua_pushboolean(L, outcome.ok ? 1 : 0);
+    A()._lua_pushboolean(L, 1);
     A()._lua_setfield(L, -2, "ok");
+    return 1;
+}
+
+int get_native_plugin_service(lua_State *L) {
+    const char *id = A()._luaL_checkstring(L, 1);
+    if (!state_get_value(L, "native_exports")) {
+        return 0;
+    }
+    A()._lua_pushstring(L, id);
+    A()._lua_rawget(L, -2);
     return 1;
 }
 
 int dispatch_plugin_modmain(lua_State *L) {
     std::fprintf(stderr, "[plugin] state id=%u modmain\n", state_id(L));
     std::fflush(stderr);
+    A()._lua_settop(L, 2);
     if (!A()._lua_isnoneornil(L, 1)) {
         A()._luaL_checktype(L, 1, LUA_TTABLE);
         if (const char *trace = std::getenv("DS_LUAJIT_PLUGIN_TRACE");
@@ -620,59 +603,18 @@ int dispatch_plugin_modmain(lua_State *L) {
             std::fprintf(stderr, "[plugin] trace modmain owner_envs=%d\n",
                          static_cast<int>(A()._lua_objlen(L, 1)));
         }
-        A()._lua_pushvalue(L, 1);
-        state_set_value(L, "owner_envs");
     }
     if (!A()._lua_isnoneornil(L, 2)) {
         // The installer env of this state: built-in packages run their Lua faces in it
         // (their `require`/package overlay and deferred hooks live there).
         A()._luaL_checktype(L, 2, LUA_TTABLE);
-        A()._lua_pushvalue(L, 2);
-        state_set_value(L, "installer_env");
     }
-    if (!A()._lua_isnoneornil(L, 3)) {
-        // Deferred engine hooks (AddGamePostInit & co) this mod's env provides.
-        A()._luaL_checktype(L, 3, LUA_TTABLE);
-        A()._lua_pushvalue(L, 3);
-        state_set_value(L, "hooks");
-    } else if (const char *trace = std::getenv("DS_LUAJIT_PLUGIN_TRACE");
-               trace != nullptr && trace[0] == '1') {
-        std::fprintf(stderr, "[plugin] trace modmain without owner_envs\n");
-    }
-    const auto outcome = run_stage(L, ds::plugin::PluginPhase::AfterModMain);
-    A()._lua_newtable(L);
-    int index = 1;
-    for (const auto &id : outcome.loaded) {
-        A()._lua_pushlstring(L, id.data(), id.size());
-        A()._lua_rawseti(L, -2, index++);
-    }
-    A()._lua_pushboolean(L, outcome.ok ? 1 : 0);
-    A()._lua_setfield(L, -2, "ok");
-    return 1;
-}
-
-int dispatch_plugin_on_demand(lua_State *L) {
-    if (plugin_host() == nullptr) {
-        A()._lua_pushnil(L);
-        A()._lua_pushstring(L, "no_host");
-        return 2;
-    }
-    const std::uint64_t token = token_of(L);
-    // OnDemand is only meaningful after this state ran AfterModMain.
-    bool modmain_ran = false;
-    for (const auto &id : plugin_host()->order()) {
-        if (plugin_host()->registry_status(token, id, ds::plugin::PluginPhase::AfterModMain) !=
-            ds::plugin::PluginStatus::Registered) {
-            modmain_ran = true;
-            break;
-        }
-    }
-    if (!modmain_ran) {
-        A()._lua_pushnil(L);
-        A()._lua_pushstring(L, "after_mod_main_required");
-        return 2;
-    }
-    const auto outcome = run_stage(L, ds::plugin::PluginPhase::OnDemand);
+    A()._lua_pushvalue(L, 1);
+    state_set_value(L, "owner_envs");
+    A()._lua_pushvalue(L, 2);
+    state_set_value(L, "installer_env");
+    DispatchOutcome outcome;
+    run_service_lua_plugins(L, outcome);
     A()._lua_newtable(L);
     int index = 1;
     for (const auto &id : outcome.loaded) {

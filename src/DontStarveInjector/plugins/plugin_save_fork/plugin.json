@@ -1,0 +1,25 @@
+{
+  "id": "save.fork",
+  "native": {
+    "entry": "plugin_save_fork",
+    "enabled_by": "EnableForkSave",
+    "provides": [
+      { "id": "DS_LUAJIT_fork_save", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_fork_save_exit", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_fork_save_cleanup", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_fork_save_wait", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_fork_save_poll", "expose_to_lua": true }
+    ]
+  },
+  "lua": {
+    "entry": "modmain.lua",
+    "requires": [
+      "vm.luajit",
+      "DS_LUAJIT_fork_save",
+      "DS_LUAJIT_fork_save_exit",
+      "DS_LUAJIT_fork_save_cleanup",
+      "DS_LUAJIT_fork_save_wait",
+      "DS_LUAJIT_fork_save_poll"
+    ]
+  }
+}

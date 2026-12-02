@@ -19,14 +19,6 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 40
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "network.rpc"
-phases = { "EarlyNative", "AfterModMain" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-
 configuration_options = {
     {
         name = "NetworkOpt",
@@ -39,8 +31,5 @@ configuration_options = {
         default = true,
         disabled_value = false,
         disabled_by = disable_by_non_win,
-        host_gate = true,
     },
 }
-
-native = {}

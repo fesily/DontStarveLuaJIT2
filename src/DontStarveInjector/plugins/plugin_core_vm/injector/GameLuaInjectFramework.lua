@@ -2,17 +2,16 @@
     1. Inject lua text into file afterload
     2. Replace lua text
 ]]
-local spdlog, native_getenv, dispatch_after_lua_bridge = ...
+local spdlog, native_getenv, dispatch_after_lua_bridge, native_injector, dispatch_plugins = ...
 
 if jit and jit.off then
     jit.off()
 end
 
-GameLuaInjector = {
+local _M = {
     injectors = {},
     relocations = {}
 }
-local _M = GameLuaInjector
 
 function _M.inject_module_text(target_filename, afterload)
     if not _M.injectors[target_filename] then
@@ -24,6 +23,47 @@ end
 function _M.relocation_file(target_filename, new_filename)
     _M.relocations[target_filename] = new_filename
 end
+
+local installer_owner
+function _M._set_plugin_owner(owner)
+    installer_owner = owner
+end
+
+_M.inject_module_text("mods", function()
+    local manager = rawget(_G, "ModManager")
+    if type(manager) ~= "table" or type(manager.LoadMods) ~= "function" then
+        return
+    end
+    local initialize_mod_main = manager.InitializeModMain
+    manager.InitializeModMain = function(self, name, env, ...)
+        if type(env.modinfo) == "table" and env.modinfo.ds_luajit_installer == true then
+            rawset(env, "GameInjector", native_injector)
+        end
+        return initialize_mod_main(self, name, env, ...)
+    end
+    local load_mods = manager.LoadMods
+    manager.LoadMods = function(self, ...)
+        installer_owner = nil
+        load_mods(self, ...)
+        local failed = {}
+        for _, mod in ipairs(self.failedmods) do
+            failed[mod.name] = true
+        end
+        local owners = {}
+        for _, owner in ipairs(self.mods) do
+            if not failed[owner.modname] and KnownModIndex:IsModCompatibleWithMode(owner.modname) then
+                owners[owner.modname] = owner
+            end
+        end
+        if installer_owner and owners[installer_owner.modname] ~= installer_owner then
+            installer_owner = nil
+        end
+        local ok, report = pcall(dispatch_plugins, owners, installer_owner)
+        if not ok then
+            spdlog.error("[plugin] mod batch dispatch failed: " .. tostring(report))
+        end
+    end
+end)
 
 local function do_inject(injector_list, m)
     if not injector_list then
@@ -191,18 +231,10 @@ if type(os.getenv) == "nil" then
 end
 
 myenv = setmetatable({ io = myio, dofile = mydofile, spdlog = spdlog, os=os,
-    -- Both injector tables are captured by reference when this chunk runs: the host publishes
-    -- the native table before loading the framework, and this mod removes the real GLOBAL
-    -- fields while the game keeps booting, so the event scripts must not look them up later.
-    -- A table constructor is a rawset, so neither field reaches the real GLOBAL via __newindex.
-    -- Without a published native table (standalone framework) the field is nil: an event script
-    -- that needs it fails loudly instead of silently using an empty shell.
-    GameLuaInjector = _M, GameInjector = GameInjector },
+    GameLuaInjector = _M, GameInjector = native_injector },
     { __index = _G, __newindex = _G })
 
--- The state-phase dispatcher: the injector's C++ host runs every package in its
--- frozen order and calls back here for each Lua face. Registering the event here
--- (once, in myenv) keeps one entry point for both VMs.
+-- Record when the VM bridge becomes available.
 if type(dispatch_after_lua_bridge) == "function" then
     _M.register_event("after_lua_bridge", function()
         return dispatch_after_lua_bridge(myenv)
@@ -317,3 +349,5 @@ function _M.check_enable_debugger()
     end
     return true
 end
+
+return _M

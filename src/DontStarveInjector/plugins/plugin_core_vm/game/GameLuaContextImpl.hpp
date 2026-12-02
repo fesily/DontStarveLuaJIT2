@@ -175,39 +175,9 @@ struct GameLuaContextImpl : GameLuaContext {
             spdlog::info("Injector luaopen_io2");
         }
 
-        // The native table must exist before the framework chunk runs: the framework captures it
-        // by reference in the event environment it builds, and this mod clears the real GLOBAL
-        // field while the game keeps booting. One table per state: luaopen_GameInjector
-        // allocates a fresh table on every call, so a second publish would orphan the reference
-        // the framework already captured.
-        api._lua_getglobal(L, "GameInjector");
-        const bool native_published = api._lua_istable(L, -1) != 0;
-        api._lua_pop(L, 1);
-        if (!native_published) {
-            int luaopen_GameInjector(lua_State *L);
-            api._lua_pushcfunction(L, luaopen_GameInjector);
-            api._lua_pushstring(L, "GameInjector");
-            api._lua_call(L, 1, 0);
-        }
-        // Deferred code reads the native table from the private root: the hand-off clears
-        // GLOBAL.GameInjector/GameLuaInjector right after binding them into the mod env.
-        {
-            const int top = api._lua_gettop(L);
-            api.push_private_root(L);
-            api._lua_getglobal(L, "GameInjector");
-            FAST_ASSERT(api._lua_istable(L, -1) != 0);
-            api._lua_setfield(L, -2, "GameInjector");
-            api._lua_settop(L, top);
-        }
-
         do_lua_env(*this, L, "GAME_INIT");
         gameLuaInjectorFramework.init(*this, L);
-        // One registry per state: every state phase dispatches under this token, and
-        // the plan's per-owner Lua faces reuse this state's own package tables.
         ds::core_vm::detail::plugin_state_open(L);
-        // Both VM branches meet here, with the framework's myenv ready: hand the event
-        // bus the first state phase (`after_lua_bridge`), which runs package Lua faces
-        // before any DST modmain exists.
         {
             const int top = api._lua_gettop(L);
             api.push_private_root(L);
@@ -360,9 +330,6 @@ struct GameLuaContextImpl : GameLuaContext {
         HOOK_LUA_API(lua_close) + [](lua_State *L) {
             lua_event_notifyer(LUA_EVENT::close_state, L);
             spdlog::info("lua_close:{}", (void *) L);
-            // Before the state's closures go away: drop this registry's recorded
-            // phase outcomes and its token.
-            ds::core_vm::detail::plugin_state_close(L);
             (*currentCtx)->_lua_close(L);
             // The state's closures are gone with it: release their hook slots.
             (*currentCtx).cfuncHooks.drop_state(L);
@@ -374,6 +341,9 @@ struct GameLuaContextImpl : GameLuaContext {
         };
         HOOK_LUA_API(luaL_loadbuffer) + [](lua_State *L, const char *buff, size_t size, const char *name) {
             auto &ctx = *currentCtx;
+            if (name == "@scripts/worldgen_main.lua"sv) {
+                ctx.install_injector_file_hooks(L);
+            }
             if (name == "@scripts/main.lua"sv) {
                 ctx.install_injector_file_hooks(L);
                 int top = ctx->_lua_gettop(L);
@@ -383,7 +353,22 @@ struct GameLuaContextImpl : GameLuaContext {
                     return ctx->_luaL_loadbuffer(L, buff, size, name);
                 }
                 // Keep original chunk name; do not use new_buffer.c_str() as name.
-                return ctx->_luaL_loadbuffer(L, new_buffer.c_str(), new_buffer.size(), name);
+                const int status = ctx->_luaL_loadbuffer(L, new_buffer.c_str(), new_buffer.size(), name);
+                if (status != 0) {
+                    return status;
+                }
+                ctx->push_game_injector(L);
+                ctx->_lua_pushcclosure(L, +[](lua_State *state) -> int {
+                    auto &api = GetGameLuaContext().api;
+                    const int nargs = api._lua_gettop(state);
+                    api._lua_pushvalue(state, lua_upvalueindex(1));
+                    api._lua_insert(state, 1);
+                    api._lua_pushvalue(state, lua_upvalueindex(2));
+                    api._lua_insert(state, 2);
+                    api._lua_call(state, nargs + 1, LUA_MULTRET);
+                    return api._lua_gettop(state);
+                }, 2);
+                return 0;
             }
             return ctx->_luaL_loadbuffer(L, buff, size, name);
         };

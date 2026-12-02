@@ -12,7 +12,6 @@
 #include "core/PluginHost.hpp"
 #include "core/PluginPackages.hpp"
 #include "core/PluginPath.hpp"
-#include "core/ExternalPluginDiscovery.hpp"
 #include "core/PluginConfigBridge.hpp"
 #include "config/ConfigSchema.hpp"
 #include "config/ResolvedConfig.hpp"
@@ -191,8 +190,6 @@ namespace {
         if (!line.empty()) spdlog::info("[mimalloc] {}", line);
     }
 
-    // Process-wide plugin plan. The host owns the order; the loader only maps modules
-    // when the host reaches a package's first native phase.
     ds::plugin::PluginHost &plugin_host() {
         static ds::plugin::PluginHost host;
         return host;
@@ -201,14 +198,6 @@ namespace {
     ds::plugin::DynamicPluginLoader &plugin_loader() {
         static ds::plugin::DynamicPluginLoader loader;
         return loader;
-    }
-
-    bool native_module_loader_bridge(ds::plugin::PluginHost &host,
-                                     const std::filesystem::path &module,
-                                     std::string_view stem,
-                                     const ds::plugin::PluginManifest &manifest, bool external,
-                                     std::string *reason) {
-        return plugin_loader().load_module_path(host, module, stem, manifest, external, reason);
     }
 
     // DS_ALLOC_SHIM_STATS: own/foreign counters plus the allocator's own stats.
@@ -394,12 +383,11 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
     }
     LoadGameModConfig();
 
-    // The package plan, phase 1: every installed built-in package is parsed once —
-    // its own modinfo.lua owns identity, phases, ordering, options and predicates —
-    // and the cascade schema is complete before anything is mapped.
+    // Discover deployed packages and assemble their option schema before mapping modules.
     static const ds::plugin::PluginPackageScan g_package_scan =
         ds::plugin::scan_builtin_plugin_packages();
-    static ds::plugin::ConfigSchemaRegistry g_option_schema = [] {
+    std::vector<const ds::plugin::PluginPackage *> accepted_packages;
+    const auto option_schema = [&] {
         using namespace ds::plugin;
         const ConfigSchemaRegistry preset = BuildCascadeSchema();
         ConfigSchemaRegistry schema = preset;
@@ -417,14 +405,16 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
                              conflict);
                 std::fprintf(stderr, "[plugin-package] %s schema rejected: %s\n",
                              package.stem.c_str(), conflict.c_str());
+            } else {
+                accepted_packages.push_back(&package);
             }
         }
         return schema;
     }();
 
     // CF-S4: the cascade resolves against the complete schema (preset + packages).
-    ds::config::refresh_cascade_for_plugins(g_option_schema);
-    for (auto *e : g_option_schema.all()) {
+    ds::config::refresh_cascade_for_plugins(option_schema);
+    for (auto *e : option_schema.all()) {
         const char *type_name = "None";
         switch (e->type) {
         case ds::plugin::ConfigValueType::Bool:
@@ -445,15 +435,12 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         std::fprintf(stderr, "option schema: %s type=%s\n", e->key.c_str(), type_name);
     }
 
-    // The plan, phase 2: register every package. Built-in packages share this
-    // installation's resolved configuration; an external pack keeps its own owner's
-    // view, so the same option name means different things to different owners.
+    // Deployed Native packages use this installation's resolved mod configuration.
     {
         using namespace ds::plugin;
         auto &host = plugin_host();
         auto &loader = plugin_loader();
         loader.prepare_startup();
-        host.set_native_module_loader(&native_module_loader_bridge);
         host.set_provider_sink([](const ds::sig::ProviderV1 *provider) {
             std::string detail;
             if (!ds::sig::add_provider(provider, &detail)) {
@@ -464,9 +451,10 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
 
         ConfigView plugin_cfg;
         if (auto *rc = ds::config::current()) {
-            plugin_cfg = BuildConfigView(g_option_schema, rc->view);
+            plugin_cfg = BuildConfigView(option_schema, rc->view);
         }
-        for (const auto &package : g_package_scan.packages) {
+        for (const auto *candidate : accepted_packages) {
+            const auto &package = *candidate;
             PluginPackageSpec spec;
             spec.info = package.info;
             spec.root = package.root;
@@ -481,33 +469,6 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
             }
         }
 
-        std::filesystem::path this_mod_root;
-        if (const auto roots = default_plugin_search_dirs(); !roots.empty()) {
-            this_mod_root = mod_root_from_plugins_dir(roots.front());
-        }
-        const auto external = discover_enabled_external_plugins(isClient, this_mod_root);
-        for (const auto &line : external.skipped) {
-            spdlog::warn("external plugin skipped: {}", line);
-        }
-        for (const auto &candidate : external.candidates) {
-            PluginPackageSpec spec;
-            spec.info = candidate.info;
-            spec.root = std::filesystem::path(candidate.root);
-            spec.stem = candidate.stem;
-            spec.owner_modname = candidate.modname;
-            spec.module = candidate.module;
-            spec.lua_entry = candidate.lua_entry;
-            spec.config = candidate.config;
-            spec.external = true;
-            spec.root_id = candidate.root_id;
-            spec.modinfo_bytes = candidate.modinfo_bytes;
-            if (!host.register_package(std::move(spec))) {
-                spdlog::warn("external plugin not registered: {}", candidate.modname);
-                std::fprintf(stderr, "[plugin-package] external not registered: %s\n",
-                             candidate.modname.c_str());
-            }
-        }
-
         // The VM's lj_ds_puc_dump slot is filled by core.vm (jit/jit_gen) from this
         // service, so it must be published before any plugin module is initialized:
         // a missing service is a hard failure for the mod dump path, not a silent
@@ -516,38 +477,19 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
             spdlog::error("cannot register service ds_lua_puc51_dump (PUC 5.1 mod string.dump unavailable)");
         }
 
-        // core.vm is the one module mapped before the plan is gated: its VM replacement
-        // decides `has_luajit` and the client/server profile. Its `IPlugin::load` still
-        // runs once in the shared EarlyNative pass.
         void *core_vm_handle = nullptr;
-        const auto core_package = host.package("core.vm");
-        if (core_package.has_value() && !core_package->module.empty() &&
-            core_package->info.native.has_value()) {
-            std::string reason;
-            if (!loader.load_module_path(host, core_package->module, core_package->stem,
-                                         *core_package->info.native, false, &reason,
-                                         &core_vm_handle)) {
-                spdlog::error("core.vm module not loaded: {}", reason);
-                std::fprintf(stderr, "[core.vm] module not loaded: %s\n", reason.c_str());
-            }
-        }
-        const auto run_fn = ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle);
+        (void)host.activate_native(isClient, [&](const PluginPackageSpec &spec, std::string &error) {
+            return loader.load_module_path(host, spec, &error,
+                spec.info.plugin_id == "core.vm" ? &core_vm_handle : nullptr);
+        });
+
+        const auto run_fn = host.status("core.vm") == PluginStatus::Loaded
+            ? ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle)
+            : nullptr;
         ds::core_vm::BootstrapArgs args{};
         args.is_client = isClient;
-        args.lua_module_base = 0;
-        args.main_path = nullptr;
-        const auto vm = ds::core_vm::ForceRunSignatureAndReplace(args, run_fn);
-        const bool plugins_have_luajit = vm == ds::core_vm::BootstrapVm::LuaJit;
-
-        // One process order, frozen here from the startup role facts.
-        host.resolve_startup(isClient,
-#if defined(_WIN32)
-                             true,
-#else
-                             false,
-#endif
-                             plugins_have_luajit);
-        (void)host.activate_native(PluginPhase::EarlyNative);
+        args.plugin_host = &host;
+        (void)ds::core_vm::ForceRunSignatureAndReplace(args, run_fn);
     }
 
 #ifndef _WIN32

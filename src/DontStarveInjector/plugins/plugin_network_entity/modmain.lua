@@ -28,22 +28,13 @@ if get_config("NetworkOptEntity") == false then
     return
 end
 
-local injector = ctx and ctx.injector
-if not injector then
-    return
-end
--- Same dynamic module as network.rpc: without it the first networked
--- prefab would call a nil export and abort world start.
-if type(injector.DS_LUAJIT_EntityNetWorkExtension_Register) ~= "function" then
-    print("[luajit][plugin] network.entity: DS_LUAJIT_EntityNetWorkExtension_Register missing (native plugin_network_rpc not loaded); SpawnPrefab wrap skipped")
-    return
-end
+local register_entity = ctx.services:get("network.rpc.register_entity")
 
-local old_SpawnPrefab = SpawnPrefab
-function SpawnPrefab(...)
+local old_SpawnPrefab = GLOBAL.SpawnPrefab
+function GLOBAL.SpawnPrefab(...)
     local inst = old_SpawnPrefab(...)
     if inst and inst.Network and not inst.NetworkExtension then
-        inst.NetworkExtension = injector.DS_LUAJIT_EntityNetWorkExtension_Register(
+        inst.NetworkExtension = register_entity(
             inst.Network,
             inst.Network:GetNetworkID()
         )

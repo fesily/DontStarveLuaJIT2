@@ -64,31 +64,16 @@ RunSigReplaceFn run_signature_and_replace_from_handle(void *handle) {
     return reinterpret_cast<RunSigReplaceFn>(lookup_symbol(handle, kRunExportName));
 }
 
-bool vm_bootstrap_disabled(bool is_client) {
-    if (is_client) {
-        return false;
-    }
-    if (const char *env = std::getenv("DS_LUAJIT_FORCE_DISABLE_VM"); env && env[0] == '1') {
-        std::fprintf(stderr,
-                     "[core.vm] Lua VM path disabled — skipping signature/replace; native "
-                     "plugins continue\n");
-        return true;
-    }
-    (void)ds::config::ensure_resolved();
-    if (auto *rc = ds::config::current()) {
-        if (ds::core_vm::disable_jit_when_server(*rc)) {
-            std::fprintf(stderr,
-                         "[core.vm] Lua VM path disabled — skipping signature/replace; native "
-                         "plugins continue\n");
-            return true;
-        }
-    }
-    return false;
-}
-
 BootstrapVm ForceRunSignatureAndReplace(const BootstrapArgs &args, RunSigReplaceFn fn) {
-    if (vm_bootstrap_disabled(args.is_client)) {
-        return BootstrapVm::Unavailable;
+    auto vm_args = args;
+    if (!args.is_client) {
+        if (const char *env = std::getenv("DS_LUAJIT_FORCE_DISABLE_VM"); env && env[0] == '1') {
+            return BootstrapVm::Unavailable;
+        }
+        (void)ds::config::ensure_resolved();
+        if (const auto *rc = ds::config::current()) {
+            vm_args.use_game_vm |= ds::core_vm::disable_jit_when_server(*rc);
+        }
     }
     if (const char *env = std::getenv("DS_LUAJIT_FORCE_NO_CORE_VM"); env && env[0] == '1') {
         std::fprintf(stderr,
@@ -103,7 +88,7 @@ BootstrapVm ForceRunSignatureAndReplace(const BootstrapArgs &args, RunSigReplace
 
     std::fprintf(stderr, "[core.vm] force-running signature + ReplaceLuaModule\n");
     std::fflush(stderr);
-    const BootstrapVm vm = fn(&args);
+    const BootstrapVm vm = fn(&vm_args);
     if (vm == BootstrapVm::Unavailable) {
         // Soft miss inside the plugin (e.g. no luamodule base).
         std::fprintf(stderr,

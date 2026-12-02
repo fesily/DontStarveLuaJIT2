@@ -20,18 +20,14 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 35
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "render.shadow"
-phases = { "EarlyNative", "AfterModMain" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
--- Client-only: the sun model drives client rendering; the module ships win64 only.
-requires = { is_client = true }
--- Native OptionRuleKind is AlwaysOn; no host_gate (widgets display-only).
-
 configuration_options = {
+    {
+        name = "EnableShadowNative",
+        label = translate({ en = "Enable shadow plugin", zh = "启用阴影插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "ShadowSunDrive",
         label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
@@ -80,6 +76,3 @@ configuration_options = {
         default = "north",
     },
 }
-
-
-native = {}

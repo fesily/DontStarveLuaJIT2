@@ -33,19 +33,19 @@ namespace ModConfigurationOptions {
 using namespace std::string_view_literals;
 ]]
 
-for index, configuration_option in ipairs(configuration_options) do
+local function emit_option(index, configuration_option)
     if type(configuration_option) ~= "table" then
         print("Invalid configuration option at index " .. index .. ": not a table")
-        goto continue
+        return
     end
 
     if configuration_option.name == nil or configuration_option.label == nil or configuration_option.options == nil or configuration_option.default == nil then
         print("Invalid configuration option at index " .. index .. ": missing required fields")
-        goto continue
+        return
     end
 
     if configuration_option.section_start == true then
-        goto continue
+        return
     end
 
     print("Configuration Option " .. index .. ":")
@@ -103,7 +103,10 @@ for index, configuration_option in ipairs(configuration_options) do
     local option_context = ([[constexpr ModConfigurationOption<%s,%d> %s = {"%s", %s, %s};]]):format(cpp_data_type, cpp_data_N,
         cpp_data_Name, cpp_data_Name, cast_to_cpp_string(configuration_option.default), options_string)
     context = context .. "\n" .. option_context
-    ::continue::
+end
+
+for index, configuration_option in ipairs(configuration_options) do
+    emit_option(index, configuration_option)
 end
 
 context = context .. "\n};\n\n"

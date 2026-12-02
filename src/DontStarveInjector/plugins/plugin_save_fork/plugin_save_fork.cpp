@@ -1,36 +1,4 @@
-// plugin_save_fork — dynamic EarlyNative face of save.fork
-// Lua face: plugins/plugin_save_fork/ (modinfo + modmain + scripts/fork_save).
-// Native APIs: DS_LUAJIT_fork_save / exit / cleanup / wait / poll.
-#include "core/PluginModuleAbi.hpp"
-#include "core/PluginHost.hpp"
-#include "core/GameInjectorLuaBind.hpp"
-#include "core/PluginTypes.hpp"
-#include "config/ConfigSource.hpp"
-#include "ForkSaveOptionKeys.hpp"
-
-#include "core/PluginServices.hpp"
-
-#include <cstdio>
-
-namespace {
-
-using namespace ds::plugin;
-
-struct SaveForkPlugin final : IPlugin {
-
-    void load(PluginContext &) override {
-        // No eager hooks — APIs are called from Lua scripts/fork_save.lua.
-        std::fprintf(stderr, "[plugin_save_fork] native fork_save APIs ready\n");
-    }
-
-    void unload(PluginContext &) override {
-        // Sticky for process lifetime.
-    }
-};
-
-SaveForkPlugin g_save_fork;
-
-} // namespace
+#include "core/PluginSdkBindings.hpp"
 
 extern "C" const char *DS_LUAJIT_fork_save();
 extern "C" void DS_LUAJIT_fork_save_exit();
@@ -38,20 +6,12 @@ extern "C" void DS_LUAJIT_fork_save_cleanup();
 extern "C" void DS_LUAJIT_fork_save_wait();
 extern "C" const char *DS_LUAJIT_fork_save_poll();
 
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
-}
-
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    (void) host->register_game_injector_export("DS_LUAJIT_fork_save", &DS_LUAJIT_fork_save);
-    (void) host->register_game_injector_export("DS_LUAJIT_fork_save_exit", &DS_LUAJIT_fork_save_exit);
-    (void) host->register_game_injector_export("DS_LUAJIT_fork_save_cleanup", &DS_LUAJIT_fork_save_cleanup);
-    (void) host->register_game_injector_export("DS_LUAJIT_fork_save_wait", &DS_LUAJIT_fork_save_wait);
-    (void) host->register_game_injector_export("DS_LUAJIT_fork_save_poll", &DS_LUAJIT_fork_save_poll);
-    host->register_plugin(&g_save_fork);
-    std::fprintf(stderr, "[plugin_save_fork] module init registered save.fork\n");
-    return true;
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    using namespace ds::plugin::sdk;
+    return provide(*sdk, "DS_LUAJIT_fork_save", &DS_LUAJIT_fork_save) &&
+           provide(*sdk, "DS_LUAJIT_fork_save_exit", &DS_LUAJIT_fork_save_exit) &&
+           provide(*sdk, "DS_LUAJIT_fork_save_cleanup", &DS_LUAJIT_fork_save_cleanup) &&
+           provide(*sdk, "DS_LUAJIT_fork_save_wait", &DS_LUAJIT_fork_save_wait) &&
+           provide(*sdk, "DS_LUAJIT_fork_save_poll", &DS_LUAJIT_fork_save_poll) &&
+           sdk->set_start(sdk->context, &start_ready, nullptr);
 }

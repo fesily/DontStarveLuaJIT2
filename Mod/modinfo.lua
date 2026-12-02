@@ -229,6 +229,13 @@ configuration_options = {
     -- BEGIN GENERATED PLUGIN OPTIONS
     AddSection("Debug Profiler"),
     {
+        name = "EnableProfilerNative",
+        label = translate({ en = "Enable profiler plugin", zh = "启用性能分析插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
+    {
         name = "DisableForceFullGC",
         label = translate({ en = "GC Incremental Only", zh = "禁用强制完全gc,仅gc小部分" }),
         hover = translate({ en = "Enabling this feature will result in a larger memory footprint, and will alleviate occasional lagging issues", zh = "启用该选项会导致更大的内存占用,将缓解偶发卡顿问题" }),
@@ -271,6 +278,13 @@ configuration_options = {
         host_gate = "any_of",
     },
     AddSection("Render Shadow (Sun Drive)"),
+    {
+        name = "EnableShadowNative",
+        label = translate({ en = "Enable shadow plugin", zh = "启用阴影插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "ShadowSunDrive",
         label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
@@ -332,7 +346,6 @@ configuration_options = {
         default = true,
         disabled_by = disable_by_non_win,
         disabled_value = false,
-        host_gate = true,
     },
     AddSection("Network RPC"),
     {
@@ -343,7 +356,6 @@ configuration_options = {
         default = true,
         disabled_by = disable_by_non_win,
         disabled_value = false,
-        host_gate = true,
     },
     AddSection("Network Stats"),
     {
@@ -358,6 +370,13 @@ configuration_options = {
         host_gate = true,
     },
     AddSection("FPS Render"),
+    {
+        name = "EnableRenderFps",
+        label = translate({ en = "Enable render FPS plugin", zh = "启用渲染帧率插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "TargetRenderFPS",
         label = translate({ en = "Render FPS", zh = "渲染帧率" }),
@@ -415,3 +434,4 @@ configuration_options = {
     -- END GENERATED PLUGIN OPTIONS
 }
 --restart_required = true
+ds_luajit_installer = true

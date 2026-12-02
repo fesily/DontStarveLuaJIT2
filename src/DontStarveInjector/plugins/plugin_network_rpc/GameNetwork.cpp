@@ -1,7 +1,6 @@
 #include "core/PluginServices.hpp"
 #include "gum_plugin_export.hpp"
 #include "GameNetwork.hpp"
-#include "core/GameInjectorLuaBind.hpp"
 #include "frida-gum.h"
 #include "util/frida_gum_interceptor.hpp"
 #include "config/InjectorHostConfig.hpp"
@@ -14,6 +13,7 @@
 #include <slikenet/ReplicaManager3.h>
 #include <optional>
 #include <memory_resource>
+#include <cstdlib>
 struct EntityNetWorkExtension {
     static constexpr auto vtb_length = 41;
     static constexpr auto vtb_guard = 8;
@@ -278,7 +278,7 @@ namespace SLNet {
     };
 }// namespace SLNet
 
-DONTSTARVEINJECTOR_GAME_API void GameNetWorkHookRpc4() {
+NetworkRpcStart GameNetWorkHookRpc4() {
 #ifdef _WIN32
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
     // Definitions live in NetworkRpcSignatures.cpp; this function only installs
@@ -288,27 +288,27 @@ DONTSTARVEINJECTOR_GAME_API void GameNetWorkHookRpc4() {
     ds::sig::ResolveReport component_serialize{};
     ds::sig::ResolveReport ordered_streams{};
     ds::sig::ResolveReport component_ctor{};
-    const bool has_rpc4 = ds::sig::host_resolve("network.rpc.rpc4_signal", &rpc4_signal) && rpc4_signal.target_va != 0;
-    const bool has_serialize = ds::sig::host_resolve("network.rpc.component_serialize", &component_serialize) &&
-                               component_serialize.target_va != 0;
-    const bool has_ordered_streams = ds::sig::host_resolve("network.rpc.ordered_streams", &ordered_streams) &&
-                                     ordered_streams.target_va != 0;
-    const bool has_component_ctor = ds::sig::host_resolve("network.rpc.component_ctor", &component_ctor) &&
-                                    component_ctor.target_va != 0;
-
-    if (has_rpc4) {
-        auto listener = gum_make_probe_listener(+[](GumInvocationContext *context, gpointer user_data) { ResetNextRpcInfo(context); }, nullptr, nullptr);
-        ds::gum::attach(interceptor, (uint8_t *) rpc4_signal.target_va, listener);
-    } else {
-        spdlog::warn("[network.rpc] RPC4::Signal probe not installed — per-RPC channel/priority reset is off "
-                     "(see the [signature] MISS audit line)");
+    const auto resolve_unique = [](const char *name, ds::sig::ResolveReport &result) {
+        if (ds::sig::host_resolve_hook(name, &result)) {
+            return true;
+        }
+        spdlog::error("[network.rpc] required signature {} has {} matches: {}",
+                      name, result.raw_hit_count, result.detail);
+        return false;
+    };
+    const bool has_rpc4 = resolve_unique("network.rpc.rpc4_signal", rpc4_signal);
+    const bool has_serialize = resolve_unique("network.rpc.component_serialize", component_serialize);
+    const bool has_ordered_streams = resolve_unique("network.rpc.ordered_streams", ordered_streams);
+    const bool has_component_ctor = resolve_unique("network.rpc.component_ctor", component_ctor);
+    if (!(has_rpc4 && has_serialize && has_ordered_streams && has_component_ctor) ||
+        !EntityNetWorkExtension::initialize_virtual_table((void *) component_ctor.target_va)) {
+        return NetworkRpcStart::Failed;
     }
 
-    // All three gates were scanned before deciding (see the audit line above), so a
-    // single stale literal names itself instead of short-circuiting the others.
-    if (has_serialize && has_ordered_streams && has_component_ctor) {
-        if (EntityNetWorkExtension::initialize_virtual_table((void *) component_ctor.target_va)) {
-            auto listener = gum_make_probe_listener(+[](GumInvocationContext *context, gpointer user_data) {
+    auto reset_listener = gum_make_probe_listener(
+        +[](GumInvocationContext *context, gpointer) { ResetNextRpcInfo(context); }, nullptr, nullptr);
+    auto serialize_listener = gum_make_probe_listener(
+        +[](GumInvocationContext *context, gpointer) {
             // TODO: check this entity is player entity 
             // rdi + 134 reliability
             // rdi + 135 channel
@@ -326,21 +326,36 @@ DONTSTARVEINJECTOR_GAME_API void GameNetWorkHookRpc4() {
             if (entityNetworkExtensionVal) {
                 assert(sp->pro->sendReceipt == 0);
                 sp->pro->orderingChannel = entityNetworkExtensionVal->channel;
-            } }, nullptr, nullptr);
-            ds::gum::attach(interceptor, (uint8_t *) component_serialize.target_va, listener);
-        }
-    } else {
-        spdlog::warn("[network.rpc] entity-channel hooks skipped (serialize={} ordered_streams={} component_ctor={}) "
-                     "— see the [signature] MISS audit line for the failing pattern",
-                     has_serialize, has_ordered_streams, has_component_ctor);
+            }
+        }, nullptr, nullptr);
+    const auto reset_result = ds::gum::attach(interceptor, (void *) rpc4_signal.target_va, reset_listener);
+    g_object_unref(reset_listener);
+    if (reset_result != GUM_ATTACH_OK) {
+        g_object_unref(serialize_listener);
+        spdlog::error("[network.rpc] RPC4::Signal hook attachment failed ({})", int(reset_result));
+        return NetworkRpcStart::Failed;
     }
+    const auto serialize_result =
+        ds::gum::attach(interceptor, (void *) component_serialize.target_va, serialize_listener);
+    g_object_unref(serialize_listener);
+    if (serialize_result != GUM_ATTACH_OK) {
+        spdlog::error("[network.rpc] entity serialization hook attachment failed ({}) after RPC4::Signal",
+                      int(serialize_result));
+        return NetworkRpcStart::FailedPartial;
+    }
+    return NetworkRpcStart::Started;
+#else
+    return NetworkRpcStart::Failed;
 #endif
 }
 
-void RegisterNetworkRpcHostServices(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return;
-    }
-    (void) host->register_game_injector_export("DS_LUAJIT_EntityNetWorkExtension_Register", &DS_LUAJIT_EntityNetWorkExtension_Register);
-    (void) host->register_game_injector_export("DS_LUAJIT_SetNextRpcInfo", &DS_LUAJIT_SetNextRpcInfo_C);
+bool RegisterNetworkRpcHostServices(const ds_plugin_registration_v1 &registration) {
+    constexpr uint8_t entity_types[] = {DS_PLUGIN_USERDATA, DS_PLUGIN_USERDATA, DS_PLUGIN_I64};
+    constexpr uint8_t rpc_types[] = {DS_PLUGIN_VOID, DS_PLUGIN_OPTIONAL_I32,
+                                     DS_PLUGIN_OPTIONAL_I32, DS_PLUGIN_OPTIONAL_I32};
+    return registration.provide(registration.context, "network.rpc.register_entity", entity_types,
+                                sizeof(entity_types),
+                                reinterpret_cast<void *>(&DS_LUAJIT_EntityNetWorkExtension_Register)) &&
+           registration.provide(registration.context, "network.rpc.set_next_info", rpc_types,
+                                sizeof(rpc_types), reinterpret_cast<void *>(&DS_LUAJIT_SetNextRpcInfo_C));
 }

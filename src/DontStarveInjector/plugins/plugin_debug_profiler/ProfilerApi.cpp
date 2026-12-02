@@ -6,6 +6,8 @@
 #include "core/SignatureResolveApi.hpp"
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <frida-gum.h>
 #include "util/frida_gum_interceptor.hpp"
 
@@ -29,34 +31,28 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_replace_profiler_api() {
     ds::sig::ResolveReport push{};
     ds::sig::ResolveReport pop{};
     ds::sig::ResolveReport singleton{};
-    const bool has_push = ds::sig::host_resolve("debug.profiler.push", &push) && push.target_va != 0;
-    const bool has_pop = ds::sig::host_resolve("debug.profiler.pop", &pop) && pop.target_va != 0;
+    const bool has_push = ds::sig::host_resolve_hook("debug.profiler.push", &push);
+    const bool has_pop = ds::sig::host_resolve_hook("debug.profiler.pop", &pop);
 #ifdef __linux__
-    const bool has_singleton =
-            ds::sig::host_resolve("debug.profiler.push_singleton", &singleton) && singleton.target_va != 0;
-    if (!has_singleton) {
+    if (!ds::sig::host_resolve_hook("debug.profiler.push_singleton", &singleton)) {
         return 0;
     }
-#else
-    const bool has_singleton = false;
 #endif
     if (!has_push || !has_pop) {
         return 0;
     }
-    const bool push_ok = Hook((uint8_t *) push.target_va, (uint8_t *) hook_profiler_push);
-#ifdef __linux__
-    const bool singleton_ok = Hook((uint8_t *) singleton.target_va, (uint8_t *) hook_profiler_push);
-#else
-    const bool singleton_ok = true;
-#endif
-    const bool pop_ok = Hook((uint8_t *) pop.target_va, (uint8_t *) ProfilerHooker::hook_profiler_pop);
-    if (!push_ok || !singleton_ok || !pop_ok) {
-        if (push_ok) ResetHook((uint8_t *) push.target_va);
-#ifdef __linux__
-        if (singleton_ok) ResetHook((uint8_t *) singleton.target_va);
-#endif
-        if (pop_ok) ResetHook((uint8_t *) pop.target_va);
+    if (!Hook((uint8_t *) push.target_va, (uint8_t *) hook_profiler_push)) {
         return 0;
+    }
+#ifdef __linux__
+    if (!Hook((uint8_t *) singleton.target_va, (uint8_t *) hook_profiler_push)) {
+        std::fprintf(stderr, "[debug.profiler] fatal: push_singleton hook failed after push\n");
+        std::exit(EXIT_FAILURE);
+    }
+#endif
+    if (!Hook((uint8_t *) pop.target_va, (uint8_t *) ProfilerHooker::hook_profiler_pop)) {
+        std::fprintf(stderr, "[debug.profiler] fatal: pop hook failed after push\n");
+        std::exit(EXIT_FAILURE);
     }
 #ifdef profiler_lua_gc
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();

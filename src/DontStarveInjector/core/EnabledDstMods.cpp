@@ -251,17 +251,15 @@ DstModRoots default_dst_mod_roots(bool is_client) {
             start = end + 1;
         }
     }
-    if (is_client) {
-        push_unique(roots.workshop_roots, util::workshop_content_root());
-    } else {
+    if (const auto &active = ds::sdk::steam::GetWorkshopDirectory()) {
+        push_unique(roots.workshop_roots, *active);
+    }
+    if (!is_client) {
         const auto game_info = GetServerGameInfo();
         if (!roots.game_install.empty()) {
             push_unique(roots.workshop_roots,
                         roots.game_install / "ugc_mods" / game_info.cluster_name /
                             game_info.shared_name / "content" / "322330");
-        }
-        if (const auto &captured = ds::sdk::steam::GetWorkshopDirectory()) {
-            push_unique(roots.workshop_roots, *captured);
         }
     }
     return roots;
@@ -282,37 +280,22 @@ std::filesystem::path resolve_dst_mod_root(const std::string &mod_name,
     }
 
     if (is_workshop_name(mod_name)) {
-        const std::string id = mod_name.substr(std::string("workshop-").size());
-        std::vector<std::filesystem::path> found;
-        const auto add_unique = [&found](const std::filesystem::path &candidate) {
-            const auto canonical = canonical_directory(candidate);
-            if (canonical.empty()) {
-                return;
-            }
-            for (const auto &existing : found) {
-                if (existing == canonical) {
-                    return;
-                }
-            }
-            found.push_back(canonical);
-        };
-        // Steam and kLei content roots name the item by its numeric id; a local
-        // mods entry keeps the "workshop-<id>" name (link or copy).
-        for (const auto &workshop_root : roots.workshop_roots) {
-            add_unique(workshop_root / id);
-            add_unique(workshop_root / mod_name);
-        }
+        // Match the engine's mod file lookup, which uses a local Workshop copy
+        // when present before consulting the active UGC directory.
         if (!roots.local_mods.empty()) {
-            add_unique(roots.local_mods / mod_name);
-        }
-        if (found.size() == 1) {
-            return found.front();
-        }
-        if (found.size() > 1) {
-            if (reason != nullptr) {
-                *reason = "ambiguous_root";
+            auto local = canonical_directory(roots.local_mods / mod_name);
+            if (!local.empty()) {
+                return local;
             }
-            return {};
+        }
+        const std::string id = mod_name.substr(std::string("workshop-").size());
+        for (const auto &workshop_root : roots.workshop_roots) {
+            if (auto numeric = canonical_directory(workshop_root / id); !numeric.empty()) {
+                return numeric;
+            }
+            if (auto named = canonical_directory(workshop_root / mod_name); !named.empty()) {
+                return named;
+            }
         }
         if (reason != nullptr) {
             *reason = "no_root";

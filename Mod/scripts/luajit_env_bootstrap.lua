@@ -48,9 +48,6 @@ _G.rawset(GameInjector, "GetFunctionEnvironment", nil)
 
 -- The two injector tables are bound into this mod's env by the native entry; the real globals
 -- must not offer them to any other mod.
-_G.rawset(_G, "GameInjector", nil)
-_G.rawset(_G, "GameLuaInjector", nil)
-
 return {
 	manager = manager,
 	root = private_root,

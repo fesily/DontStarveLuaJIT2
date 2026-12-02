@@ -1,53 +1,17 @@
-// plugin_fps_render — native face of fps.render (independent of network.tick).
-// Lua face: plugins/plugin_fps_render/ (modinfo + modmain).
-#include "core/PluginModuleAbi.hpp"
+#include "core/PluginSdkBindings.hpp"
 #include "FpsSignatures.hpp"
-#include "core/SignatureProviderRegistration.hpp"
-#include "core/PluginHost.hpp"
-#include "core/GameInjectorLuaBind.hpp"
-#include "core/PluginTypes.hpp"
-#include "core/PluginServices.hpp"
-#include "config/ConfigSchema.hpp"
-#include "FpsOptionKeys.hpp"
-#include "config/InjectorHostConfig.hpp"
-
-#include <cstdio>
-
-namespace {
-
-using namespace ds::plugin;
-using ds::config::keys::kTargetRenderFPS;
-
-struct FpsRenderPlugin final : IPlugin {
-    void load(PluginContext &) override {
-        std::fprintf(stderr, "[plugin_fps_render] fps.render APIs ready\n");
-    }
-    void unload(PluginContext &) override {}
-};
-
-FpsRenderPlugin g_plugin;
-
-} // namespace
 
 extern "C" int DS_LUAJIT_set_target_fps(int fps, int tt);
-extern "C" float DS_LUAJIT_get_frame_time_s(void);
+extern "C" float DS_LUAJIT_get_frame_time_s();
 
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
-}
-
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    // Cross-plugin: debug.profiler requests frame time (typed service).
-    (void) host->register_service("DS_LUAJIT_get_frame_time_s", &DS_LUAJIT_get_frame_time_s);
-    (void) host->register_game_injector_export("DS_LUAJIT_set_target_fps", &DS_LUAJIT_set_target_fps);
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    using namespace ds::plugin::sdk;
 #if defined(DS_SIG_HAVE_FPS_RENDER)
-    (void) ds::sig::register_provider_with_host(host, ds::fps_render::signature_provider(),
-                                               "plugin_fps_render");
+    if (!add_signatures(*sdk, ds::fps_render::signature_provider())) {
+        return 0;
+    }
 #endif
-    host->register_plugin(&g_plugin);
-    std::fprintf(stderr, "[plugin_fps_render] module init registered fps.render\n");
-    return true;
+    return provide(*sdk, "DS_LUAJIT_get_frame_time_s", &DS_LUAJIT_get_frame_time_s) &&
+           provide(*sdk, "DS_LUAJIT_set_target_fps", &DS_LUAJIT_set_target_fps) &&
+           sdk->set_start(sdk->context, &start_ready, nullptr);
 }

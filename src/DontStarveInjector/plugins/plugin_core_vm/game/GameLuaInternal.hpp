@@ -18,6 +18,8 @@ GameLuaContextImpl *GetContextForType(GameLuaType type);
 const char *GetDefaultModuleName(GameLuaType type);
 
 // VM switch / lifecycle (definitions in game/VmSwitch.cpp)
+void PinGameVm();
+bool CanSwitchVm();
 void RequestVmType(GameLuaType type, const char *moduleName, std::string_view reason);
 bool ReinitializeCurrentVm(std::string_view reason);
 void ApplyVmType(GameLuaType type, const std::optional<std::string> &moduleName, std::string_view reason);

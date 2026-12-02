@@ -1,0 +1,7 @@
+{
+  "id": "network.entity",
+  "lua": {
+    "entry": "modmain.lua",
+    "requires": ["network.rpc.register_entity"]
+  }
+}

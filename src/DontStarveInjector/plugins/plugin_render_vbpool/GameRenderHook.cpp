@@ -10,6 +10,8 @@
 #include <spdlog/spdlog.h>
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -64,7 +66,7 @@ static uintptr_t g_batcher_flush = 0;
 // One entry through the shared registry; 0 means "not resolved here".
 static uintptr_t resolve_entry_address(const char *name) {
     ds::sig::ResolveReport report{};
-    if (!ds::sig::host_resolve(name, &report) || report.target_va == 0) {
+    if (!ds::sig::host_resolve_hook(name, &report)) {
         return 0;
     }
     return static_cast<uintptr_t>(report.target_va);
@@ -253,56 +255,40 @@ static bool installPoolHooks() {
 #else
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
 
-    bool initOk = false;
-    bool dtorOk = false;
-
-    // Install order is a dependency: Init, then dtor, then Flush (see the caller).
     g_hwbuffer_init = resolve_entry_address("render.vbpool.hwbuffer_init");
     g_hwbuffer_dtor = resolve_entry_address("render.vbpool.hwbuffer_dtor");
-
-    if (g_hwbuffer_init != 0) {
-        auto r = ds::gum::replace(
-            interceptor,
-            reinterpret_cast<void*>(g_hwbuffer_init),
-            reinterpret_cast<void*>(static_cast<void (*)(void*, const void*)>(&hooked_HWBufferInit)),
-            reinterpret_cast<void**>(&original_HWBufferInit));
-        if (r == GUM_REPLACE_OK) {
-            spdlog::info("[RenderHook] hooked HWBuffer::Init at {:#x}", g_hwbuffer_init);
-            initOk = true;
-        } else {
-            spdlog::error("[RenderHook] failed to hook HWBuffer::Init: {}", static_cast<int>(r));
-        }
-    } else {
-        spdlog::warn("[RenderHook] HWBuffer::Init signature not found");
-    }
-
-    if (g_hwbuffer_dtor != 0) {
-        auto r = ds::gum::replace(
-            interceptor,
-            reinterpret_cast<void*>(g_hwbuffer_dtor),
-            reinterpret_cast<void*>(static_cast<void (*)(void*)>(&hooked_HWBufferDtor)),
-            reinterpret_cast<void**>(&original_HWBufferDtor));
-        if (r == GUM_REPLACE_OK) {
-            spdlog::info("[RenderHook] hooked HWBuffer::~HWBuffer at {:#x}", g_hwbuffer_dtor);
-            dtorOk = true;
-        } else {
-            spdlog::error("[RenderHook] failed to hook HWBuffer::~HWBuffer: {}", static_cast<int>(r));
-        }
-    } else {
-        spdlog::warn("[RenderHook] HWBuffer::~HWBuffer signature not found");
-    }
-
-    if (!initOk || !dtorOk) {
-        spdlog::warn("[RenderHook] hook installation incomplete — pool disabled");
-        // Revert partially installed hook to avoid Init/dtor asymmetry
-        if (initOk)
-            gum_interceptor_revert(interceptor, reinterpret_cast<void*>(g_hwbuffer_init));
-        if (dtorOk)
-            gum_interceptor_revert(interceptor, reinterpret_cast<void*>(g_hwbuffer_dtor));
+    g_batcher_flush = resolve_entry_address("render.vbpool.batcher_flush");
+    if (!g_hwbuffer_init || !g_hwbuffer_dtor || !g_batcher_flush) {
         return false;
     }
 
-    spdlog::info("[RenderHook] HWBuffer pool hooks installed successfully");
+    const auto init = ds::gum::replace(
+        interceptor, reinterpret_cast<void *>(g_hwbuffer_init),
+        reinterpret_cast<void *>(static_cast<void (*)(void *, const void *)>(&hooked_HWBufferInit)),
+        reinterpret_cast<void **>(&original_HWBufferInit));
+    if (init != GUM_REPLACE_OK) {
+        spdlog::error("[RenderHook] failed to hook HWBuffer::Init: {}", static_cast<int>(init));
+        return false;
+    }
+
+    const auto dtor = ds::gum::replace(
+        interceptor, reinterpret_cast<void *>(g_hwbuffer_dtor),
+        reinterpret_cast<void *>(static_cast<void (*)(void *)>(&hooked_HWBufferDtor)),
+        reinterpret_cast<void **>(&original_HWBufferDtor));
+    if (dtor != GUM_REPLACE_OK) {
+        std::fprintf(stderr, "[render.vbpool] fatal: destructor hook failed after Init: %d\n",
+                     static_cast<int>(dtor));
+        std::exit(EXIT_FAILURE);
+    }
+    const auto flush = ds::gum::replace(
+        interceptor, reinterpret_cast<void *>(g_batcher_flush),
+        reinterpret_cast<void *>(&hooked_BatcherFlush),
+        reinterpret_cast<void **>(&original_BatcherFlush));
+    if (flush != GUM_REPLACE_OK) {
+        std::fprintf(stderr, "[render.vbpool] fatal: Batcher::Flush hook failed: %d\n",
+                     static_cast<int>(flush));
+        std::exit(EXIT_FAILURE);
+    }
     return true;
 #endif
 }
@@ -342,19 +328,6 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vbpool_enabled(bool enable) {
             g_hooksInstalled = true;
             g_enableBufferPool = true;
 
-            auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
-            g_batcher_flush = resolve_entry_address("render.vbpool.batcher_flush");
-            if (g_batcher_flush != 0) {
-                auto r = ds::gum::replace(
-                    interceptor,
-                    reinterpret_cast<void*>(g_batcher_flush),
-                    reinterpret_cast<void*>(&hooked_BatcherFlush),
-                    reinterpret_cast<void**>(&original_BatcherFlush));
-                if (r == GUM_REPLACE_OK)
-                    spdlog::info("[RenderHook] hooked Batcher::Flush at {:#x}", g_batcher_flush);
-                else
-                    spdlog::warn("[RenderHook] failed to hook Batcher::Flush: {}", static_cast<int>(r));
-            }
             spdlog::info("[RenderHook] pool enabled");
         }
     } else if (!enable && g_hooksInstalled) {

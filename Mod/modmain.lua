@@ -381,8 +381,9 @@ local function main()
 			end
 
 			local backend_suffix = ""
-			if GameInjector.DS_LUAJIT_get_render_backend_name then
-				local ok_backend_name, backend_name = pcall(GameInjector.DS_LUAJIT_get_render_backend_name)
+			local get_backend = GameInjector.GetPluginService("DS_LUAJIT_get_render_backend_name")
+			if get_backend then
+				local ok_backend_name, backend_name = pcall(get_backend)
 				if ok_backend_name and type(backend_name) == "string" and backend_name ~= "" then
 					backend_suffix = "/" .. backend_name
 				end
@@ -495,6 +496,9 @@ local function main()
 	end
 
 	function _M:SwitchVm(noreset)
+		if not GameInjector.DS_LUAJIT_can_switch_vm() then
+			return false
+		end
 		---@type string
 		luavmType = GetModConfigData("LuaVmType")
 		if type(luavmType) ~= "string" then
@@ -662,34 +666,6 @@ local function main()
 			ModConfigurationScreen._ctor = function(self, _modname, client_config, ...)
 				old_ctor(self, _modname, client_config, ...)
 				if _modname == modname then
-					-- Plugin Manager entry is available on all platforms (soft-absent when DLL missing).
-					do
-						local pm = require "plugin_manager_screen"
-						-- The hand-off cleared GLOBAL.GameInjector; the module is loaded through
-						-- require (GLOBAL env), so hand it the env-bound table.
-						if pm.set_injector then
-							pm.set_injector(GameInjector)
-						end
-						local actions = self.dialog and self.dialog.actions
-						if actions then
-							self.plugin_manager_btn = actions:AddItem(
-								translate({ en = "Plugin Manager", zh = "插件管理" }),
-								function()
-									local ok, err = pcall(pm.open_plugin_manager)
-									if not ok then
-										print("[luajit] plugin manager open failed:", err)
-									end
-								end
-							)
-							local sizeX, sizeY = actions:GetSize()
-							local buttons_len = actions:GetNumberOfItems()
-							local space_per_button = sizeX / buttons_len
-							local has_space_for_big_buttons = space_per_button > 209
-							local button_spacing = has_space_for_big_buttons and 320 or 230
-							local button_height = -30 -- cover bottom crown
-							actions:SetPosition(-(button_spacing * (buttons_len - 1)) / 2, button_height)
-						end
-					end
 					-- Uninstall remains Windows-only (native update path).
 					if os_is_windows then
 						luajit_config_screen_ctor(self, client_config)
@@ -723,69 +699,7 @@ local function main()
 			return
 		end
 		HookGetModConfigData()
-		-- Client: confirm before enabling external luajit_plugin_pack mods.
-		-- Prefer kleiloadlua+setfenv over modimport so a load failure cannot mark the whole mod failed.
-		if not TheNet:IsDedicated() then
-			pcall(function()
-				local path = MODROOT .. "scripts/luajit_plugin_pack_enable_warn.lua"
-				local chunk = kleiloadlua(path)
-				if type(chunk) == "function" then
-					setfenv(chunk, getfenv(1))
-					chunk()
-				elseif type(chunk) == "string" then
-					print("[luajit] enable_warn load error: " .. chunk)
-				end
-			end)
-		end
-		-- Both automatic state phases are dispatched by the injector's C++ host: it owns
-		-- the package plan, the order, the declared gates and every owner's resolved
-		-- configuration. This mod only hands it the owner environments the engine created
-		-- for this state — an external pack runs in its owner's env, a built-in package in
-		-- the injector's own. `AfterLuaBridge` already ran from the framework event.
-		do
-			local owner_envs = {}
-			if type(ModManager) == "table" and type(ModManager.mods) == "table" then
-				for _, mod in ipairs(ModManager.mods) do
-					-- scripts/mods.lua: an enabled mod's `mod` IS its env and carries modname.
-					local owner_env = mod
-					local name = type(owner_env) == "table"
-						and (owner_env.modname or (owner_env.env and owner_env.env.modname))
-					if type(name) == "string" and name ~= "" then
-						owner_envs[name] = owner_env
-					end
-				end
-			end
-			local dispatcher = type(GameLuaInjector) == "table"
-				and rawget(GameLuaInjector, "_dispatch_plugin_modmain")
-			if type(dispatcher) == "function" then
-				-- The engine's mod hooks reach a package face through this mod's env (a
-				-- package env is not the engine's mod env). Deferred like the old host:
-				-- the engine registers them when it has a deferred hook, otherwise the
-				-- callback runs immediately.
-				local function deferred(name, fallback)
-					return function(fn)
-						local f = env[name]
-						if type(f) == "function" then
-							return f(fn)
-						end
-						return fallback(fn)
-					end
-				end
-				local immediate = function(fn) return fn() end
-				local hooks = {
-					AddGamePostInit = deferred("AddGamePostInit", immediate),
-					AddSimPostInit = deferred("AddSimPostInit", immediate),
-					AddPlayerPostInit = deferred("AddPlayerPostInit", immediate),
-					AddPrefabPostInit = deferred("AddPrefabPostInit", immediate),
-				}
-				local ok, report = pcall(dispatcher, owner_envs, env, hooks)
-				if not ok then
-					print("[luajit][plugin] modmain dispatch failed: " .. tostring(report))
-				elseif type(report) == "table" and report.ok == false then
-					print("[luajit][plugin] modmain dispatch reported failures")
-				end
-			end
-		end
+		GameLuaInjector._set_plugin_owner(env)
 		if self:SwitchVm() then
 			return
 		end
@@ -812,7 +726,7 @@ end
 -- it (mod installed but never injected, or `-DontStarveInjectorDisable`) there is nothing to hand
 -- off to, so nothing else is loaded here - no scripts/env, no runtime, no main, no plugins - and
 -- only the install-failure notice remains.
-local native_injector = _G.rawget(_G, "GameInjector")
+local native_injector = _G.rawget(_G.getfenv(1), "GameInjector")
 if _G.type(native_injector) ~= "table"
 	or _G.type(native_injector.InitializeModEnvironment) ~= "function" then
 	print("[luajit] native GameInjector missing: the injector is not installed (run install.bat/.sh)"

@@ -296,11 +296,15 @@ std::vector<std::string> provider_owners() {
 
 } // namespace ds::sig
 
-int32_t ds_signature_resolve_ex(const char *name, uint64_t *target_address, char *detail, uint32_t detail_cap) {
+int32_t ds_signature_resolve_ex(const char *name, uint64_t *target_address, char *detail,
+                                uint32_t detail_cap, uint32_t *raw_hit_count) {
     ds::sig::ResolveReport report{};
     const bool ok = ds::sig::resolve_entry(name, &report);
     if (ok && target_address) {
         *target_address = report.target_va;
+    }
+    if (raw_hit_count) {
+        *raw_hit_count = report.raw_hit_count;
     }
     if (detail && detail_cap) {
         const size_t n = std::strlen(report.detail);

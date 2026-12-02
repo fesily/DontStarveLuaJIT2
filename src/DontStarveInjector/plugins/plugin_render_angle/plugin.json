@@ -1,0 +1,7 @@
+{
+  "id": "render.angle",
+  "native": {
+    "entry": "plugin_render_angle",
+    "provides": [{ "id": "DS_LUAJIT_get_render_backend_name", "expose_to_lua": true }]
+  }
+}

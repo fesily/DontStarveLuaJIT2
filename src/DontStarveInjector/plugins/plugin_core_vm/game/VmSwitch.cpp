@@ -168,7 +168,22 @@ void CacheRuntimeSetup(const std::string &mainPath, const Signatures &signatures
     vmSwitchCoordinator.exports = exports;
 }
 
+namespace {
+bool game_vm_pinned = false;
+}
+
+void PinGameVm() {
+    game_vm_pinned = true;
+}
+
+bool CanSwitchVm() {
+    return !game_vm_pinned;
+}
+
 void RequestVmType(GameLuaType type, const char *moduleName, std::string_view reason) {
+    if (game_vm_pinned && type != GameLuaType::game) {
+        return;
+    }
     auto currentType = GetCurrentVmType();
     if (GameLuaContextImpl::currentCtx != nullptr && type == currentType) {
         if (vmSwitchCoordinator.hasPendingSwitch) {

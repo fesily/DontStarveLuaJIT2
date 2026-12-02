@@ -1,71 +1,27 @@
-// plugin_network_stats — dynamic EarlyNative face of network.stats
-// Per-client RTT: cNetworkClientObject2::UpdateNetStats listener reading the
-// engine's own stats ring (no engine code is replaced; Windows/Linux x64).
-// Lua face: plugins/plugin_network_stats/ (modinfo + modmain).
-#include "gum_plugin_export.hpp"
-#include "NetStatsSignatures.hpp"
-#include "core/SignatureProviderRegistration.hpp"
-#include "core/PluginModuleAbi.hpp"
-#include "core/PluginHost.hpp"
-
-#include "core/PluginTypes.hpp"
-#include "config/ConfigSource.hpp"
-#include "ClientPingOptionKeys.hpp"
-
+#include "core/PluginSdkBindings.hpp"
 #include "ClientPingHook.hpp"
+#include "NetStatsSignatures.hpp"
 #include "ctx.hpp"
 
-#include <cstdio>
-
 namespace {
-
-using namespace ds::plugin;
-
-struct NetworkStatsPlugin final : IPlugin {
-
-    bool can_load(const PluginContext &) const override {
-#if defined(_M_X64) || defined(__x86_64__)
-        return true;
-#else
-        return false; // decode/probe is x86-64 only
-#endif
+int start(const ds_plugin_start_context_v1 *, void *, const char **detail) {
+    if (!function_relocation::init_ctx() || !ds::net_stats::install()) {
+        *detail = "network.stats: failed to install the client ping listener";
+        return DS_PLUGIN_FAILED;
     }
-
-    void load(PluginContext &) override {
-        // Shared function_relocation ctx (refcounted); gum via Frida::Gum.
-        (void) function_relocation::init_ctx();
-        if (ds::net_stats::install()) {
-            std::fprintf(stderr, "[net.stats] installed (read-only ring probe)\n");
-        }
-    }
-
-    void unload(PluginContext &) override {
-        // Sticky; gum probes are not torn down (matches network.rpc / lagcomp).
-    }
-};
-
-NetworkStatsPlugin g_network_stats;
-
-} // namespace
+    return DS_PLUGIN_STARTED;
+}
+}
 
 extern "C" int32_t DS_LUAJIT_net_client_ping(const char *userid);
 
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
-}
-
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    static constexpr GiType kPingTypes[] = {GiType::I32, GiType::CString};
-    (void) host->register_game_injector_export("DS_LUAJIT_net_client_ping", kPingTypes,
-                                               reinterpret_cast<void *>(&DS_LUAJIT_net_client_ping));
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    using namespace ds::plugin::sdk;
 #if defined(DS_SIG_HAVE_NETWORK_STATS)
-    (void) ds::sig::register_provider_with_host(host, ds::net_stats::signature_provider(),
-                                               "plugin_network_stats");
+    if (!add_signatures(*sdk, ds::net_stats::signature_provider())) {
+        return 0;
+    }
 #endif
-    host->register_plugin(&g_network_stats);
-    std::fprintf(stderr, "[plugin_network_stats] module init registered network.stats\n");
-    return true;
+    return provide(*sdk, "DS_LUAJIT_net_client_ping", &DS_LUAJIT_net_client_ping) &&
+           sdk->set_start(sdk->context, &start, nullptr);
 }

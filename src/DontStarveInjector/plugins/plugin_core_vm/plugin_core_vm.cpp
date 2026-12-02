@@ -2,10 +2,7 @@
 // Owns Signature + ReplaceLuaModule. L0 calls ds_core_vm_run_signature_and_replace
 // when the module is present; missing module is a soft skip (no legacy fallback).
 // Also owns VM option schema (LuaVmType / EnabledGenGC / DisableJITWhenServer).
-#include "core/PluginModuleAbi.hpp"
-#include "core/PluginHost.hpp"
-#include "core/PluginServices.hpp"
-#include "core/PluginTypes.hpp"
+#include "core/PluginSdkBindings.hpp"
 #include "core/CoreVmBootstrap.hpp"
 #include "config/ConfigSource.hpp"
 #include "plugins/plugin_core_vm/VmOptionKeys.hpp"
@@ -90,7 +87,7 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
     // The definition (and its "release"-string filter) lives in
     // CoreVmSignatures.cpp; this call is the same one every other consumer uses.
     ds::sig::ResolveReport report{};
-    if (!ds::sig::host_resolve("core.vm.build_type", &report) || report.target_va == 0) {
+    if (!ds::sig::host_resolve_hook("core.vm.build_type", &report)) {
         spdlog::error("failed to locate GetBuildType function by binary signature ({})", report.detail);
         return;
     }
@@ -115,20 +112,14 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
 #endif
 }
 
-struct CoreVmPlugin final : IPlugin {
-
-    void load(PluginContext &) override {
-        // Shared function_relocation ctx (refcounted). Signature path also inits.
-        (void) function_relocation::init_ctx();
-        std::fprintf(stderr, "[plugin_core_vm] core.vm EarlyNative load\n");
+int start_core_vm(const ds_plugin_start_context_v1 *, void *, const char **detail) {
+    if (!function_relocation::init_ctx()) {
+        *detail = "cannot initialize function relocation";
+        return DS_PLUGIN_FAILED;
     }
-
-    void unload(PluginContext &) override {
-        // Sticky for process lifetime.
-    }
-};
-
-CoreVmPlugin g_core_vm;
+    std::fprintf(stderr, "[plugin_core_vm] core.vm EarlyNative load\n");
+    return DS_PLUGIN_STARTED;
+}
 
 // The caller reads the resulting VM type from the context, never from this return:
 // a successful replace that degrades to the engine VM must report Puc.
@@ -182,7 +173,12 @@ ds::core_vm::BootstrapVm run_signature_and_replace(const ds::core_vm::BootstrapA
     unloadlib(lua51);
     lua51 = nullptr;
     auto &val = res.value();
-    const bool replaced = ReplaceLuaModule(mainPath, val.signatures, val.exports);
+    #ifdef DS_PUC_ONLY
+    constexpr bool use_game_vm = true;
+    #else
+    const bool use_game_vm = args.use_game_vm;
+    #endif
+    const bool replaced = ReplaceLuaModule(mainPath, val.signatures, val.exports, use_game_vm);
     replace_game_branch_flag_to_dev(mainPath);
     if (!replaced) {
         spdlog::warn("[plugin_core_vm] ReplaceLuaModule could not reinitialize the VM");
@@ -205,60 +201,25 @@ ds::core_vm::BootstrapVm run_signature_and_replace(const ds::core_vm::BootstrapA
 
 } // namespace
 
-DS_PLUGIN_MODULE_EXPORT const char *ds_plugin_module_abi_version() {
-    return DS_PLUGIN_ABI_VERSION;
+extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
+    using namespace ds::plugin::sdk;
+    constexpr auto context_types = signature<decltype(&ds_core_vm_get_game_lua_context)>();
+    return sdk &&
+           sdk->set_start(sdk->context, &start_core_vm, nullptr) &&
+           sdk->provide(sdk->context, "ds_core_vm_get_game_lua_context", context_types.data(),
+                        context_types.size(), reinterpret_cast<void *>(&ds_core_vm_get_game_lua_context),
+                        nullptr) &&
+           provide(*sdk, "ds_register_lua_event_listener", &ds_register_lua_event_listener) &&
+           add_signatures(*sdk, ds::core_vm::signature_provider());
 }
 
-DS_PLUGIN_MODULE_EXPORT bool ds_plugin_module_init(ds::plugin::PluginHost *host) {
-    if (!host) {
-        return false;
-    }
-    // The one process-wide plan: every later state phase dispatches through it, and
-    // each package's Lua face is replayed by this module inside the live lua_State.
-    ds::core_vm::detail::set_plugin_host(host);
-    host->set_lua_entry_runner(&ds::core_vm::detail::run_lua_face);
-    // OB-S2: the VM option schema (LuaVmType / EnabledGenGC / DisableJITWhenServer)
-    // is owned by the cascade (BuildCascadeSchema), not by this module: the module
-    // can be skipped while core.vm still runs, and a package row never overrides it.
-    // Publish GameLuaContext via host service table (no peer DLL name coupling).
-    // Returns GameLuaContext& — treated as LightUserdata-sized pointer for schema.
-    if (!host->register_service("ds_core_vm_get_game_lua_context", &ds_core_vm_get_game_lua_context)) {
-        std::fprintf(stderr, "[plugin_core_vm] service conflict ds_core_vm_get_game_lua_context\n");
-        return false;
-    }
-    // bool (*)(listener) — listener is function pointer → LightUserdata
-    if (!host->register_service("ds_register_lua_event_listener", &ds_register_lua_event_listener)) {
-        std::fprintf(stderr, "[plugin_core_vm] service conflict ds_register_lua_event_listener\n");
-        return false;
-    }
-    // Publish this plugin's signature definitions. Registration is staged by the
-    // host and only becomes visible if this init returns true.
-    {
-        ds::sig::ProviderV1 provider{};
-        if (!ds::sig::make_provider(&ds::core_vm::signature_provider(), &provider) ||
-            !host->register_signature_provider(&provider)) {
-            std::fprintf(stderr, "[plugin_core_vm] signature provider registration rejected\n");
-        }
-    }
-    host->register_plugin(&g_core_vm);
-    // The VM trio rows (LuaVmType, EnabledGenGC, DisableJITWhenServer) come from
-    // BuildCascadeSchema() at boot: the runtime schema must not depend on this module
-    // being mapped, so nothing is registered here (this line only proves init ran).
-    std::fprintf(stderr,
-                 "[plugin_core_vm] module init registered core.vm "
-                 "(VM trio rows: %s, %s, %s come from BuildCascadeSchema)\n",
-                 std::string{ds::config::keys::kLuaVmType}.c_str(),
-                 std::string{ds::config::keys::kEnabledGenGC}.c_str(),
-                 std::string{ds::config::keys::kDisableJITWhenServer}.c_str());
-    return true;
-}
-// Hard failures call showError (exit). Soft miss (no luamodule base) returns false.
-DS_PLUGIN_MODULE_EXPORT ds::core_vm::BootstrapVm
+extern "C" DS_PLUGIN_EXPORT ds::core_vm::BootstrapVm
 ds_core_vm_run_signature_and_replace(const ds::core_vm::BootstrapArgs *args) {
     if (!args) {
         spdlog::error("[plugin_core_vm] ds_core_vm_run_signature_and_replace: null args");
         return ds::core_vm::BootstrapVm::Unavailable;
     }
+    ds::core_vm::detail::set_plugin_host(args->plugin_host);
     std::fprintf(stderr, "[plugin_core_vm] running signature + ReplaceLuaModule\n");
 
     return run_signature_and_replace(*args);

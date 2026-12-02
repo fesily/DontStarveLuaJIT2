@@ -22,7 +22,7 @@
 // NotApplicable (1) means the entry does not exist for this client/server or
 // platform, which a caller treats like a missing feature, not like a crash.
 DONTSTARVEINJECTOR_API int32_t ds_signature_resolve_ex(const char *name, uint64_t *target_address, char *detail,
-                                                       uint32_t detail_cap);
+                                                       uint32_t detail_cap, uint32_t *raw_hit_count);
 
 namespace ds::sig {
 
@@ -34,10 +34,24 @@ inline bool host_resolve(const char *name, ResolveReport *out) {
     }
     *out = ResolveReport{};
     uint64_t address = 0;
-    const int32_t status = ds_signature_resolve_ex(name, &address, out->detail, sizeof(out->detail));
+    const int32_t status = ds_signature_resolve_ex(name, &address, out->detail, sizeof(out->detail),
+                                                   &out->raw_hit_count);
     out->status = static_cast<ResolveStatus>(status);
     out->target_va = address;
     return out->status == ResolveStatus::Resolved;
+}
+
+inline bool host_resolve_hook(const char *name, ResolveReport *out) {
+    if (!host_resolve(name, out) || out->target_va == 0) {
+        return false;
+    }
+    if (out->raw_hit_count == 1) {
+        return true;
+    }
+    out->status = out->raw_hit_count == 0 ? ResolveStatus::PatternMissing
+                                         : ResolveStatus::PatternAmbiguous;
+    out->target_va = 0;
+    return false;
 }
 
 } // namespace ds::sig

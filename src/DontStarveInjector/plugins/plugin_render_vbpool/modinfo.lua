@@ -16,15 +16,6 @@ client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
 
--- Shared plugin fields (no Lua face in this package).
-plugin_id = "render.vbpool"
-phases = { "EarlyNative" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
--- Client-only: the VB pool hook is a client renderer path; the module ships win64 only.
-requires = { is_client = true }
 priority = 36
 
 configuration_options = {
@@ -42,13 +33,4 @@ configuration_options = {
         disabled_by = disable_by_non_win,
         host_gate = true,
     },
-}
-
-native = {
-    -- render.angle sideloads ds_* ANGLE and rebinds the engine's GL IAT slots; GL
-    -- entry points must be resolved after that rebind. Soft dep: when the angle
-    -- plugin is absent the engine keeps its own ANGLE module and the IAT still
-    -- resolves to the live renderer.
-    soft_depends = { "render.angle" },
-    -- After render.angle (30) / render.shadow (35), before network.rpc (40).
 }

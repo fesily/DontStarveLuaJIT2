@@ -19,17 +19,6 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 60
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "sim.lagcomp"
-phases = { "EarlyNative", "AfterModMain" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
--- Server-side lag compensation: LuaJIT (FFI) + dedicated server. The Win-only entity
--- walk lives in GameSimHook.cpp behind _WIN32.
-requires = { has_luajit = true, is_client = false }
-
 configuration_options = {
     {
         name = "EnableLagCompensation",
@@ -48,10 +37,4 @@ configuration_options = {
         },
         host_gate = true,
     },
-}
-
-
-native = {
-    depends = { "core.vm" },
-    requires_services = { "ds_core_vm_get_game_lua_context" },
 }

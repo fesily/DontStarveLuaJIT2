@@ -1,21 +1,11 @@
 -- plugins/plugin_network_rpc/modmain.lua
 -- Former network_rpc.lua load body (NetworkOpt RPC channel machinery).
 
-local injector = GameInjector
-if not injector then
-    return
-end
--- The native face is a dynamic module (plugin_network_rpc.dll) and can be absent
--- (stale/mixed install, load_failed, abi_mismatch, duplicate_stem). Skipping the
--- wrappers is then the correct behaviour: stock RPCs simply use the default
--- channel. Calling the nil export instead aborts Shard_OnShardConnected, i.e.
--- the shard world-settings sync, so the server never finishes starting.
-if type(injector.DS_LUAJIT_SetNextRpcInfo) ~= "function" then
-    print("[luajit][plugin] network.rpc: DS_LUAJIT_SetNextRpcInfo missing (native plugin_network_rpc not loaded); RPC channel hooks skipped")
-    return
-end
+local ctx = ...
+local getmetatable, assert, bit = GLOBAL.getmetatable, GLOBAL.assert, GLOBAL.bit
+local set_next_info = ctx.services:get("network.rpc.set_next_info")
 
-local net_mt = getmetatable(TheNet).__index
+local net_mt = getmetatable(GLOBAL.TheNet).__index
 local default_packetPriority = 1 -- PacketPriority::HIGH_PRIORITY
 local default_reliability = 3 -- PacketReliability::RELIABLE_ORDERED
 local old_SendRPCToServer = net_mt.SendRPCToServer
@@ -65,7 +55,7 @@ function net_mt:SendRPCToServer2(code, packetPriority, reliability, channel, ...
     packetPriority = packetPriority or default_packetPriority
     reliability = reliability or default_reliability
     channel = channel or alloc_rpc_channel(code)
-    injector.DS_LUAJIT_SetNextRpcInfo(packetPriority, reliability, channel)
+    set_next_info(packetPriority, reliability, channel)
     return old_SendRPCToServer(self, code, ...)
 end
 
@@ -73,7 +63,7 @@ function net_mt:SendRPCToClient2(code, packetPriority, reliability, channel, ...
     packetPriority = packetPriority or default_packetPriority
     reliability = reliability or default_reliability
     channel = channel or alloc_rpc_channel(code)
-    injector.DS_LUAJIT_SetNextRpcInfo(packetPriority, reliability, channel)
+    set_next_info(packetPriority, reliability, channel)
     return old_SendRPCToClient(self, code, ...)
 end
 
@@ -81,7 +71,7 @@ function net_mt:SendRPCToShard2(code, packetPriority, reliability, channel, ...)
     packetPriority = packetPriority or default_packetPriority
     reliability = reliability or default_reliability
     channel = channel or alloc_rpc_channel(code)
-    injector.DS_LUAJIT_SetNextRpcInfo(packetPriority, reliability, channel)
+    set_next_info(packetPriority, reliability, channel)
     return old_SendRPCToShard(self, code, ...)
 end
 
@@ -89,7 +79,7 @@ function net_mt:SendModRPCToServer2(id_table, packetPriority, reliability, chann
     packetPriority = packetPriority or default_packetPriority
     reliability = reliability or default_reliability
     channel = channel or get_mod_channel(id_table.namespace, id_table.id)
-    injector.DS_LUAJIT_SetNextRpcInfo(packetPriority, reliability, channel)
+    set_next_info(packetPriority, reliability, channel)
     return old_SendModRPCToServer(self, id_table.namespace, id_table.id, ...)
 end
 
@@ -97,7 +87,7 @@ function net_mt:SendModRPCToClient2(id_table, packetPriority, reliability, chann
     packetPriority = packetPriority or default_packetPriority
     reliability = reliability or default_reliability
     channel = channel or get_mod_channel(id_table.namespace, id_table.id)
-    injector.DS_LUAJIT_SetNextRpcInfo(packetPriority, reliability, channel)
+    set_next_info(packetPriority, reliability, channel)
     return old_SendModRPCToClient(self, id_table.namespace, id_table.id, ...)
 end
 
@@ -105,7 +95,7 @@ function net_mt:SendModRPCToShard2(id_table, packetPriority, reliability, channe
     packetPriority = packetPriority or default_packetPriority
     reliability = reliability or default_reliability
     channel = channel or get_mod_channel(id_table.namespace, id_table.id)
-    injector.DS_LUAJIT_SetNextRpcInfo(packetPriority, reliability, channel)
+    set_next_info(packetPriority, reliability, channel)
     return old_SendModRPCToShard(self, id_table.namespace, id_table.id, ...)
 end
 
@@ -113,7 +103,7 @@ end
 function net_mt:SendRPCToServer(code, ...)
     local c_channel = alloc_rpc_channel(code)
     if c_channel then
-        injector.DS_LUAJIT_SetNextRpcInfo(nil, nil, c_channel)
+        set_next_info(nil, nil, c_channel)
     end
     return old_SendRPCToServer(self, code, ...)
 end
@@ -121,7 +111,7 @@ end
 function net_mt:SendRPCToClient(code, ...)
     local c_channel = alloc_rpc_channel(code)
     if c_channel then
-        injector.DS_LUAJIT_SetNextRpcInfo(nil, nil, c_channel)
+        set_next_info(nil, nil, c_channel)
     end
     return old_SendRPCToClient(self, code, ...)
 end
@@ -129,7 +119,7 @@ end
 function net_mt:SendRPCToShard(code, ...)
     local c_channel = alloc_rpc_channel(code)
     if c_channel then
-        injector.DS_LUAJIT_SetNextRpcInfo(nil, nil, c_channel)
+        set_next_info(nil, nil, c_channel)
     end
     return old_SendRPCToShard(self, code, ...)
 end
@@ -137,7 +127,7 @@ end
 function net_mt:SendModRPCToServer(namespace, id, ...)
     local c_channel = get_mod_channel(namespace, id)
     if c_channel then
-        injector.DS_LUAJIT_SetNextRpcInfo(nil, nil, c_channel)
+        set_next_info(nil, nil, c_channel)
     end
     return old_SendModRPCToServer(self, namespace, id, ...)
 end
@@ -145,7 +135,7 @@ end
 function net_mt:SendModRPCToClient(namespace, id, ...)
     local c_channel = get_mod_channel(namespace, id)
     if c_channel then
-        injector.DS_LUAJIT_SetNextRpcInfo(nil, nil, c_channel)
+        set_next_info(nil, nil, c_channel)
     end
     return old_SendModRPCToClient(self, namespace, id, ...)
 end
@@ -153,7 +143,7 @@ end
 function net_mt:SendModRPCToShard(namespace, id, ...)
     local c_channel = get_mod_channel(namespace, id)
     if c_channel then
-        injector.DS_LUAJIT_SetNextRpcInfo(nil, nil, c_channel)
+        set_next_info(nil, nil, c_channel)
     end
     return old_SendModRPCToShard(self, namespace, id, ...)
 end

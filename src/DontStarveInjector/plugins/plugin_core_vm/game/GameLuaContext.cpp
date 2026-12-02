@@ -5,8 +5,6 @@
 #include "LuajitVariantNames.hpp"
 #include "config/ResolvedConfig.hpp"
 #include "config/ConfigSession.hpp"
-#include "core/ExternalPluginAdmission.hpp"
-#include "../injector/ExternalPackLuaExports.hpp"
 #include "util/platform.hpp"
 #include "util/lua_io2.hpp"
 #include "io/gameio.h"
@@ -181,31 +179,27 @@ void GameLuaInjectorFramework::init(GameLuaContext &ctx, lua_State *L) {
         } else {
             ctx->_lua_pushnil(L);
         }
-        // args: spdlog table, native_getenv, the state-phase dispatcher. The chunk
-        // sets global GameLuaInjector and registers the after_lua_bridge event.
         ctx->_lua_pushcfunction(L, &ds::core_vm::detail::dispatch_after_lua_bridge);
-        if (ctx->_lua_pcall(L, 3, 0, 0) != LUA_OK) {
+        int luaopen_GameInjector(lua_State *L);
+        ctx->_lua_pushcfunction(L, luaopen_GameInjector);
+        ctx->_lua_call(L, 0, 1);
+        ctx->push_private_root(L);
+        ctx->_lua_pushvalue(L, -2);
+        ctx->_lua_setfield(L, -2, "GameInjector");
+        ctx->_lua_pop(L, 1);
+        ctx->_lua_pushcfunction(L, &ds::core_vm::detail::dispatch_plugin_modmain);
+        if (ctx->_lua_pcall(L, 5, 1, 0) != LUA_OK) {
             const char *err = ctx->_lua_tostring(L, -1);
             spdlog::error("GameLuaInjectFramework pcall failed: {}", err ? err : "?");
             ctx->_lua_pop(L, 1);
             return;
         }
-        ctx->_lua_getglobal(L, GameLuaInjectorName);
         const bool ok = ctx->_lua_istable(L, -1) != 0;
         if (!ok) {
             ctx->_lua_pop(L, 1);
-            spdlog::error("GameLuaInjector global is not a table after framework init");
+            spdlog::error("GameLuaInjectFramework did not return a table");
             return;
         }
-        // The state-phase entrances live ON the framework table (the one the mod env binds):
-        // modmain calls _dispatch_plugin_modmain(owner_envs) and OnDemand is explicit.
-        ctx->_lua_pushcfunction(L, &ds::core_vm::detail::dispatch_plugin_modmain);
-        ctx->_lua_setfield(L, -2, "_dispatch_plugin_modmain");
-        ctx->_lua_pushcfunction(L, &ds::core_vm::detail::dispatch_plugin_on_demand);
-        ctx->_lua_setfield(L, -2, "_dispatch_plugin_on_demand");
-        // The plugin works from the private root from now on: the mod may clear the real GLOBAL
-        // field while the game is still loading, and every reader below (and in
-        // InjectorFileHijack.cpp) must keep working after that.
         ctx->push_private_root(L);
         ctx->_lua_pushvalue(L, -2);
         ctx->_lua_setfield(L, -2, GameLuaInjectorName);
@@ -508,13 +502,17 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
         }
     }
 
-    ctx->_luaL_dostring(L, GameLuaInjectorName ".push_event('before_main')");
+    ctx->push_game_injector(L);
+    ctx->_lua_getfield(L, -1, "push_event");
+    ctx->_lua_pushstring(L, "before_main");
+    if (ctx->_lua_pcall(L, 1, 0, 0) != LUA_OK) {
+        spdlog::error("before_main failed: {}", ctx->_lua_tostring(L, -1));
+        ctx->_lua_pop(L, 1);
+    }
+    ctx->_lua_pop(L, 1);
 
-    // Capture the framework once, at the top of the game's own main chunk: this mod clears the
-    // real GLOBAL.GameLuaInjector while LoadMods runs, and the rest of this chunk still needs the
-    // table for game_initialized and the debugger hook.
     auto new_buffer = std::format(
-        "local __ds_private_framework = " GameLuaInjectorName ";\n{};"
+        "local __ds_private_framework = ...;\n{};"
         "__ds_private_framework.push_event('game_initialized');{}",
         buffer_prefix, buffer_after);
     if (ictx->config.enable_lua_debugger) {

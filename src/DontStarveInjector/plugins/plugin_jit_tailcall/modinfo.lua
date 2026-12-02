@@ -15,15 +15,6 @@ dst_compatible = true
 client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
-
-plugin_id = "jit.tailcall"
-phases = { "AfterModMain" }
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-requires = { has_luajit = true }
-priority = 10
 -- AlwaysOn when has_luajit: encrypted-mod detection feeds jit.runtime's hook.
 configuration_options = {}
 
