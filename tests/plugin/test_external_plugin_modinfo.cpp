@@ -288,7 +288,7 @@ configuration_options = {
     },
 }
 )lua");
-    REQUIRE(info.ok);
+    REQUIRE_MESSAGE(info.ok, info.parse_error);
     REQUIRE_FALSE(info.native.has_value());   // Lua-only package
 }
 

@@ -186,7 +186,11 @@ local function run_case(name, fork_result, opts)
         return "default-save", isshutdown
     end
     package.loaded["scripts.fork_save"] = nil
-    local chunk, load_err = loadfile("Mod/plugins/plugin_save_fork/scripts/fork_save.lua")
+    -- Source of truth, not Mod/plugins: that tree is install output (gitignored)
+    -- and can be stale or absent before the first `cmake --install`.
+    local fork_save_path = (os.getenv("REPO_ROOT") or ".") ..
+        "/src/DontStarveInjector/plugins/plugin_save_fork/scripts/fork_save.lua"
+    local chunk, load_err = loadfile(fork_save_path)
     if not chunk then
         restore_globals()
         error(load_err)

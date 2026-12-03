@@ -22,6 +22,7 @@ def lua_command_candidates() -> list[list[str]]:
     build_roots = [
         ROOT / "builds" / "ninja-multi-vcpkg" / "3rd" / "luajit" / "Release" / "luajit.exe",
         ROOT / "builds" / "ninja-multi-vcpkg" / "3rd" / "luajit" / "Debug" / "luajit.exe",
+        ROOT / "builds" / "ninja-multi-vcpkg" / "3rd" / "luajit" / "RelWithDebInfo" / "luajit.exe",
         ROOT / "build" / "3rd" / "luajit" / "luajit",
         ROOT / "build" / "3rd" / "luajit" / "luajit.exe",
     ]
@@ -30,6 +31,7 @@ def lua_command_candidates() -> list[list[str]]:
             [
                 parent / "builds" / "ninja-multi-vcpkg" / "3rd" / "luajit" / "Release" / "luajit.exe",
                 parent / "builds" / "ninja-multi-vcpkg" / "3rd" / "luajit" / "Debug" / "luajit.exe",
+                parent / "builds" / "ninja-multi-vcpkg" / "3rd" / "luajit" / "RelWithDebInfo" / "luajit.exe",
             ]
         )
     for path in build_roots:

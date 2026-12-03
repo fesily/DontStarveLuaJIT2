@@ -514,6 +514,12 @@ target_include_directories(test_external_plugin_modinfo PRIVATE
     ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_external_plugin_modinfo PRIVATE cxx_std_23)
 target_compile_definitions(test_external_plugin_modinfo PRIVATE DS_PLUGIN_HOST_STATIC)
+if (MSVC)
+    # The test writes a UTF-8 modinfo.lua from a non-ASCII literal (zh = "客户端延迟").
+    # Without /utf-8 MSVC stores the literal as cp936, whose trail bytes include
+    # 0x5C, and the Lua lexer then reports "unfinished string".
+    target_compile_options(test_external_plugin_modinfo PRIVATE /utf-8)
+endif()
 if (TARGET liblua_static)
     target_link_libraries(test_external_plugin_modinfo PRIVATE liblua_static)
     add_dependencies(test_external_plugin_modinfo liblua_static)
