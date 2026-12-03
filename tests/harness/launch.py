@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import os
 import subprocess
-import time
+from contextlib import suppress
 from pathlib import Path
+from threading import Thread
 from typing import List, Optional
 
 from harness.game_dir import find_server_exe
@@ -23,6 +24,7 @@ from harness.logs import LogWatcher, safe_print
 
 SHUTDOWN_TIMEOUT = 30.0
 KILL_WAIT_TIMEOUT = 10.0
+STDOUT_DRAIN_TIMEOUT = 2.0
 
 
 class DedicatedProc:
@@ -30,6 +32,7 @@ class DedicatedProc:
         self.proc: Optional[subprocess.Popen] = None
         self.exe: Optional[Path] = None
         self.logs = LogWatcher()
+        self._stdout_reader: Optional[Thread] = None
         self._reported_exit = False
 
     def start(
@@ -79,6 +82,9 @@ class DedicatedProc:
         safe_print(f"[harness] cwd={exe.parent} force_enable_mods={force_mods}")
 
         self.exe = exe
+        self.logs.watch_file(persist_root / "DoNotStarveTogether" / cluster / shard / "server_log.txt")
+        self.logs.watch_file(exe.parent / "DontStarveInjector_server.log")
+        self.logs.watch_file(exe.parent / "DontStarveInjector_server_master.log")
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -88,10 +94,7 @@ class DedicatedProc:
             env=env,
             text=False,
         )
-        self.logs.attach_stdout(self.proc)
-        self.logs.watch_file(persist_root / "DoNotStarveTogether" / cluster / shard / "server_log.txt")
-        self.logs.watch_file(exe.parent / "DontStarveInjector_server.log")
-        self.logs.watch_file(exe.parent / "DontStarveInjector_server_master.log")
+        self._stdout_reader = self.logs.attach_stdout(self.proc)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -123,6 +126,16 @@ class DedicatedProc:
                 self.proc.wait(timeout=KILL_WAIT_TIMEOUT)
         code = self.proc.returncode if self.proc.returncode is not None else -1
         if not self._reported_exit:
+            if self.proc.stdin is not None:
+                with suppress(OSError):
+                    self.proc.stdin.close()
+            if self._stdout_reader is not None:
+                self._stdout_reader.join(timeout=STDOUT_DRAIN_TIMEOUT)
+            if self.proc.stdout is not None and (
+                self._stdout_reader is None or not self._stdout_reader.is_alive()
+            ):
+                self.proc.stdout.close()
+            self.logs.poll_files()
             self._reported_exit = True
             safe_print(f"[harness] server exit code={code}")
         return code

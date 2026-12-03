@@ -83,9 +83,10 @@ class LogWatcher:
             self._offsets[path] = size
             self._partial[path] = b""
 
-    def attach_stdout(self, proc: subprocess.Popen) -> None:
+    def attach_stdout(self, proc: subprocess.Popen) -> threading.Thread:
         thread = threading.Thread(target=self._read_stdout, args=(proc,), daemon=True)
         thread.start()
+        return thread
 
     def _read_stdout(self, proc: subprocess.Popen) -> None:
         if proc.stdout is None:

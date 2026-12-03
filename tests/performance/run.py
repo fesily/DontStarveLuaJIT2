@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import math
 import platform
@@ -18,20 +18,20 @@ from pathlib import Path
 
 SELF = Path(__file__).resolve().parent
 TESTS = SELF.parent
-sys.path.insert(0, str(TESTS / "plugin_client"))
 sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(SELF))
 
 import build_release  # noqa: E402
 from process_clock import CLOCK_NAME, MapObservations  # noqa: E402
-import run_client_inject_smoke as smoke  # noqa: E402
+from harness import network  # noqa: E402
 from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
-from harness.game_dir import resolve_game_dir, repo_root  # noqa: E402
+from harness.game_dir import find_client_exe, find_server_exe, resolve_game_dir, repo_root  # noqa: E402
+from harness.inject_env import stage_inject_shell  # noqa: E402
 from harness.mods import injected_mod  # noqa: E402
 from harness.skip import map_exit, skip_code  # noqa: E402
 
 MOD = "ds_performance_probe"
-READY = "Telling Client our new session identifier"
+READY = network.READY
 BEGIN = re.compile(r"\[ds_perf\] MAP_BEGIN attempt=(\d+) seed=(\d+) jit=(true|false)")
 END = re.compile(r"\[ds_perf\] MAP_END attempt=(\d+) ok=(true|false)")
 LOADED = re.compile(r"\[core\.vm\] (?:Attached Lua module \(loadlib\)|Loaded Lua module): (.+)$")
@@ -266,9 +266,9 @@ def measure(game: Path, config: dict, label: str, module: Path | None, injector:
         (shard / "worldgenoverride.lua").write_text(
             'return {override_enabled=true,preset="SURVIVAL_TOGETHER",'
             f'overrides={{world_size="{config["world_size"]}"}}}}\n', encoding="utf-8")
-        server = smoke.start_dedicated(game, cluster, persist, extra_env=env,
-                                       on_observe=observe)
-        if not smoke.wait_dedicated_ready(server, config["server_timeout_seconds"]):
+        server = network.start_dedicated(game, cluster, persist, extra_env=env,
+                                         on_observe=observe)
+        if not network.wait_dedicated_ready(server, config["server_timeout_seconds"]):
             raise RuntimeError("server did not become ready")
         if server.fatal:
             raise RuntimeError("server reported a fatal error")
@@ -294,9 +294,9 @@ def measure(game: Path, config: dict, label: str, module: Path | None, injector:
                 "STRESS_LAN_OFFLINE": "1", "STRESS_CONNECT_IP": "127.0.0.1",
                 "STRESS_CONNECT_PORT": "10999", "STRESS_SKIP_MOD_WARNING": "1",
             })
-            client = smoke.start_client(game, "plugin_lc_probe;stress_test_bot", client_env,
-                                         persist_root=persist / "client")
-            if not smoke.wait_tokens(client,
+            client = network.start_client(game, "plugin_lc_probe;stress_test_bot", client_env,
+                                          persist_root=persist / "client")
+            if not network.wait_tokens(client,
                 ("LG_CLIENT_MOD_LOADED", "LG_CLIENT_INJECT_OK", "LG_CLIENT_PLUGINS_OK",
                  "LG_CLIENT_WORLD_READY", "LG_CLIENT_VM_TYPE"), config["client_timeout_seconds"]):
                 raise RuntimeError("client did not become ready")
@@ -374,7 +374,7 @@ def main() -> int:
     if args.sample_native and (sys.platform != "win32" or platform.machine().lower() != "amd64"):
         parser.error("native sampling requires Windows x64")
     game = resolve_game_dir(args.game_dir)
-    if game is None or not smoke.find_server_exe(game):
+    if game is None or not find_server_exe(game):
         return skip_code("DST dedicated server binary not found")
     groups = args.vm or [("luajit", build_release.build(
         repo_root() / "3rd" / "luajit", build_release.DEFAULT_BUILD))]
@@ -410,10 +410,8 @@ def main() -> int:
     config["sample_lua"] = args.sample_lua
     config["sample_native"] = args.sample_native
     config["jit_diagnostics"] = args.jit_diagnostics
-    if config["launch_client"] and not smoke.find_client_exe(game):
+    if config["launch_client"] and not find_client_exe(game):
         return skip_code("DST client binary not found")
-    if not smoke.ensure_injector(game):
-        return 1
     try:
         vm_evidence = [
             {"label": label, "vm_type": "jit" if module else "game",
@@ -435,9 +433,9 @@ def main() -> int:
         "warmup_rounds": args.warmup, "measured_rounds": args.repeat,
         "vms": vm_evidence,
         "runtime": {"injector": str(injector), "release_build": runtime_evidence},
-        "game_server_sha256": build_release.digest(smoke.find_server_exe(game)),
+        "game_server_sha256": build_release.digest(find_server_exe(game)),
         "game_client_sha256": (
-            build_release.digest(smoke.find_client_exe(game)) if config["launch_client"] else None
+            build_release.digest(find_client_exe(game)) if config["launch_client"] else None
         ),
         "wall_clock": "parent perf_counter at stdout observation; includes log delivery delay",
         "map_cpu_clock": f"{CLOCK_NAME}, sampled by harness at stdout boundaries; includes native work",
@@ -445,11 +443,16 @@ def main() -> int:
         "limits": "descriptive measurements; filesystem caches and host load are not controlled",
     }
     records = []
-    if config["launch_client"]:
-        smoke.install_probe(game)
-        smoke.install_stress_bot(game)
     print(f"[perf] profile={args.profile} output={output}")
-    with release_shell(game, injector), injected_mod(game, SELF / "probe_mod", MOD) as probe_dir:
+    with ExitStack() as cleanup:
+        if not stage_inject_shell(game, restore=cleanup):
+            return 1
+        cleanup.enter_context(release_shell(game, injector))
+        probe_dir = cleanup.enter_context(injected_mod(game, SELF / "probe_mod", MOD))
+        if config["launch_client"]:
+            network.ensure_steam_appid(game, cleanup)
+            cleanup.enter_context(network.client_probe(game))
+            cleanup.enter_context(network.stress_bot(game))
         for round_number in range(args.warmup + args.repeat):
             warmup = round_number < args.warmup
             ordered = groups if round_number % 2 == 0 else list(reversed(groups))

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +20,9 @@ TESTS_DIR = Path(__file__).resolve().parents[1]
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
+from harness import network  # noqa: E402
+from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
+from harness.game_dir import SERVER_EXE_RELATIVE  # noqa: E402
 from harness.inject_env import _copy_if_different, stage_inject_shell  # noqa: E402
 from harness.logs import LogWatcher  # noqa: E402
 from harness.mods import injected_mod  # noqa: E402
@@ -58,6 +62,141 @@ class InjectedModTest(unittest.TestCase):
 
             self.assertFalse(dest.exists(), "injected mod folder must be removed on exit")
             self.assertTrue((sibling / "x.lua").is_file(), "sibling mods must survive")
+
+
+class DedicatedExecutorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.game = self.root / "game"
+        self.exe = self.game / SERVER_EXE_RELATIVE[0]
+        self.exe.parent.mkdir(parents=True)
+        self.exe.touch()
+        resolve = mock.patch("harness.executor.resolve_game_dir", return_value=self.game)
+        resolve.start()
+        self.addCleanup(resolve.stop)
+
+    def test_missing_game_uses_existing_skip_policy(self) -> None:
+        self.exe.unlink()
+
+        def run() -> int:
+            with dedicated_executor("test"):
+                self.fail("the case must not run without the server")
+
+        for env, expected in (
+            ({}, 0),
+            ({"DS_CTEST_REPORT_SKIP": "1"}, 77),
+            ({"DS_REQUIRE_GAME": "1", "DS_CTEST_REPORT_SKIP": "1"}, 1),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(run_dedicated_case(run), expected)
+
+    def test_missing_injector_is_a_failure_with_game_installed(self) -> None:
+        def run() -> int:
+            with dedicated_executor("test") as executor, executor.server():
+                self.fail("the case must not run without an injector")
+
+        with mock.patch("harness.executor.stage_inject_shell", return_value=False):
+            self.assertEqual(run_dedicated_case(run), 1)
+
+    def test_reboot_preserves_saves_and_reports_expected_exit(self) -> None:
+        popen = subprocess.Popen
+        programs = iter((
+            "import sys; sys.stdin.readline(); print('shutdown complete')",
+            "import sys; sys.exit(19)",
+        ))
+
+        def launch(command, **kwargs):
+            self.assertEqual(Path(command[0]), self.exe)
+            return popen([sys.executable, "-c", next(programs)], **kwargs)
+
+        with mock.patch("harness.executor.stage_inject_shell", return_value=True) as stage, \
+                mock.patch("harness.launch.build_inject_env", return_value={}), \
+                mock.patch("harness.launch.subprocess.Popen", side_effect=launch):
+            with dedicated_executor("test") as executor:
+                save = executor.shard_log.parent / "save"
+                save.mkdir()
+                with executor.server() as first:
+                    executor.shard_log.write_text("old boot\n", encoding="ascii")
+                self.assertEqual(first.exit_code(), 0)
+                self.assertTrue(first.logs.contains("shutdown complete"))
+                self.assertTrue(first.logs.contains("old boot"))
+
+                with executor.server() as second:
+                    self.assertTrue(save.exists())
+                    self.assertEqual(second.proc.wait(timeout=5), 19)
+                self.assertEqual(second.exit_code(), 19)
+                self.assertFalse(second.logs.contains("old boot"))
+
+            stage.assert_called_once()
+            self.assertFalse(executor.work_dir.exists())
+
+    def test_failed_launch_restores_mod_and_removes_work_tree(self) -> None:
+        src = self.root / "fixture"
+        src.mkdir()
+        (src / "modinfo.lua").write_text("fixture", encoding="ascii")
+        mod = self.game / "mods" / "probe"
+        mod.mkdir(parents=True)
+        (mod / "original").write_text("installed", encoding="ascii")
+
+        with mock.patch("harness.executor.stage_inject_shell", return_value=True), \
+                mock.patch("harness.launch.build_inject_env", return_value={}), \
+                mock.patch("harness.launch.subprocess.Popen", side_effect=OSError("spawn failed")):
+            with self.assertRaisesRegex(OSError, "spawn failed"):
+                with dedicated_executor("test") as executor:
+                    executor.install_mod(src, "probe")
+                    self.assertTrue((mod / "modinfo.lua").is_file())
+                    with executor.server():
+                        self.fail("the server must not be yielded on spawn failure")
+
+        self.assertEqual(list(mod.iterdir()), [mod / "original"])
+        self.assertFalse(executor.work_dir.exists())
+
+
+class ClientExecutorTest(unittest.TestCase):
+    def test_failed_client_launch_stops_dedicated_before_restoring_fixtures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            (game / "bin64").mkdir(parents=True)
+            appid = game / "bin64" / "steam_appid.txt"
+            probe = game / "mods" / "plugin_lc_probe"
+            probe.mkdir(parents=True)
+            original = probe / "original"
+            original.touch()
+            bot = game / "mods" / "stress_test_bot"
+            server = mock.Mock()
+            persist_roots = []
+
+            def start(game_dir, cluster, persist):
+                self.assertEqual(game_dir, game)
+                self.assertEqual(cluster, "Loopback")
+                self.assertTrue((persist / "DoNotStarveTogether/Loopback/Master/server.ini").is_file())
+                persist_roots.append(persist)
+                return server
+
+            def stop(**_):
+                self.assertTrue(persist_roots[0].is_dir())
+                self.assertTrue(appid.is_file())
+                self.assertTrue((probe / "modinfo.lua").is_file())
+                self.assertTrue((bot / "modinfo.lua").is_file())
+
+            server.stop.side_effect = stop
+            with mock.patch.object(network, "stage_inject_shell", return_value=True), \
+                    mock.patch.object(network, "free_udp_port", return_value=11000), \
+                    mock.patch.object(network, "start_dedicated", side_effect=start), \
+                    mock.patch.object(network, "start_client", side_effect=OSError("spawn failed")):
+                with self.assertRaisesRegex(OSError, "spawn failed"):
+                    with network.client_executor(game, loopback=True) as executor:
+                        _, port = executor.start_local_server("Loopback")
+                        self.assertEqual(port, 11000)
+                        executor.client("plugin_lc_probe;stress_test_bot", {})
+
+            server.stop.assert_called_once_with(graceful_lua="c_shutdown(true)")
+            self.assertEqual(list(probe.iterdir()), [original])
+            self.assertFalse(bot.exists())
+            self.assertFalse(appid.exists())
+            self.assertFalse(persist_roots[0].exists())
 
 
 class ShellRefreshTest(unittest.TestCase):
@@ -133,6 +272,29 @@ class ShellRefreshTest(unittest.TestCase):
             }
             with mock.patch.dict(os.environ, env):
                 self.assertFalse(stage_inject_shell(tmp / "game"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX stub staging")
+    def test_scoped_staging_restores_shell_and_stale_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / "Mod" / "bin64" / "linux" / "lib64"
+            pkg.mkdir(parents=True)
+            (pkg / "libInjector.so").write_bytes(b"stub")
+            game = root / "game"
+            shell = game / "bin64" / "lib64" / "libInjector.so"
+            shell.parent.mkdir(parents=True)
+            shell.write_bytes(b"original shell")
+            stale = game / "bin64" / "libInjector.so"
+            stale.write_bytes(b"original module")
+
+            env = {"REPO_ROOT": str(root), "DS_LUAJIT_INJECTOR": "", "DS_LUAJIT_INJECTOR_DIR": ""}
+            with mock.patch.dict(os.environ, env), ExitStack() as restore:
+                self.assertTrue(stage_inject_shell(game, restore=restore))
+                self.assertEqual(shell.read_bytes(), b"stub")
+                self.assertFalse(stale.exists())
+
+            self.assertEqual(shell.read_bytes(), b"original shell")
+            self.assertEqual(stale.read_bytes(), b"original module")
 
 
 class LogWatcherTest(unittest.TestCase):

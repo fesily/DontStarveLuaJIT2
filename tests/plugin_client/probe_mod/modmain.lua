@@ -314,6 +314,48 @@ local function try_start_host()
             return
         end
 
+        -- ServerCreationScreen lets TheSystemService create the cluster tree before the
+        -- shard index is written; without it save/session never exists and every save fails.
+        local DataDumper = rawget(_G, "DataDumper")
+        local mods_config = "return {}"
+        pcall(function()
+            if DataDumper and ShardSaveGameIndex.GetSlotEnabledServerMods then
+                mods_config = DataDumper(ShardSaveGameIndex:GetSlotEnabledServerMods(slot), nil, false)
+            end
+        end)
+        local cluster_info = {
+            mods_config = mods_config,
+            world1gen = "",
+            world2gen = "",
+            friends_only = false,
+            settings = {
+                NETWORK = {
+                    cluster_name = serverdata.name,
+                    cluster_password = serverdata.password or "",
+                    cluster_description = serverdata.description or "",
+                    lan_only_cluster = "true",
+                    offline_cluster = "true",
+                },
+                GAMEPLAY = {
+                    game_mode = serverdata.game_mode or "survival",
+                    pvp = serverdata.pvp and "true" or "false",
+                    max_players = tostring(serverdata.max_players or 6),
+                },
+            },
+        }
+        local TheSystemService = rawget(_G, "TheSystemService")
+        local trees_ok = false
+        if TheSystemService and TheSystemService.StartDedicatedServers then
+            local ok_sds, sds_ret = pcall(function()
+                return TheSystemService:StartDedicatedServers(slot, false, cluster_info, false, false, false, false)
+            end)
+            trees_ok = ok_sds and sds_ret and true or false
+        end
+        if not trees_ok then
+            token("LG_CLIENT_HOST_FAIL", "StartDedicatedServers_false")
+            return
+        end
+
         local ok_set, set_err = pcall(function()
             master:SetServerShardData(nil, serverdata, function()
                 finish_load("empty_worldgen")

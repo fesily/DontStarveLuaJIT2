@@ -2,9 +2,8 @@
 
 ``build_inject_env`` mirrors ``tests/plugin_server/run_dedicated_sim_pause.py``
 (``build_inject_env``) with ``ROOT`` = :func:`harness.game_dir.repo_root`.
-``stage_inject_shell`` mirrors ``tests/plugin_client/run_client_inject_smoke.py``
-(``ensure_injector``): the real Injector stays mod-local, the game bin64 only
-receives the thin shell (``Winmm.dll`` / POSIX stub). A shell already present in
+With ``stage_inject_shell`` the real Injector stays mod-local, and the game
+bin64 only receives the thin shell (``Winmm.dll`` / POSIX stub). A shell already present in
 game bin64 is refreshed when its content differs from the package one (hash
 compare), because a stale shell must not serve its data to a newer real module.
 
@@ -18,10 +17,12 @@ import hashlib
 import os
 import shutil
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import List, Optional
 
 from harness.game_dir import repo_root
+from harness.resources import temporary_path
 
 
 def _first_existing(paths: List[Path]) -> Optional[Path]:
@@ -48,7 +49,9 @@ def _file_digest(path: Path) -> Optional[str]:
         return None
 
 
-def _copy_if_different(src: Path, dst: Path) -> bool:
+def _copy_if_different(
+    src: Path, dst: Path, *, restore: Optional[ExitStack] = None
+) -> bool:
     """Copy ``src`` over ``dst`` unless both exist with identical content.
 
     Existence is not enough for a shell: a game-dir copy left by an older run is
@@ -60,6 +63,8 @@ def _copy_if_different(src: Path, dst: Path) -> bool:
         src_digest = _file_digest(src)
         if src_digest is not None and src_digest == _file_digest(dst):
             return False
+    if restore is not None:
+        restore.enter_context(temporary_path(dst if dst.parent.exists() else dst.parent))
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
     return True
@@ -161,16 +166,28 @@ def build_inject_env(game_dir: Path, extra: Optional[dict] = None) -> dict:
     return env
 
 
-def stage_inject_shell(game_dir: Path) -> bool:
+def _remove_stale(path: Path, restore: Optional[ExitStack]) -> None:
+    try:
+        if restore is None:
+            path.unlink()
+        else:
+            restore.enter_context(temporary_path(path))
+        print(f"[harness] removed stale game-dir {path.name} -> {path}")
+    except OSError as exc:
+        print(f"[harness] WARN: could not remove stale {path}: {exc}")
+
+
+def stage_inject_shell(game_dir: Path, *, restore: Optional[ExitStack] = None) -> bool:
     """Stage the inject shell into game bin64; keep the real Injector mod-local.
 
     Returns False when neither the real Injector nor the platform stub exists —
     the game is present but injection cannot work, which is a test failure (not
-    a skip), matching L-C's ``ensure_injector``.
+    a skip).
+
+    An optional exit stack restores any changed shell or stale module.
     """
     root = repo_root()
     bin64 = game_dir / "bin64"
-    bin64.mkdir(parents=True, exist_ok=True)
 
     if sys.platform.startswith("win"):
         winmm = bin64 / "Winmm.dll"
@@ -184,7 +201,7 @@ def stage_inject_shell(game_dir: Path) -> bool:
         if mod_winmm is not None:
             target = winmm if winmm.exists() else (winmm_alt if winmm_alt.exists() else winmm)
             existed = target.exists()
-            if _copy_if_different(mod_winmm, target):
+            if _copy_if_different(mod_winmm, target, restore=restore):
                 action = "refreshed" if existed else "installed"
                 print(f"[harness] {action} Winmm.dll shell -> {target}")
         elif not winmm.exists() and not winmm_alt.exists():
@@ -199,11 +216,7 @@ def stage_inject_shell(game_dir: Path) -> bool:
         # Drop stale game-dir real Injector so Winmm + DS_LUAJIT_INJECTOR is the path.
         stale = bin64 / "Injector.dll"
         if stale.exists() and real.resolve() != stale.resolve():
-            try:
-                stale.unlink()
-                print(f"[harness] removed stale game-dir Injector.dll -> {stale}")
-            except OSError as exc:
-                print(f"[harness] WARN: could not remove stale {stale}: {exc}")
+            _remove_stale(stale, restore)
         return True
 
     if sys.platform.startswith("linux"):
@@ -218,7 +231,7 @@ def stage_inject_shell(game_dir: Path) -> bool:
         )
         if stub_src is not None:
             existed = stub_dst.exists()
-            if _copy_if_different(stub_src, stub_dst):
+            if _copy_if_different(stub_src, stub_dst, restore=restore):
                 action = "refreshed" if existed else "installed"
                 print(f"[harness] {action} POSIX stub shell -> {stub_dst}")
 
@@ -229,11 +242,7 @@ def stage_inject_shell(game_dir: Path) -> bool:
         # Remove stale real module at game bin64 root (keep lib64 stub).
         stale = bin64 / "libInjector.so"
         if stale.exists() and (real is None or real.resolve() != stale.resolve()):
-            try:
-                stale.unlink()
-                print(f"[harness] removed stale game-dir libInjector.so -> {stale}")
-            except OSError as exc:
-                print(f"[harness] WARN: could not remove stale {stale}: {exc}")
+            _remove_stale(stale, restore)
         return True
 
     if sys.platform == "darwin":

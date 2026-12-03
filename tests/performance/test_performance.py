@@ -25,11 +25,13 @@ import etw_cpu
 import crash_dumps
 import server_load
 import run_report
+from harness import network
+from plugin_client import run_client_inject_smoke as smoke
 
 
 class MeasurementTest(unittest.TestCase):
     def test_ready_line_is_published_after_observer_completion(self):
-        process = perf.smoke.LogProcess("fixture")
+        process = network.LogProcess("fixture")
         process.started_at = 100
         completed = []
 
@@ -38,13 +40,13 @@ class MeasurementTest(unittest.TestCase):
             completed.append(at)
 
         process.on_observe = observe
-        with patch.object(perf.smoke.time, "perf_counter", return_value=102):
+        with patch.object(network.time, "perf_counter", return_value=102):
             process.observe("WORLD_READY")
         self.assertEqual(completed, [102])
         self.assertEqual(process.elapsed_until("WORLD_READY"), 2)
 
     def test_observer_failure_marks_fatal_without_losing_log_output(self):
-        process = perf.smoke.LogProcess("fixture")
+        process = network.LogProcess("fixture")
 
         def fail(*args):
             raise OSError("clock failed")
@@ -107,8 +109,8 @@ class MeasurementTest(unittest.TestCase):
                 dump_dir=root / "dumps", output=root / "batch.json", log_dir=root / "logs")
             with patch.object(server_load.tempfile, "mkdtemp", return_value=str(persist)), \
                     patch.object(server_load, "prepare"), \
-                    patch.object(perf.smoke, "start_dedicated", return_value=server), \
-                    patch.object(perf.smoke, "wait_dedicated_ready", return_value=True), \
+                    patch.object(network, "start_dedicated", return_value=server), \
+                    patch.object(network, "wait_dedicated_ready", return_value=True), \
                     patch.object(server_load.perf, "module_confirmed", return_value=True), \
                     patch.object(server_load.stress, "verify_mode", side_effect=RuntimeError("wrong JIT")), \
                     patch.object(crash_dumps.shutil, "copy2", side_effect=OSError("disk full")), \
@@ -575,28 +577,29 @@ class MeasurementTest(unittest.TestCase):
         self.assertIsNone(result["worldgen_map_cpu_seconds"])
 
     def test_monotonic_first_observation_excludes_polling_delay(self):
-        process = perf.smoke.LogProcess("fixture")
+        process = network.LogProcess("fixture")
         process.started_at = 100
-        with patch.object(perf.smoke.time, "perf_counter", side_effect=[102.5, 110]):
+        with patch.object(network.time, "perf_counter", side_effect=[102.5, 110]):
             process.observe("WORLD_READY")
             process.observe("WORLD_READY again")
         self.assertEqual(process.elapsed_until("WORLD_READY"), 2.5)
         self.assertIsNone(process.elapsed_until("missing"))
 
     def test_smoke_report_retains_failed_runs_and_excludes_hold_from_readiness(self):
-        server = perf.smoke.LogProcess("server")
+        server = network.LogProcess("server")
         server.started_at = 100
-        client = perf.smoke.LogProcess("client")
+        client = network.LogProcess("client")
         client.started_at = 120
-        with patch.object(perf.smoke.time, "perf_counter", side_effect=[115, 125, 150]):
+        with patch.object(network.time, "perf_counter", side_effect=[115, 123, 125, 150]):
             server.observe("Telling Client our new session identifier")
-            client.observe("LG_CLIENT_INJECT_OK")
+            client.observe("[core.vm] force-running signature + ReplaceLuaModule")
+            client.observe("[core.vm] signature + ReplaceLuaModule OK vm=luajit")
             client.observe("LG_CLIENT_WORLD_READY")
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "timings.json"
-            with patch.object(perf.smoke.time, "perf_counter", return_value=180):
+            with patch.object(smoke.time, "perf_counter", return_value=180):
                 with contextlib.redirect_stdout(io.StringIO()):
-                    perf.smoke.report_timings("p1b", 99, 150, False, server, client, output)
+                    smoke.report_timings("p1b", 99, 150, False, server, client, output)
             result = json.loads(output.read_text(encoding="utf-8"))
         self.assertFalse(result["success"])
         self.assertEqual(result["server_launch_to_world_seconds"], 15)

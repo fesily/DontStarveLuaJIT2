@@ -35,6 +35,8 @@ sys.path.insert(0, str(SELF))
 import run as perf  # noqa: E402
 import stress_startup as stress  # noqa: E402
 from crash_dumps import collect_dumps  # noqa: E402
+from harness import network  # noqa: E402
+from harness.game_dir import find_server_exe  # noqa: E402
 
 DEFAULT_CLUSTER_SOURCE = os.environ.get("DS_CLUSTER_SOURCE")
 DEFAULT_BUILD = ROOT / "builds/game-performance-vm-etw-switch-release/luajit"
@@ -103,9 +105,9 @@ def run_instance(index: int, args, game: pathlib.Path,
                                  encoding="utf-8") +
                              args.extra_lua,
             }
-            server = perf.smoke.start_dedicated(game, cluster, persist, env)
+            server = network.start_dedicated(game, cluster, persist, env)
             record["pid"] = server.proc.pid
-            ok = perf.smoke.wait_dedicated_ready(server, args.timeout)
+            ok = network.wait_dedicated_ready(server, args.timeout)
             record["ready"] = bool(ok) and not server.fatal
             record["ready_seconds"] = server.elapsed_until(perf.READY)
             record["save_loaded"] = next(
@@ -220,7 +222,7 @@ def main() -> int:
     runtime = perf.build_release.validate_runtime(args.injector)
 
     game = perf.resolve_game_dir(None)
-    if game is None or not perf.smoke.find_server_exe(game):
+    if game is None or not find_server_exe(game):
         parser.error("DST dedicated server binary is required")
     inventory = stress.mod_inventory(args.cluster_source, game)
     missing = [r["id"] for r in inventory if not r["path"]]
@@ -234,8 +236,8 @@ def main() -> int:
     with perf.release_shell(game, args.injector), \
             perf.runtime_config(game, args.injector), \
             stress.workshop_mounts(game, inventory), \
-            perf.injected_mod(game, SELF / "startup_probe", "ds_startup_probe"):
-        perf.smoke.install_probe(game)
+            perf.injected_mod(game, SELF / "startup_probe", "ds_startup_probe"), \
+            network.client_probe(game):
         try:
             for index in range(args.instances):
                 thread = threading.Thread(target=run_instance,

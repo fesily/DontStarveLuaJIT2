@@ -1,29 +1,16 @@
 """Boot DST and verify that Lua services cross engine-owned mod environments."""
-import contextlib
 import json
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS_DIR))
 
-from harness.cluster import write_offline_cluster
-from harness.game_dir import find_server_exe, resolve_game_dir
-from harness.inject_env import stage_inject_shell
-from harness.launch import DedicatedProc
-from harness.mods import injected_mod
-from harness.skip import map_exit, skip_code
+from harness.executor import dedicated_executor, run_dedicated_case
 
 
 def main(injector, core_vm, vm, fixture):
-    game_dir = resolve_game_dir()
-    if game_dir is None or find_server_exe(game_dir) is None:
-        return skip_code("DST dedicated binary not found")
-    if not stage_inject_shell(game_dir):
-        return 1
-
     installer = "ds_harness_luajit_puc"
     cases = [
         ("a", {"requires": ["probe.value", "probe.native.mix"]}, f"""
@@ -60,8 +47,8 @@ print("[probe] failed provider leaked")
         ("duplicate_b", {"provides": ["probe.duplicate"]},
          'print("[probe] duplicate entry ran")'),
     ]
-    with tempfile.TemporaryDirectory(prefix="dst_plugin_services_") as tmp, contextlib.ExitStack() as stack:
-        work = Path(tmp)
+    with dedicated_executor("DsHarnessPluginServices") as executor:
+        work = executor.work_dir
         core_vm = Path(core_vm).resolve()
         fixture = Path(fixture).resolve()
         plugin_root = work / "plugins"
@@ -77,7 +64,7 @@ print("[probe] failed provider leaked")
                 {"id": "probe.native.mix", "expose_to_lua": True},
             ]},
         }), encoding="ascii")
-        stack.enter_context(injected_mod(game_dir, TESTS_DIR.parent / "Mod", installer))
+        executor.install_mod(TESTS_DIR.parent / "Mod", installer)
         mods = [installer]
         for name, manifest, source in cases:
             folder = "ds_harness_service_" + name
@@ -97,21 +84,18 @@ print("[probe] failed provider leaked")
             (path / "plugin.json").write_text(json.dumps({
                 "id": "probe." + name, "lua": {"entry": "entry.lua", **manifest},
             }), encoding="ascii")
-            stack.enter_context(injected_mod(game_dir, path, folder))
+            executor.install_mod(path, folder)
             mods.append(folder)
 
-        persist = work / "persist"
-        cluster = "DsHarnessPluginServices"
-        log = write_offline_cluster(persist, cluster)
+        log = executor.shard_log
         overrides = "return {" + ",".join(f'["{mod}"]={{enabled=true}}' for mod in mods) + "}\n"
         log.parents[1].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
         log.parents[2].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
-        proc = DedicatedProc()
-        try:
-            proc.start(game_dir, persist, cluster, "Master", force_mods=";".join(mods), extra_env={
-                "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
-                "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
-            })
+        inject_env = {
+            "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
+            "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
+        }
+        with executor.server(force_mods=";".join(mods), extra_env=inject_env) as proc:
             ok = all(proc.logs.wait_any([message], 30) is not None for message in (
                 "ReplaceLuaModule OK vm=" + vm,
                 "[probe] plugin service available",
@@ -119,8 +103,6 @@ print("[probe] failed provider leaked")
                 "probe.cycle_a: service dependency cycle",
                 "probe.duplicate_a: probe.duplicate provided by",
             ))
-        finally:
-            proc.stop()
 
         forbidden = ("[probe] failed provider leaked", "[probe] cyclic entry ran",
                      "[probe] duplicate entry ran")
@@ -128,4 +110,4 @@ print("[probe] failed provider leaked")
 
 
 if __name__ == "__main__":
-    sys.exit(map_exit(main(*sys.argv[1:])))
+    sys.exit(run_dedicated_case(main, *sys.argv[1:]))

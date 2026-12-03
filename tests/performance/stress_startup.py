@@ -15,6 +15,8 @@ import tempfile
 import time
 
 import run as perf
+from harness import network
+from harness.game_dir import find_client_exe, find_server_exe
 from process_clock import cpu_seconds
 from native_sample import NativeSamples
 from crash_dumps import collect_dumps
@@ -138,13 +140,13 @@ def measure(args, game, inventory, label, module, mode, round_number, warmup):
             env["GAME_LUA_MODULE_NAME"] = str(module)
         if native:
             native.start()
-        server = perf.smoke.start_dedicated(
+        server = network.start_dedicated(
             game, "DsPerformance", persist, env, observe)
         processes.append(server)
         record["pids"] = {"dedicated": server.proc.pid}
         if native:
             native.mark(server, "STARTUP_LAUNCHED", time.perf_counter())
-        if not perf.smoke.wait_dedicated_ready(server, args.timeout) or server.fatal:
+        if not network.wait_dedicated_ready(server, args.timeout) or server.fatal:
             raise RuntimeError("server did not become ready")
         verify_mode(server, module, args.injector, mode, args.etw)
         save = next((line for line in server.lines if "[ds_perf] SAVE_LOADED " in line), None)
@@ -160,14 +162,14 @@ def measure(args, game, inventory, label, module, mode, round_number, warmup):
                           STRESS_CONNECT_PORT="10999", STRESS_SKIP_MOD_WARNING="1",
                           STRESS_CHARACTER="wilson")
         server_cpu_before_client = cpu_seconds(server.proc.pid)
-        client = perf.smoke.start_client(
+        client = network.start_client(
             game, "plugin_lc_probe;stress_test_bot", client_env,
             persist_root=persist / "client", on_observe=observe)
         processes.append(client)
         record["pids"]["client"] = client.proc.pid
         if native:
             native.mark(client, "STARTUP_LAUNCHED", time.perf_counter())
-        if not perf.smoke.wait_tokens(client, (
+        if not network.wait_tokens(client, (
                 "LG_CLIENT_WORLD_READY", "LG_CLIENT_VM_TYPE"), args.timeout):
             raise RuntimeError("client did not become playable")
         if client.token_bodies["LG_CLIENT_VM_TYPE"] != record["vm_type"]:
@@ -249,7 +251,7 @@ def main():
     if args.repeat < 1 or args.warmup < 0:
         parser.error("invalid repeat/warmup")
     game = perf.resolve_game_dir(None)
-    if game is None or not perf.smoke.find_server_exe(game) or not perf.smoke.find_client_exe(game):
+    if game is None or not find_server_exe(game) or not find_client_exe(game):
         parser.error("DST server and client binaries are required")
     inventory = mod_inventory(args.cluster_source, game)
     missing = [r["id"] for r in inventory if not r["path"]]
@@ -285,8 +287,8 @@ def main():
         "etw": args.etw, "repeat": args.repeat, "warmup": args.warmup,
         "keep_going": args.keep_going,
         "jit_policy": "explicit mode before main.lua; validated at mod/game/sim/playable milestones",
-        "game_server_sha256": perf.build_release.digest(perf.smoke.find_server_exe(game)),
-        "game_client_sha256": perf.build_release.digest(perf.smoke.find_client_exe(game)),
+        "game_server_sha256": perf.build_release.digest(find_server_exe(game)),
+        "game_client_sha256": perf.build_release.digest(find_client_exe(game)),
     }
     records = []
     try:
@@ -294,8 +296,9 @@ def main():
             stack.enter_context(perf.release_shell(game, args.injector))
             stack.enter_context(workshop_mounts(game, inventory))
             stack.enter_context(perf.injected_mod(game, SELF / "startup_probe", "ds_startup_probe"))
-            perf.smoke.install_probe(game)
-            perf.smoke.install_stress_bot(game)
+            network.ensure_steam_appid(game, stack)
+            stack.enter_context(network.client_probe(game))
+            stack.enter_context(network.stress_bot(game))
             for number in range(args.warmup + args.repeat):
                 groups = args.vm if number % 2 == 0 else list(reversed(args.vm))
                 for label, module in groups:

@@ -39,3 +39,15 @@ Add new CTest registrations under `tests/suites` with
 `ds_add_test(<subgroup> <test_name> COMMAND ...)`. Use
 `ds_add_game_runtime_test` for game launch scripts to apply the shared
 environment, skip status and lock.
+
+Dedicated mod tests use `harness.executor.dedicated_executor` to prepare an
+isolated cluster and stage test fixtures. Each `executor.server(...)` context
+owns one launch. Subsequent launches in the same executor reuse the saves.
+Read the process logs and exit code to assert the scenario. Use
+`run_dedicated_case` at the script entry point to report missing prerequisites
+to CTest.
+
+Client tests use `harness.network.client_executor`. The loopback case starts
+an isolated dedicated cluster and connects the client to it. The host case
+starts the client with the selected local save slot. Performance tools use the
+same launch and log observation helpers for their own measurements.
