@@ -407,29 +407,13 @@ else()
 endif()
 ds_add_test(offline_plugins enabled_dst_mods COMMAND test_enabled_dst_mods)
 
-ds_add_test(offline_plugins config_patch_screen
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/config_patch/run_spec.py
-)
-set_tests_properties(config_patch_screen PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-
-ds_add_test(offline_plugins plugin_package_load
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/run_package_load.py
-)
-set_tests_properties(plugin_package_load PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-
-ds_add_test(offline_plugins plugin_option_bake
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/run_bake_plugin_options.py
-)
-set_tests_properties(plugin_option_bake PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+ds_add_standalone_lua_test(offline_plugins config_patch_screen lua
+    tests/config_patch/config_patch_screen_spec.lua)
+ds_add_standalone_lua_test(offline_plugins plugin_package_load lua
+    tests/plugin/package_load_spec.lua)
+ds_add_standalone_lua_test(offline_plugins plugin_option_bake lua
+    tests/plugin/bake_plugin_options_spec.lua)
+set_property(TEST plugin_option_bake PROPERTY ENVIRONMENT "BAKE_PLUGIN_OPTIONS_AS_MODULE=1")
 
 # Targets that compile the external-pack core list include ConfigSchema.cpp, which
 # includes the generated src/modinfo.hpp (create_modinfo_hpp).

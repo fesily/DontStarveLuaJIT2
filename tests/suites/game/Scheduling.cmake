@@ -16,6 +16,8 @@ if(TEST signatures_up_to_date)
             plugin_client_host_smoke
             game_mod_throw_abort
             game_puc_string_dump
+            game_lua_executor_luajit
+            game_lua_executor_puc51
             game_performance_worldgen
             game_performance_startup
             windows_signatures

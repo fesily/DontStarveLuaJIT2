@@ -1,4 +1,11 @@
-if (WIN32)
+ds_add_standalone_lua_test(offline_vm lua_executor_puc51 lua tests/harness/lua_smoke.lua)
+set_property(TEST lua_executor_puc51 PROPERTY ENVIRONMENT "DS_TEST_LUA_VM=puc51;DS_TEST_LUA_ENV=standalone")
+if (TARGET ${LUAJIT_HOST_EXECUTABLE_TARGET})
+    ds_add_standalone_lua_test(offline_vm lua_executor_luajit ${LUAJIT_HOST_EXECUTABLE_TARGET} tests/harness/lua_smoke.lua)
+    set_property(TEST lua_executor_luajit PROPERTY ENVIRONMENT "DS_TEST_LUA_VM=luajit;DS_TEST_LUA_ENV=standalone")
+endif ()
+
+if (WIN32 AND TARGET ${LUAJIT_HOST_EXECUTABLE_TARGET})
     add_library(lua51_sync_strfmt_pushfstring_module MODULE
         lua51_sync/strfmt_pushfstring_module.c)
     add_custom_target(lua51_sync_artifacts
@@ -15,22 +22,20 @@ if (WIN32)
 
     ds_add_test(offline_vm lua51_sync
         COMMAND ${CMAKE_COMMAND} -E env
-            LUA51_SYNC_BUILD_DIR=${CMAKE_BINARY_DIR}
-            LUA51_SYNC_CONFIG=$<CONFIG>
+            LUA51_EXE=$<TARGET_FILE:lua>
+            LUAJIT_EXE=$<TARGET_FILE:${LUAJIT_HOST_EXECUTABLE_TARGET}>
+            STRFMT_PUSHFSTRING_MODULE=$<TARGET_FILE:lua51_sync_strfmt_pushfstring_module>
             ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/lua51_sync/run.py
     )
     set_tests_properties(lua51_sync PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_property(TEST lua51_sync APPEND PROPERTY LABELS lua_executor)
 endif ()
 
-ds_add_test(offline_vm fork_save_lua
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        FORK_SAVE_CONFIG=$<CONFIG>
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/fork_save/run.py
-)
-set_tests_properties(fork_save_lua PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+ds_add_standalone_lua_test(offline_vm fork_save_lua_puc51 lua tests/fork_save/fork_save_spec.lua)
+if (TARGET ${LUAJIT_HOST_EXECUTABLE_TARGET})
+    ds_add_standalone_lua_test(offline_vm fork_save_lua ${LUAJIT_HOST_EXECUTABLE_TARGET} tests/fork_save/fork_save_spec.lua)
+endif ()
 
 # --- PUC 5.1 string.dump proof host ---
 # Dual-VM by construction: the host links the production dump service and the
@@ -111,14 +116,10 @@ endif ()
 
 # Mod/scripts/luajit_surface.lua: the granted env's GLOBAL proxy under DST's
 # scripts/strict.lua (main-chunk declarations, function refusals, __declared bookkeeping).
-ds_add_test(offline_vm lua_surface
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/run_lua_host.py
-        ${CMAKE_CURRENT_SOURCE_DIR}/lua_surface/luajit_surface_spec.lua
-)
-set_tests_properties(lua_surface PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+ds_add_standalone_lua_test(offline_vm lua_surface_puc51 lua tests/lua_surface/luajit_surface_spec.lua)
+if (TARGET ${LUAJIT_HOST_EXECUTABLE_TARGET})
+    ds_add_standalone_lua_test(offline_vm lua_surface ${LUAJIT_HOST_EXECUTABLE_TARGET} tests/lua_surface/luajit_surface_spec.lua)
+endif ()
 
 if (NOT DS_PUC_ONLY)
 # --- LuaJIT traceback engine-parity ---
@@ -127,53 +128,13 @@ if (NOT DS_PUC_ONLY)
 # "        =(tail call) ?" line per elided tail call instead of the upstream
 # "(...tail calls...)" marker (LJ_DS_TRACEBACK_PATCH). Both cases fail when the
 # corresponding switch in 3rd/luajit/src/lj_arch.h is turned off.
-foreach(_ds_vm_parity_case metamethod_name tailcall_lines)
-    ds_add_test(offline_vm luajit_parity_${_ds_vm_parity_case}
-        COMMAND ${LUAJIT_HOST_EXECUTABLE_TARGET}
-            -joff
-            ${CMAKE_CURRENT_SOURCE_DIR}/lua_vm_parity/${_ds_vm_parity_case}.lua)
-    set_tests_properties(luajit_parity_${_ds_vm_parity_case} PROPERTIES
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        LABELS luajit_parity)
+# Includes the top-level Lua-to-Lua and Lua-to-C tail-frame cases and the
+# result-forwarding checks for a C callee.
+foreach(_ds_vm_parity_case metamethod_name tailcall_lines mainchunk_tailcall xpcall_tailcall c_tailcall_values)
+    ds_add_standalone_lua_test(offline_vm luajit_parity_${_ds_vm_parity_case} ${LUAJIT_HOST_EXECUTABLE_TARGET}
+        tests/lua_vm_parity/${_ds_vm_parity_case}.lua --option=-joff)
+    set_property(TEST luajit_parity_${_ds_vm_parity_case} APPEND PROPERTY LABELS luajit_parity)
 endforeach()
-
-# Main-chunk top-level tail calls: the chunk is called from C, so its frame
-# carries a C-caller marker; an in-place tail call must still leave one 5.1
-# "tail" level per elided frame.  The repro ships in tests/lua_vm_parity/
-# (fork-side copy in 3rd/luajit/test/compat51/); details in
-# 3rd/luajit/doc/tailcall-level-parity.md.  Fails when LUA_COMPAT_TAILCALL_COUNT
-# is switched off.
-ds_add_test(offline_vm luajit_parity_mainchunk_tailcall
-    COMMAND ${LUAJIT_HOST_EXECUTABLE_TARGET}
-        -joff
-        ${CMAKE_CURRENT_SOURCE_DIR}/lua_vm_parity/mainchunk_tailcall.lua)
-set_tests_properties(luajit_parity_mainchunk_tailcall PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    LABELS luajit_parity)
-
-# Engine-parity repro for a tail call to a C function (DST's RunInEnvironment
-# does `return xpcall(...)`): LUA_COMPAT_TAILCALL_CFRAME keeps the caller frame
-# and names the C frame, so the report matches the engine's. The script prints
-# the report and pins the shape; see mac-lua51-parity-audit 5.2.
-ds_add_test(offline_vm luajit_parity_xpcall_tailcall
-    COMMAND ${LUAJIT_HOST_EXECUTABLE_TARGET}
-        -joff
-        ${CMAKE_CURRENT_SOURCE_DIR}/lua_vm_parity/xpcall_tailcall.lua)
-set_tests_properties(luajit_parity_xpcall_tailcall PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    LABELS luajit_parity)
-
-# C-callee tail calls: result forwarding (0..N values), surviving caller frames
-# and Lua tail calls still eliding in interpreted functions. JIT-on checks
-# validate result forwarding without requiring compiled tail-frame parity.
-ds_add_test(offline_vm luajit_parity_c_tailcall_values
-    COMMAND ${LUAJIT_HOST_EXECUTABLE_TARGET}
-        -joff
-        ${CMAKE_CURRENT_SOURCE_DIR}/lua_vm_parity/c_tailcall_values.lua)
-set_tests_properties(luajit_parity_c_tailcall_values PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    LABELS luajit_parity)
-
 
 # --- LuaJIT variant registry characterization test ---
 # Asserts that the generated variant contract file describes the registered

@@ -8,13 +8,8 @@ ds_add_test(offline_tooling path_narrowing
 set_tests_properties(path_narrowing PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
-ds_add_test(offline_tooling plugin_option_bake_check
-    COMMAND ${CMAKE_COMMAND} -E env
-        REPO_ROOT=${CMAKE_SOURCE_DIR}
-        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin/run_bake_check.py
-)
-set_tests_properties(plugin_option_bake_check PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+ds_add_standalone_lua_test(offline_tooling plugin_option_bake_check lua
+    tools/bake_plugin_options.lua --script-arg=--check)
 
 ds_add_test(offline_tooling plugin_trunk_surface
     COMMAND ${PYTHON_EXECUTABLE_NAME}

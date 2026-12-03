@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import difflib
 import os
-import subprocess
 import sys
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[2]
 PROBE = Path(__file__).resolve().with_name("string_hash_distribution_probe.lua")
 
 # Resolve the runtimes exactly like run.py does (same build dir, same config
@@ -27,13 +25,7 @@ def runtime_path(env_name: str, default_path: Path) -> Path:
 def run_probe(executable: Path) -> list[str]:
     if not executable.exists():
         raise FileNotFoundError(f"runtime not found: {executable}")
-    result = subprocess.run(
-        [str(executable), str(PROBE)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = suite.StandaloneLuaExecutor(executable).run(PROBE)
     if result.returncode != 0:
         raise RuntimeError(
             f"probe failed for {executable}\n"

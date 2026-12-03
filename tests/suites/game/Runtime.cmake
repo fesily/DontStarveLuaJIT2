@@ -18,6 +18,22 @@ function(ds_add_game_runtime_test group name timeout script)
         RESOURCE_LOCK dst_game_server)
 endfunction()
 
+function(ds_add_game_lua_test name vm script)
+    ds_add_game_runtime_test(game_lua ${name} 120 run_lua.py
+        --game ${vm} --injector $<TARGET_FILE:Injector>
+        "${CMAKE_CURRENT_SOURCE_DIR}/${script}")
+    set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT "DS_TEST_LUA_VM=${vm};DS_TEST_LUA_ENV=game")
+    set_property(TEST ${name} APPEND PROPERTY LABELS lua_executor)
+endfunction()
+
+# The injector reads -e through CommandLineToArgvW or /proc/self/cmdline.
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ds_add_game_lua_test(game_lua_executor_puc51 puc51 harness/lua_smoke.lua)
+    if(NOT DS_PUC_ONLY)
+        ds_add_game_lua_test(game_lua_executor_luajit luajit harness/lua_smoke.lua)
+    endif()
+endif()
+
 ds_add_game_runtime_test(game_server plugin_dedicated_sim_pause 600
     plugin_server/run_dedicated_sim_pause.py)
 

@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 _POLL_INTERVAL = 0.2
 
@@ -123,7 +123,9 @@ class LogWatcher:
                 if line.strip():
                     self._emit(line)
 
-    def wait_any(self, patterns: Iterable[str], timeout: float) -> Optional[str]:
+    def wait_any(
+        self, patterns: Iterable[str], timeout: float, *, stop: Callable[[], bool] | None = None,
+    ) -> Optional[str]:
         """Return the first collected line containing any pattern, else None."""
         patterns = tuple(patterns)
         deadline = time.monotonic() + timeout
@@ -132,7 +134,7 @@ class LogWatcher:
             for line in self._snapshot():
                 if any(pattern in line for pattern in patterns):
                     return line
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline or (stop is not None and stop()):
                 return None
             time.sleep(_POLL_INTERVAL)
 

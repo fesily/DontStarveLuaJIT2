@@ -5,6 +5,17 @@ function(ds_add_test group name)
     set_property(TEST "${name}" PROPERTY DS_TEST_GROUP "${group}")
 endfunction()
 
+function(ds_add_standalone_lua_test group name interpreter script)
+    ds_add_test(${group} ${name}
+        COMMAND ${PYTHON_EXECUTABLE_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/run_lua.py"
+            --standalone $<TARGET_FILE:${interpreter}> ${ARGN}
+            "${CMAKE_SOURCE_DIR}/${script}")
+    set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        LABELS lua_executor
+        TIMEOUT 90)
+endfunction()
+
 include(suites/standalone/Doctest.cmake)
 include(suites/standalone/Native.cmake)
 include(suites/standalone/Plugins.cmake)

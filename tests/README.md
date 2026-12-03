@@ -19,6 +19,7 @@ ctest --preset game -j 4
 | `game` | `game_signatures` | Signature checks against installed Linux or Windows game binaries |
 | `game` | `game_client` | Client injection and local hosting |
 | `game` | `game_server` | Dedicated server and in-game mod regressions |
+| `game` | `game_lua` | Lua scripts executed through the injected DST `-e` entry point |
 | `game` | `game_performance` | World generation and startup profiles |
 
 Add `-N` to list tests or `-L '^game_server$'` to select a subgroup. Both presets
@@ -51,3 +52,20 @@ Client tests use `harness.network.client_executor`. The loopback case starts
 an isolated dedicated cluster and connects the client to it. The host case
 starts the client with the selected local save slot. Performance tools use the
 same launch and log observation helpers for their own measurements.
+
+**Lua Executors**
+
+Use `ds_add_standalone_lua_test` with the CMake LuaJIT or PUC Lua 5.1 target
+for scripts that run without DST. Use `ds_add_game_lua_test` for scripts that
+need DST's Lua globals during startup. The game backend uses the dedicated
+server and selects either LuaJIT (`luajit`) or the engine's Lua 5.1 (`puc51`).
+It reports script errors through CTest even if the server exits successfully.
+Use the dedicated mod executor directly for tests that need a running world,
+world generation, saves, or mod lifecycle callbacks.
+
+Run the registered Lua executor cases with `ctest --preset offline -L
+'^lua_executor$'` and `ctest --preset game -L '^lua_executor$'`. Both backends
+accept a script directly through `python tests/run_lua.py`. Select an
+interpreter with `--standalone <path>` or use `--game luajit` / `--game puc51`
+with `--injector <path>` for a specific build. PUC-only builds omit the
+LuaJIT matrix entries. The game entries are registered on Linux and Windows.
