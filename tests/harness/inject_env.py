@@ -1,7 +1,5 @@
 """Inject environment + shell staging, extracted from L-G / L-C.
 
-``build_inject_env`` mirrors ``tests/plugin_server/run_dedicated_sim_pause.py``
-(``build_inject_env``) with ``ROOT`` = :func:`harness.game_dir.repo_root`.
 With ``stage_inject_shell`` the real Injector stays mod-local, and the game
 bin64 only receives the thin shell (``Winmm.dll`` / POSIX stub). A shell already present in
 game bin64 is refreshed when its content differs from the package one (hash

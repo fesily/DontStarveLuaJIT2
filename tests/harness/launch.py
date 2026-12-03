@@ -1,8 +1,7 @@
 """Launch the DST dedicated server for harness tests.
 
-Mirrors the L-G launch (``tests/plugin_server/run_dedicated_sim_pause.py``)
-with two differences: the persistent storage root is caller-supplied (isolated
-temp tree instead of ``APP:Klei/``) and the mod list is forced through the
+The persistent storage root is caller-supplied (typically an isolated temp
+tree instead of ``APP:Klei/``) and the mod list is forced through the
 ``force_enable_mods`` process environment, which
 ``InjectorConfig::getEnvOrCmdValue`` prefers over ``-force_enable_mods=`` CLI.
 

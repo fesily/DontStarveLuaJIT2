@@ -7,11 +7,12 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Callable, Iterator
 
-from harness.cluster import remove_persist_tree, write_offline_cluster
+from harness.cluster import DEFAULT_SERVER_PORT, remove_persist_tree, write_offline_cluster
 from harness.game_dir import find_server_exe, resolve_game_dir
 from harness.inject_env import stage_inject_shell
-from harness.launch import DedicatedProc
+from harness.launch import SHUTDOWN_TIMEOUT, DedicatedProc
 from harness.mods import injected_mod
+from harness.ports import free_udp_port
 from harness.skip import map_exit, skip_code
 
 
@@ -34,7 +35,8 @@ class DedicatedExecutor:
         self.persist_root = work_dir / "persist"
         self.cluster = cluster
         self.shard = shard
-        self.shard_log = write_offline_cluster(self.persist_root, cluster, shard)
+        server_port = free_udp_port(DEFAULT_SERVER_PORT)
+        self.shard_log = write_offline_cluster(self.persist_root, cluster, shard, server_port)
         self._cleanup = cleanup
         self._staged = False
         self._running = False
@@ -49,6 +51,7 @@ class DedicatedExecutor:
         force_mods: str = "",
         extra_env: dict | None = None,
         extra_args: list[str] | None = None,
+        shutdown_timeout: float = SHUTDOWN_TIMEOUT,
     ) -> Iterator[DedicatedProc]:
         if self._running:
             raise RuntimeError("the dedicated shard already has an active launch")
@@ -68,14 +71,18 @@ class DedicatedExecutor:
             )
             yield proc
         finally:
-            proc.stop()
-            self._running = False
+            try:
+                proc.stop(timeout=shutdown_timeout)
+            finally:
+                self._running = False
 
 
 @contextmanager
-def dedicated_executor(cluster: str, *, shard: str = "Master") -> Iterator[DedicatedExecutor]:
+def dedicated_executor(
+    cluster: str, *, shard: str = "Master", game_dir: Path | str | None = None,
+) -> Iterator[DedicatedExecutor]:
     """Prepare an isolated shard. Keep its saves available between server boots."""
-    game_dir = resolve_game_dir()
+    game_dir = Path(game_dir).resolve() if game_dir is not None else resolve_game_dir()
     exe = find_server_exe(game_dir) if game_dir is not None else None
     if game_dir is None or exe is None:
         raise _MissingDedicatedServer("DST dedicated binary not found")

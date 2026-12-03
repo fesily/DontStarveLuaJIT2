@@ -36,6 +36,7 @@ TESTS_DIR = Path(__file__).resolve().parents[1]
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
+from harness.cluster import enable_mod_in_shard  # noqa: E402
 from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
 from harness.logs import tail  # noqa: E402
 
@@ -73,24 +74,6 @@ for _sig in ("SIGSEGV", "SIGBUS"):
 
 def _fmt_status(status: int | None) -> str:
     return "running" if status is None else f"{status} (0x{status & 0xFFFFFFFF:08X})"
-
-
-def enable_mod_in_shard(shard_log: Path, folder: str) -> Path:
-    """Enable ``folder`` through the engine's own switch.
-
-    ``write_offline_cluster`` deliberately writes no ``modoverrides.lua`` (its
-    callers drive mods through the injector's ``force_enable_mods``), and the
-    engine never reads ``force_enable_mods`` - so this run enables the mod the way
-    a real install does.
-
-    Path: the engine resolves ``../modoverrides.lua`` against the shard's
-    ``save/`` directory, so it reads ``<cluster>/<shard>/modoverrides.lua``.
-    Verified on build 763928: cluster-level, ``<root>/``, ``<root>/DoNotStarveTogether/``
-    and ``<game>/`` copies are all ignored.
-    """
-    path = shard_log.parent / "modoverrides.lua"
-    path.write_text(f'return {{ ["{folder}"] = {{ enabled = true }} }}\n', encoding="utf-8")
-    return path
 
 
 def main() -> int:

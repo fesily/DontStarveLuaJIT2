@@ -76,6 +76,9 @@ class DedicatedExecutorTest(unittest.TestCase):
         resolve = mock.patch("harness.executor.resolve_game_dir", return_value=self.game)
         resolve.start()
         self.addCleanup(resolve.stop)
+        port = mock.patch("harness.executor.free_udp_port", return_value=12000)
+        port.start()
+        self.addCleanup(port.stop)
 
     def test_missing_game_uses_existing_skip_policy(self) -> None:
         self.exe.unlink()
@@ -114,9 +117,11 @@ class DedicatedExecutorTest(unittest.TestCase):
         with mock.patch("harness.executor.stage_inject_shell", return_value=True) as stage, \
                 mock.patch("harness.launch.build_inject_env", return_value={}), \
                 mock.patch("harness.launch.subprocess.Popen", side_effect=launch):
-            with dedicated_executor("test") as executor:
+            with dedicated_executor("test", game_dir=self.game) as executor:
                 save = executor.shard_log.parent / "save"
                 save.mkdir()
+                server_ini = save.parent / "server.ini"
+                self.assertIn("server_port = 12000", server_ini.read_text(encoding="utf-8"))
                 with executor.server() as first:
                     executor.shard_log.write_text("old boot\n", encoding="ascii")
                 self.assertEqual(first.exit_code(), 0)
