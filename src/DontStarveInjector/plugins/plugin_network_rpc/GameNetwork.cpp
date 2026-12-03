@@ -329,17 +329,22 @@ NetworkRpcStart GameNetWorkHookRpc4() {
                 sp->pro->orderingChannel = entityNetworkExtensionVal->channel;
             }
         }, nullptr, nullptr);
+    // gum_interceptor_attach() takes the listener as `transfer none`: the
+    // interceptor stores a raw pointer and never refs it. Unref'ing here freed
+    // the probe listener before the first invocation, so the first packets after
+    // a client joined dispatched through freed memory (0xC0000005 inside gum).
+    // Both listeners live for the process; the hooks are never uninstalled.
     const auto reset_result = ds::gum::attach(interceptor, (void *) rpc4_signal.target_va, reset_listener);
-    g_object_unref(reset_listener);
     if (reset_result != GUM_ATTACH_OK) {
+        g_object_unref(reset_listener);
         g_object_unref(serialize_listener);
         spdlog::error("[network.rpc] RPC4::Signal hook attachment failed ({})", int(reset_result));
         return NetworkRpcStart::Failed;
     }
     const auto serialize_result =
         ds::gum::attach(interceptor, (void *) component_serialize.target_va, serialize_listener);
-    g_object_unref(serialize_listener);
     if (serialize_result != GUM_ATTACH_OK) {
+        g_object_unref(serialize_listener);
         spdlog::error("[network.rpc] entity serialization hook attachment failed ({}) after RPC4::Signal",
                       int(serialize_result));
         return NetworkRpcStart::FailedPartial;
