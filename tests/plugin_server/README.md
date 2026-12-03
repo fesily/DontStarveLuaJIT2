@@ -53,4 +53,5 @@ user's `~/.klei` tree is never touched. A relative `-persistent_storage_root`
 
 ## CTest
 
-`plugin_dedicated_sim_pause` — without `DST_GAME_DIR` prints SKIP and exits 0 unless `LG_REQUIRE_GAME=1`.
+CTest marks `plugin_dedicated_sim_pause` skipped when the server binary cannot be found.
+Set `DS_REQUIRE_GAME=1` (or `LG_REQUIRE_GAME=1`) to treat that as a failure.

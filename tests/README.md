@@ -1,0 +1,41 @@
+# Automated Tests
+
+Configure and build before running the CTest presets:
+
+```sh
+cmake --preset ninja-multi-vcpkg
+cmake --build --preset ninja-vcpkg-release
+ctest --preset offline -j 4
+ctest --preset game -j 4
+```
+
+| Preset | Subgroup label | Coverage |
+| --- | --- | --- |
+| `offline` | `offline_native` | Native utilities, hooks, allocator and shared-library boundaries |
+| `offline` | `offline_plugins` | Plugin loading, services, configuration and sandboxed fixtures |
+| `offline` | `offline_vm` | Lua VM compatibility, host-side Lua specs and variant outputs |
+| `offline` | `offline_relocation` | Binary discovery and relocation against local fixtures |
+| `offline` | `offline_tooling` | Source checks, packaging and harness unit tests |
+| `game` | `game_signatures` | Signature checks against installed Linux or Windows game binaries |
+| `game` | `game_client` | Client injection and local hosting |
+| `game` | `game_server` | Dedicated server and in-game mod regressions |
+| `game` | `game_performance` | World generation and startup profiles |
+
+Add `-N` to list tests or `-L '^game_server$'` to select a subgroup. Both presets
+use Release by default. Pass `-C RelWithDebInfo` to select another built
+configuration. For a different build directory, use `ctest --test-dir <dir> -C
+<config> -LE '^game_required$'` for offline tests or `-L '^game_required$'` for
+game tests. The LuaJIT submodule tests take part in `offline` with any supported
+CMake version and get the `offline_vm` label with CMake 3.28 or newer.
+
+Use `tools/update_steam_paths.py` to configure the installed game path.
+Signature checks are registered when the relevant platform binaries are
+available at configure time. Game launch tests report missing prerequisites
+as CTest skips. Set `DS_REQUIRE_GAME=1` in the environment to fail on a skip.
+Configure with `-DDS_TEST_GAME_PERFORMANCE=ON` to register the performance
+profiles. Game launches share a CTest resource lock within one invocation.
+
+Add new CTest registrations under `tests/suites` with
+`ds_add_test(<subgroup> <test_name> COMMAND ...)`. Use
+`ds_add_game_runtime_test` for game launch scripts to apply the shared
+environment, skip status and lock.

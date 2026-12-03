@@ -44,6 +44,7 @@ if str(TESTS_DIR) not in sys.path:
 
 from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
 from harness.ports import free_udp_port  # noqa: E402
+from harness.skip import map_exit, skip_code  # noqa: E402
 from harness.logs import safe_print  # noqa: E402
 
 # Child output is decoded with errors="replace"; a legacy console code page
@@ -668,9 +669,7 @@ def main() -> int:
 
     game_dir = Path(args.game_dir) if args.game_dir else resolve_game_dir()
     if not game_dir or not find_server_exe(game_dir):
-        print("[lg] SKIP: DST game dir / dedicated server binary not found")
-        print("[lg] set DST_GAME_DIR to enable L-G")
-        return 2
+        return skip_code("DST dedicated server binary not found (set DST_GAME_DIR to enable L-G)")
 
     print(f"[lg] game_dir={game_dir}")
     print(f"[lg] scenario={args.scenario}")
@@ -681,13 +680,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # ctest: treat SKIP as success with message? Prefer exit 0 on skip for bare CI
-    # Spec says SKIP not silent pass — ctest skip needs special handling.
-    # Use exit 0 + print SKIP for environments without game so default ctest doesn't red.
-    # Document: game-enabled CI must set LG_REQUIRE_GAME=1 to fail on skip.
-    code = main()
-    if code == 2:
-        if os.environ.get("LG_REQUIRE_GAME") == "1":
-            sys.exit(1)
-        sys.exit(0)
-    sys.exit(code)
+    sys.exit(map_exit(main()))

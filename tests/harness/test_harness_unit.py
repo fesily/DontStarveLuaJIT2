@@ -22,6 +22,19 @@ if str(TESTS_DIR) not in sys.path:
 from harness.inject_env import _copy_if_different, stage_inject_shell  # noqa: E402
 from harness.logs import LogWatcher  # noqa: E402
 from harness.mods import injected_mod  # noqa: E402
+from harness.skip import SKIP_EXIT, map_exit  # noqa: E402
+
+
+class SkipExitTest(unittest.TestCase):
+    def test_skip_reporting(self) -> None:
+        for env, expected in (
+            ({}, 0),
+            ({"DS_CTEST_REPORT_SKIP": "1"}, 77),
+            ({"DS_CTEST_REPORT_SKIP": "1", "DS_REQUIRE_GAME": "1"}, 1),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(map_exit(SKIP_EXIT), expected)
+                self.assertEqual(map_exit(1), 1)
 
 
 class InjectedModTest(unittest.TestCase):

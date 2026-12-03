@@ -175,6 +175,21 @@ add_custom_target(build_lua51 DEPENDS ${Lua51_output_dir}/lua51${CMAKE_SHARED_LI
 option(DS_PUC_ONLY "Build the DST host without LuaJIT runtime targets" OFF)
 if (NOT DS_PUC_ONLY)
     add_subdirectory("3rd/luajit")
+    # CMake 3.28 added access to test properties across directory scopes.
+    # The offline preset excludes game_required so older CMake also runs these.
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        function(ds_label_luajit_tests directory)
+            get_property(tests DIRECTORY "${directory}" PROPERTY TESTS)
+            foreach(test IN LISTS tests)
+                set_property(TEST "${test}" DIRECTORY "${directory}" APPEND PROPERTY LABELS offline offline_vm)
+            endforeach()
+            get_property(subdirs DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+            foreach(subdir IN LISTS subdirs)
+                ds_label_luajit_tests("${subdir}")
+            endforeach()
+        endfunction()
+        ds_label_luajit_tests("3rd/luajit")
+    endif()
 else ()
     # The bridge still compiles the dynamic Lua API declarations in PUC-only builds.
     # Generate that header without creating any LuaJIT library or executable targets.

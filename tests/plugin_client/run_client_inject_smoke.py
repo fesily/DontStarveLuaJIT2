@@ -40,6 +40,7 @@ if str(TESTS_DIR) not in sys.path:
 from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
 from harness.ports import free_udp_port  # noqa: E402
 from harness.logs import safe_print  # noqa: E402
+from harness.skip import map_exit, skip_code  # noqa: E402
 # Real binaries only: ``Mod/install_linux.sh`` leaves an LD_PRELOAD wrapper under
 # the shipped name and the ELF as ``<name>_1``. Launching the wrapper would keep
 # the game alive as its child after stop() kills the script, and the leaked
@@ -809,9 +810,7 @@ def main() -> int:
 
     game_dir = Path(args.game_dir) if args.game_dir else resolve_game_dir()
     if not game_dir or not find_client_exe(game_dir):
-        print("[lc] SKIP: DST client binary not found")
-        print("[lc] set DST_GAME_DIR to enable L-C")
-        return 2
+        return skip_code("DST client binary not found (set DST_GAME_DIR to enable L-C)")
 
     print(f"[lc] game_dir={game_dir}")
     print(f"[lc] mode={args.mode}")
@@ -835,10 +834,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    code = main()
-    if code == 2:
-        if os.environ.get("LG_REQUIRE_GAME") == "1" or os.environ.get("LC_REQUIRE_GAME") == "1":
-            sys.exit(1)
-        print("[lc] ctest: skip mapped to exit 0 (set LG_REQUIRE_GAME=1 or LC_REQUIRE_GAME=1 to require game)")
-        sys.exit(0)
-    sys.exit(code)
+    sys.exit(map_exit(main()))
