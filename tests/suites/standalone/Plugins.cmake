@@ -184,6 +184,32 @@ find_package(spdlog CONFIG REQUIRED)
 target_link_libraries(test_config_resolve PRIVATE spdlog::spdlog)
 ds_add_test(offline_plugins config_resolve COMMAND test_config_resolve)
 
+# Client modconfiguration precedence: saved_server, then saved, then saved_client,
+# i.e. the value the mod's own Lua sees (modutil.lua:GetModConfigData without the
+# local-config flag). The save parser loads Lua tables, hence the sol2/Lua deps.
+add_executable(test_save_parse
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_save_parse.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/ConfigSchema.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/sources/SaveParse.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/util/PersistentString.cpp)
+target_include_directories(test_save_parse PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${SOL2_INCLUDE_DIRS}
+    ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
+    ${CMAKE_BINARY_DIR}/3rd/lua51original)
+target_compile_features(test_save_parse PRIVATE cxx_std_23)
+target_compile_definitions(test_save_parse PRIVATE DS_PLUGIN_HOST_STATIC)
+if (TARGET liblua_static)
+    target_link_libraries(test_save_parse PRIVATE
+        liblua_static ZLIB::ZLIB spdlog::spdlog ${CMAKE_DL_LIBS})
+    add_dependencies(test_save_parse liblua_static)
+else()
+    message(FATAL_ERROR "liblua_static required for test_save_parse")
+endif()
+# ConfigSchema.cpp includes the generated src/modinfo.hpp (create_modinfo_hpp).
+add_dependencies(test_save_parse create_modinfo_hpp)
+ds_add_test(offline_plugins save_parse COMMAND test_save_parse)
+
 
 set(PLUGIN_CONFIG_VIEW_SOURCES
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginConfigBridge.cpp

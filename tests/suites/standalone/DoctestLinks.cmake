@@ -18,6 +18,7 @@ set(DS_DOCTEST_RUNNER_TARGETS
     test_config_source_whitelist
     test_packaged_module
     test_config_resolve
+    test_save_parse
     test_config_view_build
     test_dynamic_plugin_loader
     test_plugin_path
