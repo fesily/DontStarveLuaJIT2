@@ -32,7 +32,6 @@ api_version                = 10
 dont_starve_compatible     = true
 reign_of_giants_compatible = true
 dst_compatible             = true
-luajit_compatible          = true
 --TODO: need test compatible without the mod
 --all_clients_require_mod = true
 client_only_mod            = true
@@ -434,4 +433,3 @@ configuration_options = {
     -- END GENERATED PLUGIN OPTIONS
 }
 --restart_required = true
-ds_luajit_installer = true

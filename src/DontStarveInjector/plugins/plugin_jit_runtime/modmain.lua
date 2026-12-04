@@ -1,11 +1,7 @@
 -- jit.runtime — ForceJitOpt + EnabledJIT + frostxx/encrypted kleiloadlua hook.
 -- Priority 70: last among jit-related (after debug.profiler prio 20).
 --
--- Reads ctx.encrypted_mod_manager / ctx.frostxx_mods produced by jit.tailcall (prio 10).
--- GLOBAL/package scrubbing is no longer done here: scripts/luajit_surface.lua takes the
--- surface once per state and hands LuaJIT only to mods that declare `luajit_compatible`.
--- The string.dump attribution manager installs no loader hook, so this file's
--- frostxx/encrypted kleiloadlua wrapper stays the only loader chain.
+-- Reads mod metadata published by jit.tailcall (prio 10).
 
 local function get_config(ctx, key)
     local value
@@ -66,10 +62,6 @@ local function ForceJitOpt(has_luajit)
     )
 end
 
--- The only place GLOBAL.jit/package.loaded.jit are removed is the state's surface
--- (scripts/luajit_surface.lua), which also owns the per-mod grant. This plugin keeps just
--- the execution knobs and the encrypted-mod loader.
-
 local function HookKleiloadlua(encryptedMods, frostxxMods, injector, ctx)
     local function decrypt_file(filename)
         if not injector then
@@ -93,11 +85,7 @@ local function HookKleiloadlua(encryptedMods, frostxxMods, injector, ctx)
     if hmask > 0 or emask > 0 then
         local _kleiloadlua = kleiloadlua
         local jit_table = ctx and ctx.jit or nil
-        -- `_G` is the plugin's authorised view; the engine keeps its own table. Write the
-        -- loader the engine will call into the real one (GLOBAL forwards to it).
-        local engine = rawget(_G, "GLOBAL") or _G
-
-        engine.kleiloadlua = function(filename, ...)
+        GLOBAL.kleiloadlua = function(filename, ...)
             local modname = filename2modname(filename)
             if modname and hmask > 0 then
                 if frostxxMods[modname] and not filename:find("modinfo.lua", 1, true) then
@@ -150,4 +138,4 @@ end
 
 local manager, frostxx = ctx.services:get("jit.tailcall.mod_metadata")()
 local encrypted = (manager and manager.EncryptedMods) or {}
-HookKleiloadlua(encrypted, frostxx or {}, GameInjector, ctx)
+HookKleiloadlua(encrypted, frostxx or {}, ctx.injector, ctx)

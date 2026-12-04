@@ -242,8 +242,7 @@ std::size_t read_spec_index(const ds::plugin::PluginPackageSpec &package) {
     return g_read_specs.size() - 1;
 }
 
-// Pushes root.GameInjector / root.GameLuaInjector (nil when absent is fine: the Lua
-// side treats nil as "no grant").
+// Pushes a plugin-state field, or nil when absent.
 void push_state_field_or_nil(lua_State *L, const char *field) {
     if (!state_get_value(L, field)) {
         A()._lua_pushnil(L);
@@ -338,6 +337,16 @@ PluginLuaFaceResult run_lua_face(const ds::plugin::PluginPackageSpec &package, b
     A()._lua_pushinteger(L, static_cast<lua_Integer>(spec_index));
     A()._lua_pushcclosure(L, &read_closure, 1);
     A()._lua_setfield(L, api, "read");
+    A().push_private_root(L);
+    const int root = A()._lua_gettop(L);
+    A()._lua_getfield(L, root, "GameInjector");
+    A()._lua_setfield(L, api, "injector");
+    A()._lua_getfield(L, root, "GameLuaInjector");
+    A()._lua_setfield(L, api, "game_lua_injector");
+    A()._lua_getfield(L, root, "surface");
+    A()._lua_getfield(L, -1, "new_environment");
+    A()._lua_setfield(L, api, "new_environment");
+    A()._lua_pop(L, 2);
 
     // parent env --------------------------------------------------------------
     bool have_parent = false;
@@ -607,8 +616,7 @@ int dispatch_plugin_modmain(lua_State *L) {
         }
     }
     if (!A()._lua_isnoneornil(L, 2)) {
-        // The installer env of this state: built-in packages run their Lua faces in it
-        // (their `require`/package overlay and deferred hooks live there).
+        // Built-in Lua entries use the installer as their owner.
         A()._luaL_checktype(L, 2, LUA_TTABLE);
     }
     A()._lua_pushvalue(L, 1);

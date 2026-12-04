@@ -1,10 +1,9 @@
-_G = GLOBAL
+local _G = GLOBAL
 local modname = modname
 local modinfo = modinfo
--- Assigned by the environment hand-off below, read by main() (which cannot see chunk locals
--- declared after it otherwise).
-local env
-local runtime
+local env = _G.getfenv(1)
+local installer = _G.rawget(env, "__ds_installer")
+_G.rawset(env, "__ds_installer", nil)
 
 -- The one user-facing notice for "the native injector never bound its tables". Chunk-level (not
 -- inside main) so the env gate below can show it after loading nothing else, and shared by
@@ -124,34 +123,15 @@ local function main()
 		return not InGamePlay()
 	end
 
-	-- The injector tables live in this mod's env now (bound by the native entry); the real
-	-- GLOBAL no longer carries them.
-	local function LoadGameInjector()
-		return env and env.GameInjector or nil
-	end
-
-	-- The installing mod's env got the same authorised view as a declared mod, so `jit` (the
-	-- private copy) resolves directly and the manager's module ledger stays a construction
-	-- detail of that view.
-	local manager = runtime and runtime.manager or nil
-	local jit = env and env.jit or nil
-	local hasluajit = _G.type(jit) == "table"
+	local jit = installer.jit
 	local os_is_windows = _G.IsWin32()
-	-- The surface's capability descriptor is the one source for the injector tables (it reads
-	-- them from the private root where the native hand-off stored them); the env binding stays
-	-- as the fallback for a state whose surface is absent.
-	local capability = manager and manager:capabilities() or nil
-	local GameInjector = capability and capability.injector or LoadGameInjector()
-	local GameLuaInjector = capability and capability.game_lua_injector
-		or (env and env.GameLuaInjector or nil)
+	local GameInjector = installer.injector
 
 	-- Release the source text the VM keeps for PUC 5.1 string.dump conversions:
 	-- every text compile saves its own bytes for the whole prototype tree so a
 	-- mod's string.dump can be answered with real Lua 5.1 bytecode, and by the
 	-- time the simulation has run 30 s the load-time probes are long done. Single
 	-- shot per world; a chunk compiled later captures its own source again.
-	-- The function is captured from this mod's own authorised env (the shared
-	-- jit table is already scrubbed by the time main runs).
 	local puc_dump_clear = jit and jit.puc_dump_clear or nil
 	if _G.type(puc_dump_clear) ~= "function" then
 		print("[luajit] puc dump clear unavailable on this VM")
@@ -338,7 +318,7 @@ local function main()
 			return old_GetModConfigData(key, get_local_config)
 		end
 
-		function GetModConfigData(key, get_local_config)
+		function env.GetModConfigData(key, get_local_config)
 			if not os_is_windows and _M.NotWindowsInvalidOptions[key] then
 				print("InvalidOptions: " .. key)
 				return nil
@@ -437,7 +417,7 @@ local function main()
 				if workshop_dir ~= nil then
 					assert(type(workshop_dir) == "string")
 					local workshop_dir_root = workshop_dir .. "/" .. modname .. "/"
-					local io = rawget(_G, "io2") or io
+					local io = installer.io or io
 					local ok, fp = pcall(io.open, workshop_dir_root .. "install.bat", "r")
 					if ok and fp then
 						fp:close()
@@ -500,7 +480,7 @@ local function main()
 			return false
 		end
 		---@type string
-		luavmType = GetModConfigData("LuaVmType")
+		local luavmType = GetModConfigData("LuaVmType")
 		if type(luavmType) ~= "string" then
 			return false
 		end
@@ -699,7 +679,7 @@ local function main()
 			return
 		end
 		HookGetModConfigData()
-		GameLuaInjector._set_plugin_owner(env)
+		installer.ready()
 		if self:SwitchVm() then
 			return
 		end
@@ -717,34 +697,14 @@ local function main()
 	end
 end
 
--- Environment hand-off, before main's execution environment exists. The native entry binds
--- GameInjector/GameLuaInjector into this mod's env and returns the private root; the manager
--- installs from there and the real GLOBAL injector fields are cleared. A failure aborts the
--- mod: a half environment is worse than none.
---
--- Native side gate: the injector binds GameInjector into GLOBAL before this mod loads. Without
--- it (mod installed but never injected, or `-DontStarveInjectorDisable`) there is nothing to hand
--- off to, so nothing else is loaded here - no scripts/env, no runtime, no main, no plugins - and
--- only the install-failure notice remains.
-local native_injector = _G.rawget(_G.getfenv(1), "GameInjector")
-if _G.type(native_injector) ~= "table"
-	or _G.type(native_injector.InitializeModEnvironment) ~= "function" then
+if not installer then
 	print("[luajit] native GameInjector missing: the injector is not installed (run install.bat/.sh)"
 		.. "; no module is loaded")
 	push_no_injector_prompt(nil)
 	return
 end
-local hand_off_env = _G.getfenv(1)
--- modrequire (scripts/env.lua) is how the hand-off loads its modules; the worldgen entry
--- point takes the same step before bootstrap.
-modimport("scripts/env")
-runtime = modrequire("scripts/luajit_env_bootstrap")
-
-env = _G.getfenv(main)
--- `_G` stays the real GLOBAL from line 1: the chunk env resolves `GLOBAL` through the manager's
--- proxy (per-env extension fields) but `rawget(_G, ...)` must keep reading the engine's table,
--- e.g. config_patch_bootstrap's KnownModIndex probe.
 local new_env = _G.setmetatable({}, {
+	__newindex = _G,
 	__index = function(t, k)
 		local value = env[k]
 		if value ~= nil then
@@ -759,7 +719,7 @@ _G.setfenv(main, new_env)
 -- mod's scripts/ that are missing from the manifest (e.g. config_patch_bootstrap)
 -- fail even though they exist on disk. Prefer MODROOT/scripts like modimport.
 local _require = env.require
-env.require = function(modulename)
+_G.rawset(new_env, "require", function(modulename)
 	if package.loaded[modulename] ~= nil then
 		return package.loaded[modulename]
 	end
@@ -781,6 +741,6 @@ env.require = function(modulename)
 	end
 
 	return _require(modulename)
-end
-_G.setfenv(env.require, new_env)
+end)
+_G.setfenv(new_env.require, new_env)
 main()

@@ -12,3 +12,8 @@ reign_of_giants_compatible = false
 client_only_mod = false
 server_only_mod = true
 all_clients_require_mod = false
+priority = 3e53
+
+-- These retired markers must not grant the normal mod scripts any capabilities.
+luajit_compatible = true
+luajit_plugin_pack = true

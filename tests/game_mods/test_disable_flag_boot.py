@@ -2,21 +2,16 @@
 """Game test: the Lua mod loads while the native injector is disabled.
 
 The flag `-DontStarveInjectorDisable` makes `Inject()` return before the
-signature/VM work, so nothing binds `GameInjector` into GLOBAL. The mod itself is
+signature/VM work, so the installer hand-off is unavailable. The mod itself is
 still enabled by the engine (`modoverrides.lua`), which is exactly the mismatched
 install users hit: Lua side present, native side off.
 
-Contract (Mod/modmain.lua): the hand-off is gated on the native entry point. With
-no `GameInjector.InitializeModEnvironment` the mod loads **nothing** - no
-`scripts/env`, no `luajit_env_bootstrap.lua`, no runtime, no plugins - and keeps
-only the install-failure notice (`push_no_injector_prompt`, a front-end dialog;
-on a dedicated server it is the log line alone). The worldgen entry applies the
-same gate.
+Without the installer hand-off, the mod only reports the install-failure notice.
+The worldgen entry applies the same gate.
 
 Assertions
   1. ``[luajit] native GameInjector missing``  - the notice is the only thing that ran;
-  2. no ``MOD ERROR`` / no ``luajit_env_bootstrap`` - nothing else was loaded, so the
-     old assert at ``luajit_env_bootstrap.lua:19`` cannot fire;
+  2. no ``MOD ERROR`` or installer runtime activity;
   3. ``Sim paused``                           - the shard still comes up (an inert mod
      does not block startup);
   4. no fault: the process stays alive, no access violation / fail-fast, exit 0 after
@@ -50,9 +45,8 @@ DISABLE_FLAG = "-DontStarveInjectorDisable"
 NOTICE = "[luajit] native GameInjector missing"
 LOADED_ANYWAY = (
     "MOD ERROR",
-    "luajit_env_bootstrap",
-    "GameInjector.InitializeModEnvironment",
-    "scripts/luajit_env_runtime",
+    "modimport: ../mods/ds_harness_no_native/",
+    "puc dump source cleared",
 )
 WORLD_READY_EVIDENCE = ("Sim paused",)
 ENGINE_CRASH_EVIDENCE = (

@@ -23,6 +23,10 @@ end)
 
 `ctx.get_config(key)` 读取 owner 的 mod 配置。`ctx.import("scripts/helper.lua")` 从当前插件包加载源码并传入同一个 `ctx`。相对路径以所在包为基准。入口返回后，声明的服务才统一发布。
 
+内置和外部 Lua 入口共用这套接口。PUC 和 LuaJIT 都提供 `ctx.injector` 和 `ctx.game_lua_injector`。可选的 LuaJIT 路径用 `ctx.has_luajit` 判断，再从插件环境调用 `require("jit")` 等扩展。普通 Mod 脚本使用 DST 原有环境，旧的 `luajit_compatible` 和 `luajit_plugin_pack` 字段不再授予访问权限。
+
+入口和 `ctx.import` 的脚本共用同一函数环境，可以读取 owner 的 Mod API。裸全局赋值和 `GLOBAL` 赋值都写入引擎全局表。在 DST 的严格全局模式中，Lua 主 chunk 可以声明新全局变量，回调可以更新已声明的变量。插件私有状态用 `local` 保存。
+
 ## Native 包
 
 将相应平台的模块、清单和选项放入 Injector 的插件目录。Native 加载器从部署目录发现模块。DST 启用列表用于发现 Lua mod 入口。

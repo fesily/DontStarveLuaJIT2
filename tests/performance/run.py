@@ -28,6 +28,7 @@ from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: 
 from harness.game_dir import find_client_exe, find_server_exe, resolve_game_dir, repo_root  # noqa: E402
 from harness.inject_env import stage_inject_shell  # noqa: E402
 from harness.mods import injected_mod  # noqa: E402
+from harness.resources import temporary_path  # noqa: E402
 from harness.skip import map_exit, skip_code  # noqa: E402
 
 MOD = "ds_performance_probe"
@@ -448,7 +449,7 @@ def main() -> int:
         if not stage_inject_shell(game, restore=cleanup):
             return 1
         cleanup.enter_context(release_shell(game, injector))
-        probe_dir = cleanup.enter_context(injected_mod(game, SELF / "probe_mod", MOD))
+        cleanup.enter_context(injected_mod(game, SELF / "probe_mod", MOD))
         if config["launch_client"]:
             network.ensure_steam_appid(game, cleanup)
             cleanup.enter_context(network.client_probe(game))
@@ -457,16 +458,18 @@ def main() -> int:
             warmup = round_number < args.warmup
             ordered = groups if round_number % 2 == 0 else list(reversed(groups))
             for label, module in ordered:
-                if config["jit_diagnostics"] and module:
-                    vmdef = module.parent / "variants/default/vmdef.lua"
-                    if not vmdef.is_file():
-                        raise RuntimeError(f"JIT diagnostics need the matching generated {vmdef}")
-                    destination = probe_dir / "scripts/jit/vmdef.lua"
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(vmdef, destination)
                 group_config = dict(config, worldgen_jit=jit_modes.get(
                     label, config["worldgen_jit"]), jit_options=jit_options.get(label, []))
-                with runtime_config(game, injector):
+                with ExitStack() as sample:
+                    sample.enter_context(runtime_config(game, injector))
+                    if config["jit_diagnostics"] and module:
+                        vmdef = module.parent / "variants/default/vmdef.lua"
+                        if not vmdef.is_file():
+                            raise RuntimeError(f"JIT diagnostics need the matching generated {vmdef}")
+                        destination = injector.parent / "plugins/plugin_core_vm/scripts/jit/vmdef.lua"
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        sample.enter_context(temporary_path(destination))
+                        shutil.copyfile(vmdef, destination)
                     record = measure(game, group_config, label, module, injector,
                                      round_number, warmup, output)
                 records.append(record)

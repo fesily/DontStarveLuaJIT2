@@ -5,12 +5,18 @@
 #include "LuajitVariantNames.hpp"
 #include "config/ResolvedConfig.hpp"
 #include "config/ConfigSession.hpp"
+#include "config/path/ModFolderAliases.hpp"
+#include "core/ExternalPackFs.hpp"
+#include "core/PluginPath.hpp"
+#include "LuaJitSurface.inc"
+#include "util/PathText.hpp"
 #include "util/platform.hpp"
 #include "util/lua_io2.hpp"
 #include "io/gameio.h"
 #include "lua_debugger_helper.hpp"
 #include <zlib.h>
 #include <fast_assert/fast_assert.hpp>
+#include <algorithm>
 #include <filesystem>
 #include <vector>
 #include <fmt/format.h>
@@ -188,7 +194,22 @@ void GameLuaInjectorFramework::init(GameLuaContext &ctx, lua_State *L) {
         ctx->_lua_setfield(L, -2, "GameInjector");
         ctx->_lua_pop(L, 1);
         ctx->_lua_pushcfunction(L, &ds::core_vm::detail::dispatch_plugin_modmain);
-        if (ctx->_lua_pcall(L, 5, 1, 0) != LUA_OK) {
+        ctx->push_private_root(L);
+        ctx->_lua_getfield(L, -1, "surface");
+        ctx->_lua_getfield(L, -2, "io2");
+        ctx->_lua_remove(L, -3);
+        const auto *config = ds::config::ensure_resolved();
+        auto modname = config ? config->modname() : ds::config::path::kPrimaryWorkshopModName;
+        const auto folder = ds::util::path_to_utf8(ds::plugin::injector_module_dir().filename());
+        if ((!config || config->modmain_path().empty()) &&
+            std::ranges::find(ds::config::path::kModFolderAliases, std::string_view{folder}) !=
+                ds::config::path::kModFolderAliases.end()) {
+            const auto workshop_name = ds::config::path::kPrimaryWorkshopModName;
+            modname = folder == workshop_name.substr(sizeof("workshop-") - 1)
+                ? workshop_name : std::string_view{folder};
+        }
+        ctx->_lua_pushlstring(L, modname.empty() ? "" : modname.data(), modname.size());
+        if (ctx->_lua_pcall(L, 8, 1, 0) != LUA_OK) {
             const char *err = ctx->_lua_tostring(L, -1);
             spdlog::error("GameLuaInjectFramework pcall failed: {}", err ? err : "?");
             ctx->_lua_pop(L, 1);
@@ -534,55 +555,68 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
 namespace ds::core_vm::detail {
 namespace {
 
-// One hand-off per lua_State. The flag lives in that state's registry: it dies
-// with the state, so a VM switch that reuses the same lua_State address is not
-// mistaken for a second install.
-constexpr const char *kModEnvLatchKey = "__ds_luajit_mod_env_initialized";
-
-bool latch_mod_environment(LuaApis &api, lua_State *L) {
-    api._lua_getfield(L, LUA_REGISTRYINDEX, kModEnvLatchKey);
-    const bool already = api._lua_type(L, -1) == LUA_TBOOLEAN && api._lua_toboolean(L, -1) != 0;
-    api._lua_pop(L, 1);
-    if (already) {
-        return false;
+int read_jit_source(lua_State *L) {
+    auto &api = GetGameLuaContext().api;
+    const std::string_view filename{api._luaL_checkstring(L, 1)};
+    // The surface loader passes only a validated module basename.
+    const auto roots = ds::plugin::default_plugin_search_dirs();
+    if (roots.empty()) {
+        return 0;
     }
-    api._lua_pushboolean(L, 1);
-    api._lua_setfield(L, LUA_REGISTRYINDEX, kModEnvLatchKey);
-    return true;
+    const auto root = roots.front() / "plugin_core_vm" / "scripts" / "jit";
+    const auto read = ds::plugin::external_pack_read_file(root, filename, 1024 * 1024, nullptr);
+    if (read.status != ds::plugin::PackFileStatus::Ok) {
+        return 0;
+    }
+    api._lua_pushlstring(L, read.bytes.data(), read.bytes.size());
+    return 1;
 }
 
 } // namespace
 
-// GameInjector.InitializeModEnvironment(mod_env): the one hand-off from this mod to the plugin.
-// It binds the injector tables into the mod's environment (the mod clears the real GLOBAL
-// fields right after this) and returns the exact pair the manager needs: (private root, real
-// registry). The root is already invisible to Lua: LuaJIT stores it in the second registry, PUC
-// keeps it as a C holder's upvalue (the 5.1 debug library refuses C upvalues).
-int initialize_mod_environment(lua_State *L) {
-    auto *ctx = GameLuaContextImpl::currentCtx;
-    if (ctx == nullptr) {
-        // Broken invariant, not a Lua-level error: this closure is installed by the injector
-        // only after the context exists, and this module links no Lua symbols (the API table
-        // is the only way to talk to the VM). Mirrors PrivateLuaRegistry's convention.
-        FAST_PANIC("cannot install the mod environment: no VM context");
-    }
-    LuaApis &api = ctx->api;
-    api._luaL_checktype(L, 1, LUA_TTABLE);  // the mod's env table
-    if (!latch_mod_environment(api, L)) {
-        return api._luaL_error(L, "mod environment already initialized for this lua_State");
-    }
+void initialize_lua_surface(GameLuaContext &ctx, lua_State *L) {
+    LuaStackGuard guard(ctx, L);
+    auto &api = ctx.api;
     api.push_private_root(L);
+    const int root = api._lua_gettop(L);
+    api._lua_getfield(L, root, "surface");
+    const bool initialized = api._lua_istable(L, -1);
+    api._lua_pop(L, 1);
+    if (initialized) {
+        api._lua_pop(L, 1);
+        return;
+    }
 
-    // The mod's own environment keeps both injector tables. Nothing is exported to GLOBAL and no
-    // other mod gets these references; the manager hands the local ones to nobody else.
-    api._lua_getfield(L, -1, "GameInjector");
-    api._lua_setfield(L, 1, "GameInjector");
-    api._lua_getfield(L, -1, "GameLuaInjector");
-    api._lua_setfield(L, 1, "GameLuaInjector");
+    api._lua_getfield(L, LUA_GLOBALSINDEX, "io2");
+    api._lua_setfield(L, root, "io2");
+    api._lua_pushnil(L);
+    api._lua_setfield(L, LUA_GLOBALSINDEX, "io2");
+    api._lua_getfield(L, LUA_REGISTRYINDEX, "_LOADED");
+    api._lua_pushnil(L);
+    api._lua_setfield(L, -2, "io2");
+    api._lua_pop(L, 1);
 
-    // results: root, real registry (the manager writes its private caches into both).
+    const auto source = decompress_embedded_lua_buffer(
+        luajit_surface, luajit_surface_len, luajit_surface_original_len, "luajit_surface");
+    if (source.empty() || api._luaL_loadbuffer(L, source.data(), source.size(), "@luajit_surface.lua") != LUA_OK) {
+        if (!source.empty()) {
+            spdlog::error("luajit_surface load failed: {}", api._lua_tostring(L, -1));
+        }
+        FAST_PANIC("cannot load the DST Lua surface");
+    }
+    api._lua_pushboolean(L, ctx.luaType == GameLuaType::jit || ctx.luaType == GameLuaType::jit_gen);
     api._lua_pushvalue(L, LUA_REGISTRYINDEX);
-    return 2;
+    api._lua_getfield(L, LUA_GLOBALSINDEX, "require");
+    api._lua_getfenv(L, -1);
+    api._lua_remove(L, -2);
+    api._lua_pushcfunction(L, &read_jit_source);
+    if (api._lua_pcall(L, 4, 1, 0) != LUA_OK) {
+        spdlog::error("luajit_surface initialization failed: {}", api._lua_tostring(L, -1));
+        FAST_PANIC("cannot initialize the DST Lua surface");
+    }
+    FAST_ASSUME(api._lua_istable(L, -1));
+    api._lua_setfield(L, root, "surface");
+    api._lua_pop(L, 1);
 }
 
 namespace {

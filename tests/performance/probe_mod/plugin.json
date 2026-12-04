@@ -1,0 +1,6 @@
+{
+  "id": "test.performance",
+  "lua": {
+    "entry": "plugin_main.lua"
+  }
+}

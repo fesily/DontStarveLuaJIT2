@@ -1,5 +1,10 @@
+local ctx = ...
 local G = GLOBAL
-if not G or G.rawget(G, "WORLDGEN_MAIN") == nil then
+local vm = ctx.injector.DS_LUAJIT_get_vm_type_name(0)
+if G.rawget(G, "WORLDGEN_MAIN") == nil then
+    AddSimPostInit(function()
+        G.print("[ds_perf] SERVER_WORLD_READY vm=" .. vm)
+    end)
     return
 end
 
@@ -8,22 +13,21 @@ local seed = G.tonumber(getenv("DS_PERF_SEED"))
 G.assert(seed, "DS_PERF_SEED is required")
 G.rawset(G, "SEED", seed)
 
-local jit = G.rawget(G, "jit")
+local jit = ctx.has_luajit and require("jit")
 local jit_mode = getenv("DS_PERF_JIT") or "default"
 local sample_lua = getenv("DS_PERF_SAMPLE_LUA") == "1"
-local profile = sample_lua and jit and G.require("jit.profile") or nil
+local profile = sample_lua and jit and require("jit.profile") or nil
 local diagnose_jit = getenv("DS_PERF_JIT_DIAGNOSTICS") == "1" and jit
-local jutil = diagnose_jit and G.require("jit.util") or nil
-local vmdef = diagnose_jit and G.require("jit.vmdef") or nil
+local jutil = diagnose_jit and require("jit.util") or nil
+local vmdef = diagnose_jit and require("jit.vmdef") or nil
 local json = diagnose_jit and G.require("json") or nil
 local jit_options = getenv("DS_PERF_JIT_OPTIONS")
 if jit and jit_options then
-    local opt = G.require("jit.opt")
+    local opt = require("jit.opt")
     for option in G.string.gmatch(jit_options, "[^,]+") do
         opt.start(option)
     end
 end
-local vm = G.GameInjector and G.GameInjector.DS_LUAJIT_get_vm_type_name(0) or "unknown"
 G.print("[ds_perf] VM type=" .. G.tostring(vm) ..
     " jit=" .. G.tostring(jit and jit.status() or false) ..
     " version=" .. G.tostring(jit and jit.version or "none"))

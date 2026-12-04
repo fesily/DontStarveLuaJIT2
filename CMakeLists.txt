@@ -174,7 +174,10 @@ add_custom_target(build_lua51 DEPENDS ${Lua51_output_dir}/lua51${CMAKE_SHARED_LI
 
 option(DS_PUC_ONLY "Build the DST host without LuaJIT runtime targets" OFF)
 if (NOT DS_PUC_ONLY)
+    # The LuaJIT subproject uses TARGET_MOD_DIR for its Lua support files.
+    set(TARGET_MOD_DIR "plugins/plugin_core_vm")
     add_subdirectory("3rd/luajit")
+    set(TARGET_MOD_DIR "${CMAKE_INSTALL_PREFIX}")
     # CMake 3.28 added access to test properties across directory scopes.
     # The offline preset excludes game_required so older CMake also runs these.
     if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)

@@ -24,7 +24,7 @@ Native 包部署到 Injector 旁的 `plugins/plugin_<stem>/`，目录中包含 `
 
 ## Lua 服务
 
-Lua 启动代码在引擎提供的 owner 环境执行，通过入口参数 `ctx` 获取配置、包内脚本和服务。整个 VM 内的插件共享公开服务。插件加载器将 Native 桥接函数和 Lua 服务放在私有表中，通过 `ctx.services` 访问。
+Lua 入口在 DST 完成一轮 `LoadMods` 后启动。每个插件的入口和 `ctx.import` 共用一个函数环境，从 DST 创建的 owner 环境读取 Mod API。插件通过 `ctx` 获取配置、包内脚本和服务。同一 VM 的插件共享桥接表和已发布的服务。
 
 Lua 插件在 `requires` 声明硬依赖，可依赖同一 VM 中其他 mod 的服务。依赖缺失、循环和提供者冲突会阻止相应入口运行。`vm.luajit` 是宿主提供的保留 ID，仅在当前 VM 为 LuaJIT 时可用。`provides` 中的每项服务都必须由入口成功发布后才会对其他插件可见。
 

@@ -55,11 +55,7 @@ void hook_register_debug_getsize(void *addr);
 // valid under both the game Lua 5.1 and LuaJIT; injected from our luaL_openlibs path so both
 // VMs expose the same debug.getsize (原版一致性).
 void install_debug_getsize(lua_State *L);
-// Hand the environment over to this mod: binds GameInjector/GameLuaInjector into the mod env and
-// returns (root, real registry). Called from Lua (GameInjector.InitializeModEnvironment) before
-// the mod clears the real GLOBAL fields. The root is invisible to Lua by construction (LuaJIT
-// second registry / PUC holder upvalue), so no registry filter is installed.
-int initialize_mod_environment(lua_State *L);
+void initialize_lua_surface(GameLuaContext &ctx, lua_State *L);
 } // namespace ds::core_vm::detail
 
 struct LuaStackGuard {
@@ -175,6 +171,7 @@ struct GameLuaContextImpl : GameLuaContext {
             spdlog::info("Injector luaopen_io2");
         }
 
+        ds::core_vm::detail::initialize_lua_surface(*this, L);
         do_lua_env(*this, L, "GAME_INIT");
         gameLuaInjectorFramework.init(*this, L);
         ds::core_vm::detail::plugin_state_open(L);

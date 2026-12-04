@@ -114,7 +114,7 @@ add_custom_target(puc_string_dump_artifacts
     DEPENDS test_puc_dump_host luajit-5.1 luajit-5.1-arenagc lua luac)
 endif ()
 
-# Mod/scripts/luajit_surface.lua: the granted env's GLOBAL proxy under DST's
+# Mod/scripts/luajit_surface.lua: plugin environment writes through to DST's
 # scripts/strict.lua (main-chunk declarations, function refusals, __declared bookkeeping).
 ds_add_standalone_lua_test(offline_vm lua_surface_puc51 lua tests/lua_surface/luajit_surface_spec.lua)
 if (TARGET ${LUAJIT_HOST_EXECUTABLE_TARGET})

@@ -1,21 +1,24 @@
 local loader = dofile("Mod/plugins/package_load.lua")
 local owner = { marker = "owner", assert = assert, getfenv = getfenv }
+local surface = assert(loadfile("Mod/scripts/luajit_surface.lua"))(false)
 local descriptor = {
     entry_file = "entry.lua", root = "fixture", config = { option = false },
     provides = { "fixture.value" }, requires = { "fixture.native" },
 }
 local script = [[
     local ctx = ...
-    assert(getfenv(1) == ctx.mod_env)
+    assert(getfenv(1) ~= ctx.mod_env)
     assert(ctx.get_config("option") == false)
     assert(ctx.services:get("fixture.native")() == 41)
-    ctx.import("helper.lua")
+    assert(ctx.import("helper.lua") == getfenv(1))
 ]]
 local helper = [[
     local ctx = ...
     ctx.services:publish("fixture.value", function() return marker end)
+    return getfenv(1)
 ]]
 local api = {
+    new_environment = surface.new_environment,
     read = function(path)
         if path == "helper.lua" then
             return helper

@@ -1,5 +1,7 @@
 # DST 受保护 Mod 在 LuaJIT 下的 C API 掩码与 reader 语义
 
+本文记录 reader 兼容性排查和当时的 Lua 环境设计。当前插件环境和入口见 [编写 DST 插件](external-plugin-guide.md)。
+
 > 目标案例：`workshop-3014076942`（【璇儿】Xuaner 6.2.x，自校验保护壳）
 >
 > 2026-11-14 根因复核：**首调即 EOF 的 `load(reader)`，PUC 5.1 调用 reader 两次，LuaJIT 只调用一次。** 目标壳依赖这项副作用。

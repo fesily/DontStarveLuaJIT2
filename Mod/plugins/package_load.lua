@@ -25,6 +25,8 @@ function M.run_lua_face(descriptor, owner, api)
         is_client = descriptor.is_client,
         is_windows = descriptor.is_windows,
         has_luajit = descriptor.has_luajit,
+        injector = api.injector,
+        game_lua_injector = api.game_lua_injector,
         mod_env = owner,
         config = descriptor.config,
         get_config = function(key)
@@ -49,6 +51,7 @@ function M.run_lua_face(descriptor, owner, api)
             end,
         },
     }
+    local env = api.new_environment(owner)
     local function load_file(path)
         local source, reason = api.read(path)
         if source == nil then
@@ -58,7 +61,7 @@ function M.run_lua_face(descriptor, owner, api)
         if not chunk then
             return nil, err
         end
-        return bind(chunk, owner)
+        return bind(chunk, env)
     end
     ctx.import = function(path)
         local chunk, err = load_file(path)

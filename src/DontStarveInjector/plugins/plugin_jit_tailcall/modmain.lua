@@ -185,10 +185,6 @@ local function GetEncryptedModManager(ctx)
             if ok and not isencrypted then
                 pcall(check_encrypted, MODS_ROOT .. modname .. "/modworldgenmain.lua", modname)
             end
-            local modinfo = KnownModIndex and KnownModIndex:GetModInfo(modname)
-            if modinfo and modinfo.luajit_compatible then
-                self.EncryptedMods[modname] = nil
-            end
         end
         luajit_encryptmods:write_file(EncryptedModManager)
     end

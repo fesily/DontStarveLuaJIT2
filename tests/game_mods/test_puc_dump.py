@@ -2,7 +2,7 @@
 """Game test: a mod's string.dump returns real PUC Lua 5.1 bytecode.
 
 Flow, per round: stage the injector shell, install two local mods into
-``<GAME_DIR>/mods/`` — the repo's own ``Mod`` tree as ``ds_harness_luajit_puc``
+``<GAME_DIR>/mods/`` — the repo's own ``Mod`` tree as ``workshop-3444078585``
 (it installs the runtime/env hand-off) and ``tests/game_mods/puc_dump`` as
 ``ds_harness_puc_dump`` (the probe) — then boot the dedicated server with an
 isolated ``-persistent_storage_root`` and require, in modmain AND in worldgen:
@@ -16,7 +16,7 @@ bytes are the Lua 5.1 header (``\\27Lua\\81\\0``), then kept using the function.
 There is no per-mod dump policy or record any more: every Lua function dumps real
 PUC 5.1 bytecode while the bridge exists, and nothing is written to
 ``unsafedata/``. The probe therefore only asserts the bytecode, the access
-matrix and the 30 s source-cache cleanup.
+surface and the 30 s source-cache cleanup.
 
 Path handoff: ``--injector`` and ``--core-vm`` come from this build's CTest, so
 the run never falls back to whatever binaries happen to sit in ``Mod/deps``. The
@@ -43,19 +43,9 @@ from harness.logs import tail  # noqa: E402
 
 PROBE_SRC = Path(__file__).resolve().parent / "puc_dump"
 PROBE_FOLDER = "ds_harness_puc_dump"
-PROBE_COMPAT_SRC = Path(__file__).resolve().parent / "puc_dump_compat"
-PROBE_COMPAT_FOLDER = "ds_harness_puc_dump_compat"
-PROBE_COMPAT_TABLE_SRC = Path(__file__).resolve().parent / "puc_dump_compat_table"
-PROBE_COMPAT_TABLE_FOLDER = "ds_harness_puc_dump_compat_table"
-# Every probe validates its own access matrix (plain: no capability; compat true/table: the
-# per-env LuaJIT containers and no private root) and prints the same fixed markers.
-PROBES = [
-    (PROBE_FOLDER, PROBE_SRC),
-    (PROBE_COMPAT_FOLDER, PROBE_COMPAT_SRC),
-    (PROBE_COMPAT_TABLE_FOLDER, PROBE_COMPAT_TABLE_SRC),
-]
+PROBES = [(PROBE_FOLDER, PROBE_SRC)]
 TOOL_SRC = ROOT / "Mod"
-TOOL_FOLDER = "ds_harness_luajit_puc"
+TOOL_FOLDER = "workshop-3444078585"
 CLUSTER = "DsHarnessPucDump"
 
 TOKEN_MAIN = "[ds_luajit_env] main ok"
