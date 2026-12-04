@@ -3,11 +3,16 @@ setlocal enabledelayedexpansion
 
 REM DontStarveLuaJIT2 shell installer (Windows x64).
 REM
-REM Sole job: put the injection shell (Winmm.dll) into the game bin64.
-REM The rest of the package - Injector.dll, plugins\, deps\, signatures_*.json -
-REM is shipped in place by the release package. This script never stages or
-REM migrates mod files; under the package root it only drops canonical .dll
-REM files that have a .pkg twin (see clean_pkg_mirrors). The one file it writes
+REM Sole job: put the injection shell (Winmm.dll) and its app-local VC++
+REM runtime (bin64\windows\*) into the game bin64. Winmm imports
+REM MSVCP140/VCRUNTIME140/VCRUNTIME140_1 and the game's static WINMM import
+REM resolves them at process init, so the shipped set must not depend on the
+REM machine-wide redistributable. The rest of the package - Injector.dll,
+REM plugins\, deps\, signatures_*.json - is shipped in place by the release
+REM package. This script never stages or migrates mod files; under the package
+REM root it only drops canonical .dll files that have a .pkg twin (see
+REM clean_pkg_mirrors) and stray VC++ runtime dlls outside bin64\ (see
+REM clean_stale_crt). The one file it writes
 REM in the game data dir is the resolve pin
 REM <game>\data\unsafedata\ds_luajit_injector.path - the
 REM absolute path of the real module, overwritten on every install so a stale
@@ -63,7 +68,7 @@ if not exist "%destination%\Winmm.dll" goto copy_shell
 fc /b "%shell_src%" "%destination%\Winmm.dll" >NUL 2>&1
 if not errorlevel 1 (
     echo [INFO] shell already up to date.
-    goto clean_pkg_mirrors
+    goto install_runtime
 )
 
 :copy_shell
@@ -71,6 +76,27 @@ echo [INFO] install shell -^> %destination%\Winmm.dll
 copy /Y "%shell_src%" "%destination%\Winmm.dll" >NUL
 if errorlevel 1 goto err_copy
 echo [INFO] install success
+
+:install_runtime
+REM One complete VC++ runtime set beside the shell. The exe directory is
+REM searched first for Winmm's imports, and Injector.dll / plugins reach the
+REM same copy through LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (application dir) as
+REM long as no copy exists earlier in their search (clean_stale_crt).
+set "runtime_copied=0"
+set "runtime_failed=0"
+for %%F in ("%source%\*.dll") do (
+    if exist "%%~fF" if /I not "%%~nxF"=="Winmm.dll" (
+        copy /Y "%%~fF" "%destination%\%%~nxF" >NUL 2>&1
+        if errorlevel 1 (
+            set /a runtime_failed+=1
+            echo [WARN] cannot install runtime -^> %destination%\%%~nxF
+        ) else (
+            set /a runtime_copied+=1
+        )
+    )
+)
+if !runtime_copied! gtr 0 echo [INFO] installed !runtime_copied! runtime dll^(s^) beside the shell
+if !runtime_failed! gtr 0 goto err_copy
 goto clean_pkg_mirrors
 
 :clean_pkg_mirrors
@@ -102,6 +128,22 @@ for /R "%mod_root%" %%F in (*.dll.pkg) do (
 )
 if !pkg_mirrors_removed! gtr 0 echo [INFO] removed !pkg_mirrors_removed! materialized dll^(s^) whose .pkg twin is authoritative
 if !pkg_mirrors_busy! gtr 0 echo [WARN] !pkg_mirrors_busy! dll^(s^) still in use - the loader keeps the mapped copy until the next boot
+goto clean_stale_crt
+
+:clean_stale_crt
+REM A runtime dll at the mod root (Injector's DLL_LOAD_DIR), under deps\ or in a
+REM plugin directory (USER_DIRS) is found before the application directory and
+REM would map a second CRT copy next to bin64's set. bin64\ is the only place
+REM that keeps them.
+set "stale_crt=0"
+for %%F in ("%mod_root%\msvcp140*.dll" "%mod_root%\vcruntime140*.dll" "%mod_root%\concrt140*.dll") do (
+    if exist "%%~fF" (
+        del /Q /F "%%~fF" >NUL 2>&1
+        if not exist "%%~fF" set /a stale_crt+=1
+    )
+)
+for %%D in ("%mod_root%\deps" "%mod_root%\plugins") do if exist "%%~fD" call :purge_crt_tree "%%~fD"
+if !stale_crt! gtr 0 echo [INFO] removed !stale_crt! stray runtime dll^(s^) from the mod tree
 goto write_marker
 
 :write_marker
@@ -139,9 +181,21 @@ REM once it resolves the Injector, and a stale one would pin a wrong path.
 echo [INFO] removing injector shell from %destination% ...
 del /Q /F "%destination%\winmm.dll" >NUL 2>NUL
 del /Q /F "%destination%\Winmm.dll" >NUL 2>NUL
+REM The app-local VC++ runtime (msvcp140/vcruntime140/...) stays in bin64:
+REM uninstall only removes the shell, and a redistributable is not this
+REM script's to delete.
 del /Q /F "%destination%\..\data\unsafedata\ds_luajit_injector.path" >NUL 2>NUL
 echo [INFO] removing success
 goto end
+
+:purge_crt_tree
+for /R "%~1" %%F in (msvcp140*.dll vcruntime140*.dll concrt140*.dll) do (
+    if exist "%%~fF" (
+        del /Q /F "%%~fF" >NUL 2>&1
+        if not exist "%%~fF" set /a stale_crt+=1
+    )
+)
+goto :eof
 
 :err_pushd
 echo [ERROR] cannot enter package root:
@@ -164,7 +218,7 @@ echo         %source%
 goto err_end
 
 :err_copy
-echo [ERROR] install Winmm.dll failed
+echo [ERROR] install shell / runtime dll failed
 goto err_end
 
 :err_end
