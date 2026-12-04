@@ -12,7 +12,7 @@ local function skipped_after_crash()
 		if not fp then return false end
 		local content = fp:read("*a")
 		fp:close()
-		return content == "{2}"
+		return content ~= nil and content ~= ""
 	end)
 	return ok and skipped
 end
@@ -60,18 +60,32 @@ local function push_no_injector_prompt(is_crash)
 		local strings = g.rawget(g, "STRINGS")
 		if type(is_crash) == "function" and is_crash() then
 			frontend:PushScreen(PopupDialogScreen(strings.UI.MODSSCREEN.RESTART_TITLE, no_injector_locale(g, {
-					zh = "检测luajit未成功加载,是否再次尝试?\n\n(还失败可能需要更新,请联系作者)",
-					en =
-					"Detected that luajit failed to load, do you want to try again?\n\n(If it fails again, it may need to be updated, please contact the author)"
+					zh = "上次未能成功启动 LuaJIT。确认重试后，游戏将退出，请重新启动 DST。",
+					en = "LuaJIT did not start successfully last time. Confirm to quit, then relaunch DST to retry."
 				}),
 				{
 					{
 						text = strings.UI.MAINSCREEN.RESTART,
 						cb = function()
-							g.TheSim:Quit()
+							local ok, cleared, err = g.pcall(function()
+								local fp, open_err = g.io.open(crash_path, "w")
+								if not fp then return nil, open_err end
+								return fp:close()
+							end)
+							if ok and cleared then
+								g.TheSim:Quit()
+								return
+							end
+							print("[luajit] failed to clear startup crash marker: " .. g.tostring(ok and err or cleared))
+							frontend:PushScreen(PopupDialogScreen(strings.UI.MODSSCREEN.RESTART_TITLE,
+								no_injector_locale(g, {
+									zh = "无法清除 LuaJIT 崩溃标记。请检查存档目录的写入权限后重试。",
+									en = "Could not clear the LuaJIT crash marker. Check write access to the save directory and try again."
+								}),
+								{ { text = strings.UI.MAINSCREEN.OK, cb = function() frontend:PopScreen() end } }))
 						end
 					},
-					{ text = strings.UI.MAINSCREEN.OK, cb = function() frontend:PopScreen() end }
+					{ text = strings.UI.MAINSCREEN.CANCEL, cb = function() frontend:PopScreen() end }
 				}))
 		else
 			frontend:PushScreen(PopupDialogScreen(strings.UI.MAINSCREEN.MODFAILTITLE, no_injector_locale(g, {
@@ -162,12 +176,9 @@ local function main()
 		end)
 	end
 
-	AddGamePostInit(function()
-		if not TheNet:IsDedicated() then
-			local fp = io.open(crash_path, "w")
-			if fp then fp:close() end
-		end
-	end)
+	if GameInjector and GameInjector.DS_LUAJIT_complete_startup then
+		AddGamePostInit(GameInjector.DS_LUAJIT_complete_startup)
+	end
 
 
 	local _M = {
@@ -612,8 +623,7 @@ local function main()
 end
 
 if not installer then
-	print("[luajit] native GameInjector missing: the injector is not installed (run install.bat/.sh)"
-		.. "; no module is loaded")
+	print("[luajit] native GameInjector missing; no module is loaded")
 	push_no_injector_prompt(skipped_after_crash)
 	return
 end

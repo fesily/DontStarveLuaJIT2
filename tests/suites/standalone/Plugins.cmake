@@ -435,6 +435,8 @@ ds_add_test(offline_plugins enabled_dst_mods COMMAND test_enabled_dst_mods)
 
 ds_add_standalone_lua_test(offline_plugins config_patch_screen lua
     tests/config_patch/config_patch_screen_spec.lua)
+ds_add_standalone_lua_test(offline_plugins crash_recovery lua
+    tests/plugin/crash_recovery_spec.lua)
 ds_add_standalone_lua_test(offline_plugins plugin_package_load lua
     tests/plugin/package_load_spec.lua)
 ds_add_standalone_lua_test(offline_plugins plugin_option_bake lua

@@ -1212,6 +1212,7 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vm_type(const char *type, const c
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_vm_type_name(int next);
 DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int tt);
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_mod_version();
+DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_complete_startup();
 
 
 namespace ds::core_vm::detail {
@@ -1230,6 +1231,7 @@ int luaopen_GameInjector(lua_State* L) {
     module.set_function("DS_LUAJIT_can_switch_vm", &ds::core_vm::detail::CanSwitchVm);
     module.set_function("DS_LUAJIT_update", [](int mode) { return DS_LUAJIT_update(nullptr, mode); });
     module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
+    module.set_function("DS_LUAJIT_complete_startup", &DS_LUAJIT_complete_startup);
 
     module.push();
     lua_pushcclosure(L, &ds::core_vm::detail::get_native_plugin_service, 0);

@@ -26,15 +26,11 @@ inline std::filesystem::path config_path(const std::filesystem::path &client_sav
 }
 
 // --- crash sentinel ---------------------------------------------------------
-// Armed ("{1}") right before the injector takes over the Lua VM and cleared by
-// the mod once the game reaches post-init, so a boot that never gets there
-// leaves the record behind.
+// Armed ("{1}") before injection. If the client never reaches post-init, the
+// record blocks later injection attempts until the player confirms a retry.
 
 // Arm record: injection is in flight this boot.
 inline constexpr const char *kArmed = "{1}";
-// Skip record: the previous armed boot never signalled success.
-inline constexpr const char *kSkipped = "{2}";
-
 inline std::string read_sentinel(const std::filesystem::path &path) {
     if (path.empty()) {
         return {};
@@ -58,19 +54,24 @@ inline void write_sentinel(const std::filesystem::path &path, std::string_view c
     fp.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
 
-// true: injection may proceed, and the sentinel is armed for this boot.
-// A recorded crash skips exactly one boot; the next launch retries, so a stale
-// record can never disable the injector for good.
+// A nonempty record also covers the old "{2}" and legacy crash payloads.
 inline bool allow_inject(const std::filesystem::path &path) {
     if (path.empty()) {
         return true;
     }
-    if (read_sentinel(path) == kArmed) {
-        write_sentinel(path, kSkipped);
+    if (!read_sentinel(path).empty()) {
         return false;
     }
     write_sentinel(path, kArmed);
     return true;
+}
+
+inline std::error_code clear_armed_sentinel(const std::filesystem::path &path) {
+    std::error_code ec;
+    if (read_sentinel(path) == kArmed) {
+        std::filesystem::remove(path, ec);
+    }
+    return ec;
 }
 
 } // namespace ds::unsafedata

@@ -246,6 +246,8 @@ static bool server_is_master() {
     return std::string_view{get_cmd()}.contains("DST_Master");
 }
 
+static std::filesystem::path armed_crash_path;
+
 static bool check_crash(const std::filesystem::path &state_dir) {
     if (!getenv("SteamClientLaunch")) {
         return true;
@@ -258,7 +260,23 @@ static bool check_crash(const std::filesystem::path &state_dir) {
 #endif// !NDEBUG
     // Requires the Steam account id: the sentinel lives next to the mod's files
     // in the save dir, so check_crash must run after sdk::steam::Initialize.
-    return ds::unsafedata::allow_inject(ds::unsafedata::sentinel_path(state_dir));
+    auto path = ds::unsafedata::sentinel_path(state_dir);
+    if (!ds::unsafedata::allow_inject(path)) {
+        return false;
+    }
+    armed_crash_path = std::move(path);
+    return true;
+}
+
+DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_complete_startup() {
+    if (armed_crash_path.empty()) {
+        return;
+    }
+    if (const auto ec = ds::unsafedata::clear_armed_sentinel(armed_crash_path)) {
+        spdlog::error("cannot clear startup crash marker {}: {}", armed_crash_path, ec.message());
+        return;
+    }
+    armed_crash_path.clear();
 }
 
 void DisableScriptZip() {
@@ -366,7 +384,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
     }
 
     if (!check_crash(state_dir)) {
-        spdlog::error("skip inject, find crash content");
+        spdlog::error("skip inject: waiting for confirmation to retry after a failed startup");
         return;
     }
 
