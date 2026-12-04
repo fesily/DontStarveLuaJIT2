@@ -3,13 +3,33 @@
   "platforms": {
     "linux-x64": {
       "module": {
-        "digest": "c8271cae2a21f04f",
+        "digest": "9941482a7c3c89e9",
         "size": 6191872,
-        "version": "763928"
+        "version": "765779"
       },
       "owners": {
         "core.vm": {
           "entries": {
+            "core.vm.build_type": {
+              "client_only": false,
+              "definition_revision": 1,
+              "hits_policy": 2,
+              "pattern": "48 8D 05 ?? ?? ?? ?? C3",
+              "pattern_offset": 0,
+              "platform_mask": 2,
+              "raw_hit_rvas": [
+                3315412,
+                294484,
+                294516,
+                294548,
+                294580,
+                294644,
+                294660,
+                294676
+              ],
+              "resolve_kind": 1,
+              "target_rva": 3315408
+            },
             "core.vm.execution_error": {
               "client_only": false,
               "definition_revision": 1,
