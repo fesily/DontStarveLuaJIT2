@@ -9,6 +9,8 @@
 
 namespace ds::plugin {
 
+inline constexpr char kLuaIo2ServiceId[] = "io2";
+
 struct PluginServiceManifest {
     std::optional<std::string> native_entry;
     std::optional<std::string> lua_entry;
@@ -37,7 +39,8 @@ inline bool parse_service_manifest(std::string_view bytes, PluginModinfo &info,
                 if (!plugin_id_is_safe(id) || !seen.insert(id).second) {
                     throw std::invalid_argument{"invalid or repeated service ID: " + id};
                 }
-                if (std::string_view{key} == "provides" && id == "vm.luajit") {
+                if (std::string_view{key} == "provides" &&
+                    (id == "vm.luajit" || id == kLuaIo2ServiceId)) {
                     throw std::invalid_argument{"reserved service ID: " + id};
                 }
                 ids.push_back(std::move(id));

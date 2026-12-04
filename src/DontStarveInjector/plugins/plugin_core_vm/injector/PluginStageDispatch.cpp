@@ -430,11 +430,23 @@ void run_service_lua_plugins(lua_State *L, DispatchOutcome &outcome) {
     const int injector = A()._lua_gettop(L);
     A()._lua_newtable(L);
     const int native_services = A()._lua_gettop(L);
+    A().push_private_root(L);
+    A()._lua_getfield(L, -1, "io2");
+    A()._lua_remove(L, -2);
+    if (A()._lua_istable(L, -1)) {
+        A()._lua_pushcclosure(L, [](lua_State *state) {
+            A()._lua_pushvalue(state, lua_upvalueindex(1));
+            return 1;
+        }, 1);
+        A()._lua_setfield(L, native_services, kLuaIo2ServiceId);
+    } else {
+        A()._lua_pop(L, 1);
+    }
     const bool have_installer = state_get_value(L, "installer_env");
     if (have_installer) {
         A()._lua_pop(L, 1);
     }
-    std::set<std::string> native_ids{"vm.luajit", "ds_core_vm_get_game_lua_context",
+    std::set<std::string> native_ids{"vm.luajit", kLuaIo2ServiceId, "ds_core_vm_get_game_lua_context",
                                      "ds_register_lua_event_listener", "ds_lua_puc51_dump"};
     for (const auto &id : plugin_host()->package_ids()) {
         builtin_ids.insert(id);

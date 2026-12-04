@@ -15,7 +15,7 @@ def main(injector, core_vm, vm, fixture):
     installer = "workshop-3444078585"
     probe_name = f"ds_storage_{uuid4().hex}.json"
     cases = [
-        ("a", {"requires": ["probe.value", "probe.native.mix"]}, f"""
+        ("a", {"requires": ["probe.value", "probe.native.mix", "io2"]}, f"""
 local ctx = ...
 GLOBAL.assert(ctx.mod_env == env and owner_ready == modname)
 GLOBAL.assert(ctx.has_luajit == {str(vm == 'luajit').lower()})
@@ -23,14 +23,20 @@ GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameInjector") == nil)
 GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameLuaInjector") == nil)
 GLOBAL.assert(type(ctx.injector) == "table" and type(ctx.game_lua_injector) == "table")
 GLOBAL.assert(io == GLOBAL.io and GLOBAL.rawget(GLOBAL, "io2") == nil)
+local host_io = GLOBAL.assert(ctx.services:get("io2"))()
+GLOBAL.assert(host_io ~= io and type(host_io.open) == "function")
+local helper_file = GLOBAL.assert(host_io.open(MODROOT .. "helper.lua", "r"))
+GLOBAL.assert(helper_file:read("*a"):find("ds_surface_main", 1, true))
+GLOBAL.assert(helper_file:close())
 if not GLOBAL.rawget(GLOBAL, "WORLDGEN_MAIN") then
     local file = assert(io.open("unsafedata/{probe_name}", "w"))
     assert(file:write("save"))
     assert(file:close())
 end
-local owner_name, injector, framework = ctx.services:get("probe.value")()
+local owner_name, injector, framework, shared_io = ctx.services:get("probe.value")()
 GLOBAL.assert(owner_name == "ds_harness_service_z")
 GLOBAL.assert(injector == ctx.injector and framework == ctx.game_lua_injector)
+GLOBAL.assert(shared_io == host_io)
 ds_surface_main = 1
 GLOBAL.ds_surface_explicit = 2
 local helper_env, update, declare = ctx.import("helper.lua")
@@ -50,7 +56,7 @@ print("[probe] plugin service available " ..
 local ctx = ...
 GLOBAL.assert(ctx.mod_env == env and owner_ready == modname)
 ctx.services:publish("probe.value", function()
-    return owner_ready, ctx.injector, ctx.game_lua_injector
+    return owner_ready, ctx.injector, ctx.game_lua_injector, ctx.services:get("io2")()
 end)
 """),
         ("jit", {"requires": ["vm.luajit"]}, """
@@ -107,6 +113,8 @@ print("[probe] failed provider leaked")
             )
             mod_entry = ('GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameInjector") == nil)\n'
                          'GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameLuaInjector") == nil)\n'
+                         'GLOBAL.assert(GLOBAL.rawget(GLOBAL, "io2") == nil)\n'
+                         'GLOBAL.assert(GLOBAL.package.loaded.io2 == nil)\n'
                          'GLOBAL.assert(GLOBAL.rawget(env, "__ds_installer") == nil)\n'
                          "owner_ready = modname\n")
             for filename in ("modmain.lua", "modworldgenmain.lua"):
