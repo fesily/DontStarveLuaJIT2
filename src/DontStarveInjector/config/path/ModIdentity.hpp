@@ -12,6 +12,6 @@ struct ResolvedModIdentity {
     std::vector<std::string> aliases;
 };
 
-ResolvedModIdentity build_mod_identity();
+ResolvedModIdentity build_mod_identity(std::string_view modmain_path = {});
 
 } // namespace ds::config::path

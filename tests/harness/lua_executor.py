@@ -84,7 +84,7 @@ class GameLuaExecutor:
             code = (
                 'if rawget(_G, "WORLDGEN_MAIN") then return end; '
                 f'local marker = "DS_LUA_" .. "{token}"; local path = {path}; '
-                'local ok, err = xpcall(function() dofile(path, "@" .. path) end, debug.traceback); '
+                'local ok, err = xpcall(function() RunHostLuaFile(path, "@" .. path) end, debug.traceback); '
                 'if ok then print(marker .. " PASS") '
                 'else print(marker .. " FAIL"); print(tostring(err)) end'
             )

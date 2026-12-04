@@ -64,29 +64,6 @@ def module_confirmed(lines: list[str], module: Path) -> bool:
 
 
 @contextmanager
-def runtime_config(game: Path, injector: Path):
-    path = game / "data" / "unsafedata" / "luajit_config.json"
-    previous = path.read_bytes() if path.is_file() else None
-    config = json.loads(previous) if previous else {}
-    config.pop("AlwaysEnableMod", None)
-    config.pop("always_enable_mod", None)
-    config.update({
-        "modmain_path": str(injector.parent / "modmain.lua"),
-        "DisableJITWhenServer": False,
-        "server_disable_luajit": False,
-    })
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        yield
-    finally:
-        if previous is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.write_bytes(previous)
-
-
-@contextmanager
 def release_shell(game: Path, injector: Path):
     if not sys.platform.startswith("win"):
         yield
@@ -461,7 +438,6 @@ def main() -> int:
                 group_config = dict(config, worldgen_jit=jit_modes.get(
                     label, config["worldgen_jit"]), jit_options=jit_options.get(label, []))
                 with ExitStack() as sample:
-                    sample.enter_context(runtime_config(game, injector))
                     if config["jit_diagnostics"] and module:
                         vmdef = module.parent / "variants/default/vmdef.lua"
                         if not vmdef.is_file():

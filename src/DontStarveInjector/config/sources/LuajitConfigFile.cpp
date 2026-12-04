@@ -4,7 +4,6 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 
-#include "util/Unsafedata.hpp"
 namespace nlohmann {
     void to_json(json& j, const luajit_config& s) {
         using ds::config::keys::kDisableJITWhenServer;
@@ -16,7 +15,9 @@ namespace nlohmann {
     void from_json(const json& j, luajit_config& s) {
         using ds::config::keys::kDisableJITWhenServer;
         using ds::config::keys::kModmainPath;
-        j.at(std::string{kModmainPath}).get_to(s.modmain_path);
+        if (auto path = j.find(std::string{kModmainPath}); path != j.end() && path->is_string()) {
+            path->get_to(s.modmain_path);
+        }
 
         if (j.contains(std::string{kDisableJITWhenServer})) {
             j.at(std::string{kDisableJITWhenServer}).get_to(s.server_disable_luajit);
@@ -26,11 +27,8 @@ namespace nlohmann {
     }
 }
 
-std::optional<luajit_config> luajit_config::read_from_file(std::filesystem::path path) {
-    if (path.empty()) {
-        path = ds::unsafedata::config_path();
-    }
-    if (path.empty() || !std::filesystem::exists(path))
+std::optional<luajit_config> luajit_config::read_from_file(const std::filesystem::path &path) {
+    if (path.empty())
         return std::nullopt;
     std::ifstream sf(path);
     if (!sf.is_open())

@@ -73,13 +73,9 @@ The deployed `Mod/Injector.dll` is not replaced.
 On Windows the injector shell is also built with Release. The game directory's
 `Winmm.dll` is temporarily replaced for the profile and its original bytes are
 restored on success or exception.
-For each sample, the game's `luajit_config.json` is temporarily directed at the
-Release runtime to prevent its saved `modmain_path` from loading Debug plugins.
-Its exact original bytes are restored on success or exception. Actual bootstrap
-and plugin-load logs are checked; plugins outside that runtime fail the sample.
-This is repeated for every sample because the main game mod may rewrite the
-configuration while the client runs.
-Run profiles serially and avoid changing this configuration while they run.
+Each sample selects the Release runtime with `DS_LUAJIT_INJECTOR` and
+`DS_LUAJIT_PLUGIN_DIR`. The benchmark checks the bootstrap and plugin-load logs
+and fails the sample if a plugin loads from another runtime. Run profiles serially.
 An existing runtime built with `build_release.py --runtime` can be selected
 with `--injector PATH`; its module hashes and Release flags are verified.
 Local builds require the normal compiler/CMake/Ninja environment.

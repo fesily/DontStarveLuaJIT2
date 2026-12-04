@@ -169,20 +169,22 @@ std::vector<std::string> current_cmdline() {
     return production_cmdline_tokens();
 }
 
-fs::path marker_path() {
+fs::path bootstrap_data_dir() {
     const auto root = current_game_root();
     if (root.empty()) {
         return {};
     }
-    return root / "data" / "unsafedata" / kMarkerFileName;
+    return root / "data" / "unsafedata";
+}
+
+fs::path marker_path() {
+    const auto dir = bootstrap_data_dir();
+    return dir.empty() ? fs::path{} : dir / kMarkerFileName;
 }
 
 fs::path boot_log_file_path() {
-    const auto root = current_game_root();
-    if (root.empty()) {
-        return {};
-    }
-    return root / "data" / "unsafedata" / kBootLogFileName;
+    const auto dir = bootstrap_data_dir();
+    return dir.empty() ? fs::path{} : dir / kBootLogFileName;
 }
 
 long current_pid() {

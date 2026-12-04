@@ -1,13 +1,10 @@
 #pragma once
 
-// Runtime state shared with the mod: <client save dir>/unsafedata.
-//
-// DST 759671 sandboxes mod io: a mod's relative "unsafedata/..." resolves under
-// the save directory and absolute paths fail with "invalid filepath". The mod
-// therefore reaches these files by that relative path, so native code must use
-// exactly the same directory - see dir(). Installer-owned files (marker, boot
-// log) are written before the game exists and stay under <game>/data/unsafedata.
+// Native access to files shared with the current DST client save.
+// Lua uses the engine's relative unsafedata paths. The install marker and boot
+// log are owned by InjectorBootstrap and have a separate installation path.
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -15,19 +12,17 @@
 
 namespace ds::unsafedata {
 
-// <client save dir>/unsafedata. Empty when it cannot be resolved (dedicated
-// server without a client save dir, unknown Steam identity); callers then skip
-// the guarded work instead of falling back to some other directory.
-std::filesystem::path dir();
+std::filesystem::path client_dir(std::uint32_t account_id);
 
-inline std::filesystem::path sentinel_path() {
-    const auto base = dir();
+inline std::filesystem::path sentinel_path(const std::filesystem::path &base) {
     return base.empty() ? std::filesystem::path() : base / "luajit_crash.json";
 }
 
-inline std::filesystem::path config_path() {
-    const auto base = dir();
-    return base.empty() ? std::filesystem::path() : base / "luajit_config.json";
+inline std::filesystem::path config_path(const std::filesystem::path &client_save) {
+    if (client_save.empty()) {
+        return {};
+    }
+    return client_save / "unsafedata" / "luajit_config.json";
 }
 
 // --- crash sentinel ---------------------------------------------------------

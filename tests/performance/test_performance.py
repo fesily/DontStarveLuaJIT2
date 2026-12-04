@@ -426,27 +426,6 @@ class MeasurementTest(unittest.TestCase):
             self.assertTrue(sampler.session.startswith("DsPerf-"))
             self.assertEqual(sampler.result()["method"], "wpr_etw_cpu")
 
-    def test_runtime_config_restores_original_bytes_after_failure(self):
-        with tempfile.TemporaryDirectory() as directory:
-            game = Path(directory)
-            path = game / "data/unsafedata/luajit_config.json"
-            path.parent.mkdir(parents=True)
-            original = b'{"modmain_path":"old/modmain.lua","AlwaysEnableMod":true}\r\n'
-            path.write_bytes(original)
-            with self.assertRaisesRegex(RuntimeError, "fixture"):
-                with perf.runtime_config(game, game / "release/Injector.dll"):
-                    actual = json.loads(path.read_text())
-                    self.assertNotIn("AlwaysEnableMod", actual)
-                    self.assertNotIn("always_enable_mod", actual)
-                    self.assertEqual(actual["modmain_path"], str(game / "release/modmain.lua"))
-                    path.write_text('{"modmain_path":"client rewrote the path"}', encoding="utf-8")
-                    raise RuntimeError("fixture")
-            self.assertEqual(path.read_bytes(), original)
-            path.unlink()
-            with perf.runtime_config(game, game / "release/Injector.dll"):
-                self.assertTrue(path.is_file())
-            self.assertFalse(path.exists())
-
     def test_runtime_confirmation_rejects_mixed_plugin_paths(self):
         injector = Path("release/Injector.dll").resolve()
         boot = f"[ds-bootstrap] loaded Injector: {injector}"

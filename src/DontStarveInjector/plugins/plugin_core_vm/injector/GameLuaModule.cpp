@@ -1228,7 +1228,7 @@ int luaopen_GameInjector(lua_State* L) {
     module.set_function("DS_LUAJIT_set_vm_type", &DS_LUAJIT_set_vm_type);
     module.set_function("DS_LUAJIT_get_vm_type_name", &DS_LUAJIT_get_vm_type_name);
     module.set_function("DS_LUAJIT_can_switch_vm", &ds::core_vm::detail::CanSwitchVm);
-    module.set_function("DS_LUAJIT_update", &DS_LUAJIT_update);
+    module.set_function("DS_LUAJIT_update", [](int mode) { return DS_LUAJIT_update(nullptr, mode); });
     module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
 
     module.push();

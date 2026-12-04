@@ -6,6 +6,8 @@ assert((rawget(_G, "TheSim") ~= nil) == in_game, "unexpected Lua host")
 if in_game then
     assert(TheNet:IsDedicated(), "expected a dedicated server")
     assert(rawget(_G, "jit") == nil, "LuaJIT leaked into engine globals")
+    assert(io == rawget(_G, "io"), "injected script did not inherit engine io")
+    assert(dofile == rawget(_G, "dofile"), "injected script did not inherit engine dofile")
 else
     assert((type(rawget(_G, "jit")) == "table") == (expected == "luajit"), "unexpected Lua VM")
 end

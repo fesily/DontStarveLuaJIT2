@@ -38,7 +38,6 @@
 #include <frida-gum.h>
 
 using namespace std::literals;
-using ds::core_vm::detail::UseGameIO;
 using ds::core_vm::detail::replace_game_io_open;
 using ds::core_vm::detail::load_game_fn_io_open;
 using ds::core_vm::detail::CreateLuaStateForCurrentVm;
@@ -155,21 +154,15 @@ struct GameLuaContextImpl : GameLuaContext {
         // up with the same debug.getsize (原版一致性). The engine's own register_debug_getsize
         // step stays hijacked above; this only adds the function to the debug table.
         ds::core_vm::detail::install_debug_getsize(L);
-         if (InjectorCtx::instance()->config.DisableReplaceLuaIO) {
-            spdlog::info("DISABLE_REPLACE_LUA_IO is set, skip replacing io module");
-        } else if (UseGameIO()) {
-            if (luaType != GameLuaType::game && luaopen_game_io) {
-                cleanup_lua_io_lib(L);
-                replace_game_io_open(*this, L);
-                assert(check_lua_io_lib(L));
-                spdlog::info("Replaced Lua io library with game io library");
-            }
-            // open io2 module
-            api._lua_pushcfunction(L, luaopen_io2);
-            api._lua_pushstring(L, "io2");
-            api._lua_call(L, 1, 0);
-            spdlog::info("Injector luaopen_io2");
+        if (luaType != GameLuaType::game) {
+            FAST_ASSUME(luaopen_game_io != nullptr);
+            cleanup_lua_io_lib(L);
+            replace_game_io_open(*this, L);
+            assert(check_lua_io_lib(L));
         }
+        api._lua_pushcfunction(L, luaopen_io2);
+        api._lua_pushstring(L, "io2");
+        api._lua_call(L, 1, 0);
 
         ds::core_vm::detail::initialize_lua_surface(*this, L);
         do_lua_env(*this, L, "GAME_INIT");
@@ -375,7 +368,7 @@ struct GameLuaContextImpl : GameLuaContext {
         std::vector<const std::string *> hookTargets;
         hookTargets.reserve(exports.size());
         for (auto &[name, _]: exports) {
-            if (UseGameIO() && name == "luaopen_io"sv) {
+            if (name == "luaopen_io"sv) {
                 continue;
             }
             // Only APIs resolvable in the loaded LuaJIT module. Hook(null) AVs.

@@ -40,7 +40,6 @@ _M.inject_module_text("mods", function()
             local current = batch
             rawset(owner, "__ds_installer", {
                 injector = native_injector,
-                io = private_io,
                 jit = jit,
                 ready = function()
                     current.installer = owner
@@ -214,12 +213,10 @@ function _M.push_event(event_name, ...)
     end
 end
 
-local myio = private_io or io
 local myenv
-local function myloadfile(filename, chunkname)
-    spdlog.info("mydofile " .. filename)
+local function load_host_file(filename, chunkname)
     local load = _VERSION == "Lua 5.1" and loadstring or load
-    local f = assert(myio.open(filename))
+    local f = assert(private_io.open(filename))
     ---@type string
     local str = f:read "*a"
     f:close()
@@ -235,8 +232,8 @@ local function myloadfile(filename, chunkname)
     return fn, err
 end
 
-local function mydofile(filename, chunkname)
-    local fn, err = myloadfile(filename, chunkname or filename)
+local function run_host_file(filename, chunkname)
+    local fn, err = load_host_file(filename, chunkname or filename)
     if not fn then
         error(err)
     end
@@ -249,7 +246,7 @@ if type(os.getenv) == "nil" then
     os.getenv = native_getenv
 end
 
-myenv = setmetatable({ io = myio, dofile = mydofile, spdlog = spdlog, os=os, jit=jit,
+myenv = setmetatable({ RunHostLuaFile = run_host_file, spdlog = spdlog, os=os, jit=jit,
     GameLuaInjector = _M, GameInjector = native_injector },
     { __index = _G, __newindex = _G })
 
@@ -292,17 +289,9 @@ function _M.register_event_game_initialized(script)
     register_event_code("game_initialized", script)
 end
 
-function _M.register_event_game_initialized_injector_file(file, args)
+function _M.register_event_game_initialized_injector_file(file, source, args)
     _M.register_event("game_initialized", function()
-        if not file or type(file) ~= "string" or file == "" then
-            return
-        end
-        local inject_fp = io.open(file, 'r')
-        if not inject_fp then
-            error('DontStarveInjector: Cannot open Injector File: ' .. file)
-        end
-        local fn = loadstring(inject_fp:read '*a')
-        inject_fp:close()
+        local fn, err = loadstring(source, "@" .. file)
         if fn then
             local inject_args = args or {}
             -- GAME_INJECTOR_FILE scripts share myenv's GameInjector/GameLuaInjector; writes
@@ -310,7 +299,7 @@ function _M.register_event_game_initialized_injector_file(file, args)
             setfenv(fn, setmetatable({ arg = inject_args }, { __index = myenv, __newindex = _G }))
             return xpcall(fn, debug.traceback)
         else
-            print("[luajit] Error in injector file: " .. file)
+            print("[luajit] Error in injector file: " .. tostring(err))
         end
     end)
 end
@@ -339,7 +328,7 @@ function _M.check_enable_debugger()
                     error("LUA_DEBUG_CORE_ROOT environment variable not set")
                 end
                 local filename = path .. "/script/debugger.lua"
-                debugger = assert(myloadfile(filename))(filename)
+                debugger = run_host_file(filename, filename)
 
                 local port = 12306;
                 if not TheNet:IsDedicated() then

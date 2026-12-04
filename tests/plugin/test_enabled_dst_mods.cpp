@@ -1,4 +1,5 @@
 #include "core/EnabledDstMods.hpp"
+#include "config/path/ConfigPaths.hpp"
 #include "util/PersistentString.hpp"
 
 #include <algorithm>
@@ -104,6 +105,24 @@ void clear_seams() {
 }
 
 } // namespace
+
+TEST_CASE("test_enabled_dst_mods/client_save_requires_explicit_account") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_client_save_path");
+    const auto save = persist / "other-conf" / "12345" / "client_save";
+    fs::create_directories(save);
+    set_env("persistent_storage_root", persist.string().c_str());
+    set_env("conf_dir", "other-conf");
+
+    using namespace ds::config::path;
+    CHECK(GetClientSaveDirForAccount(12345) == save);
+    CHECK(GetClientSaveDirForAccount(0).empty());
+    CHECK(GetClientSaveDirForOwner("12345") == save);
+    for (const auto owner : {"", "0", "012345", "12345x", "../12345", "4294967296"}) {
+        CHECK(GetClientSaveDirForOwner(owner).empty());
+    }
+}
 
 TEST_CASE("test_enabled_dst_mods/parse_modoverrides_enabled_only") {
     auto dir = make_temp_dir("ds_enabled_mods_ov");

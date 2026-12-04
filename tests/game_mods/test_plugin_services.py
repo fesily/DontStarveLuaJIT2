@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+from uuid import uuid4
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS_DIR))
@@ -12,6 +13,7 @@ from harness.executor import dedicated_executor, run_dedicated_case
 
 def main(injector, core_vm, vm, fixture):
     installer = "workshop-3444078585"
+    probe_name = f"ds_storage_{uuid4().hex}.json"
     cases = [
         ("a", {"requires": ["probe.value", "probe.native.mix"]}, f"""
 local ctx = ...
@@ -20,6 +22,12 @@ GLOBAL.assert(ctx.has_luajit == {str(vm == 'luajit').lower()})
 GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameInjector") == nil)
 GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameLuaInjector") == nil)
 GLOBAL.assert(type(ctx.injector) == "table" and type(ctx.game_lua_injector) == "table")
+GLOBAL.assert(io == GLOBAL.io and GLOBAL.rawget(GLOBAL, "io2") == nil)
+if not GLOBAL.rawget(GLOBAL, "WORLDGEN_MAIN") then
+    local file = assert(io.open("unsafedata/{probe_name}", "w"))
+    assert(file:write("save"))
+    assert(file:close())
+end
 local owner_name, injector, framework = ctx.services:get("probe.value")()
 GLOBAL.assert(owner_name == "ds_harness_service_z")
 GLOBAL.assert(injector == ctx.injector and framework == ctx.game_lua_injector)
@@ -125,17 +133,25 @@ return GLOBAL.getfenv(1),
             "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
             "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
         }
-        with executor.server(force_mods=";".join(mods), extra_env=inject_env) as proc:
-            ok = all(proc.logs.wait_any([message], 30) is not None for message in (
-                "ReplaceLuaModule OK vm=" + vm,
-                "[probe] plugin service available main",
-                "[probe] plugin service available worldgen",
-                "[probe] private LuaJIT modules available" if vm == "luajit" else
-                "probe.jit skipped: missing service: vm.luajit",
-                "probe.dependent skipped: missing service: probe.broken",
-                "probe.cycle_a: service dependency cycle",
-                "probe.duplicate_a: probe.duplicate provided by",
-            ))
+        install_probe = executor.game_dir / "data" / "unsafedata" / probe_name
+        save_probe = log.parent / "save" / "unsafedata" / probe_name
+        try:
+            with executor.server(force_mods=";".join(mods), extra_env=inject_env) as proc:
+                ok = all(proc.logs.wait_any([message], 30) is not None for message in (
+                    "ReplaceLuaModule OK vm=" + vm,
+                    "[probe] plugin service available main",
+                    "[probe] plugin service available worldgen",
+                    "[probe] private LuaJIT modules available" if vm == "luajit" else
+                    "probe.jit skipped: missing service: vm.luajit",
+                    "probe.dependent skipped: missing service: probe.broken",
+                    "probe.cycle_a: service dependency cycle",
+                    "probe.duplicate_a: probe.duplicate provided by",
+                ))
+            if install_probe.exists() or not save_probe.is_file() or save_probe.read_bytes() != b"save":
+                print(f"[probe] wrong Lua IO path, expected {save_probe}")
+                ok = False
+        finally:
+            install_probe.unlink(missing_ok=True)
 
         forbidden = ("[probe] failed provider leaked", "[probe] cyclic entry ran",
                      "[probe] duplicate entry ran")

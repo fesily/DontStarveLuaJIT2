@@ -18,6 +18,8 @@
 #include <fast_assert/fast_assert.hpp>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <vector>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -73,10 +75,6 @@ int split_string(const std::string_view &str, std::vector<std::string_view> &out
 int (*luaopen_game_io)(lua_State *L);
 
 namespace ds::core_vm::detail {
-
-bool UseGameIO() {
-    return !InjectorConfig::instance()->DisableGameIO;
-}
 
 void load_game_fn_io_open(const Signatures &signatures) {
     auto offset = signatures.funcs.at("luaopen_io").offset;
@@ -419,7 +417,7 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
         local GameLuaInjector = _G.GameLuaInjector
         GameLuaInjector.register_event_before_main(<before_code>)
         GameLuaInjector.register_event_game_initialized(<before_injector_code>)
-        GameLuaInjector.register_event_game_initialized_injector_file(<injector_file>, <injector_args>)
+        GameLuaInjector.register_event_game_initialized_injector_file(<filename>, <source>, <injector_args>)
     */
     auto &ctx = *GameLuaContextImpl::currentCtx;
     // The framework lives in the private root (GameLuaContextImpl::luaL_openlibs_hooker ->
@@ -465,23 +463,31 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
 
     if (!injector_file.empty()) {
         spdlog::info("Injector file: {}", injector_file);
-        ctx->_lua_getfield(L, -1, "register_event_game_initialized_injector_file");
-        if (!ctx->_lua_isfunction(L, -1)) {
-            spdlog::error("register_event_game_initialized_injector_file is not a function");
-            ctx->_lua_pop(L, 2);
-            return {};
-        }
+        std::ifstream stream(ds::util::path_from_utf8(injector_file), std::ios::binary);
+        if (!stream) {
+            spdlog::error("Cannot open configured injector file: {}", injector_file);
+        } else {
+            const std::string source{std::istreambuf_iterator<char>(stream), {}};
+            ctx->_lua_getfield(L, -1, "register_event_game_initialized_injector_file");
+            if (!ctx->_lua_isfunction(L, -1)) {
+                spdlog::error("register_event_game_initialized_injector_file is not a function");
+                ctx->_lua_pop(L, 2);
+                return {};
+            }
 
-        ctx->_lua_pushlstring(L, injector_file.data(), injector_file.size());
-        ctx->_lua_createtable(L, injector_args.size(), 0);
-        for (const auto &arg: injector_args) {
-            ctx->_lua_pushlstring(L, arg.data(), arg.size());
-            ctx->_lua_rawseti(L, -2, ctx->_lua_objlen(L, -2) + 1);
-        }
+            ctx->_lua_pushlstring(L, injector_file.data(), injector_file.size());
+            ctx->_lua_pushlstring(L, source.data(), source.size());
+            ctx->_lua_createtable(L, injector_args.size(), 0);
+            for (const auto &arg : injector_args) {
+                ctx->_lua_pushlstring(L, arg.data(), arg.size());
+                ctx->_lua_rawseti(L, -2, ctx->_lua_objlen(L, -2) + 1);
+            }
 
-        if (ctx->_lua_pcall(L, 2, 0, 0) != LUA_OK) {
-            spdlog::error("Error calling register_event_game_initialized_injector_file: {}", ctx->_lua_tostring(L, -1));
-            ctx->_lua_pop(L, 1);
+            if (ctx->_lua_pcall(L, 3, 0, 0) != LUA_OK) {
+                spdlog::error("Error calling register_event_game_initialized_injector_file: {}",
+                              ctx->_lua_tostring(L, -1));
+                ctx->_lua_pop(L, 1);
+            }
         }
     }
 

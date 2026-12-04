@@ -246,7 +246,7 @@ static bool server_is_master() {
     return std::string_view{get_cmd()}.contains("DST_Master");
 }
 
-static bool check_crash() {
+static bool check_crash(const std::filesystem::path &state_dir) {
     if (!getenv("SteamClientLaunch")) {
         return true;
     }
@@ -258,7 +258,7 @@ static bool check_crash() {
 #endif// !NDEBUG
     // Requires the Steam account id: the sentinel lives next to the mod's files
     // in the save dir, so check_crash must run after sdk::steam::Initialize.
-    return ds::unsafedata::allow_inject(ds::unsafedata::sentinel_path());
+    return ds::unsafedata::allow_inject(ds::unsafedata::sentinel_path(state_dir));
 }
 
 void DisableScriptZip() {
@@ -355,13 +355,17 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
     // Runtime state is shared with the mod through <save dir>/unsafedata (DST io
     // sandbox root). Create it so the mod's first relative write can land, even
     // when the crash guard below is compiled out.
-    if (const auto state_dir = ds::unsafedata::dir(); !state_dir.empty()) {
+    const auto state_dir = isClient ? ds::unsafedata::client_dir(ictx->steam_account_id)
+                                    : std::filesystem::path{};
+    if (!state_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(state_dir, ec);
-        spdlog::info("unsafedata dir: {}", state_dir);
+        if (ec) {
+            spdlog::warn("cannot create client unsafedata dir {}: {}", state_dir, ec.message());
+        }
     }
 
-    if (!check_crash()) {
+    if (!check_crash(state_dir)) {
         spdlog::error("skip inject, find crash content");
         return;
     }
