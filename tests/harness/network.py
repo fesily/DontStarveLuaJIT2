@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import subprocess
 import sys
@@ -154,12 +155,13 @@ class LogProcess:
 
 
 def _launch(name: str, command: list[str], game: Path, extra_env: dict | None,
-            on_observe: Callable | None, stdin: int) -> LogProcess:
-    inject_env = build_inject_env(game, extra=extra_env)
+            on_observe: Callable | None, stdin: int, *,
+            configure_injector: bool = True) -> LogProcess:
+    launch_env = build_inject_env(game, extra=extra_env) if configure_injector else extra_env or {}
     env = dict(os.environ, AppVersionDevPatch="1")
-    env.update({key: str(value) for key, value in inject_env.items()})
+    env.update({key: str(value) for key, value in launch_env.items()})
     safe_print(f"[lc] {name}: {' '.join(command)}")
-    safe_print(f"[lc] {name} inject env: {sorted(inject_env.keys())}")
+    safe_print(f"[lc] {name} launch env: {sorted(launch_env)}")
     process = LogProcess(name)
     process.on_observe = on_observe
     process.start(command, cwd=Path(command[0]).parent, env=env, stdin=stdin)
@@ -197,6 +199,7 @@ def ensure_steam_appid(game_dir: Path, cleanup: ExitStack | None = None) -> None
 def start_client(
     game_dir: Path, force_mods: str, extra_env: dict | None = None,
     persist_root: Path | None = None, on_observe: Callable | None = None,
+    *, name: str = "client", configure_injector: bool = True,
 ) -> LogProcess:
     exe = find_client_exe(game_dir)
     if exe is None:
@@ -205,7 +208,8 @@ def start_client(
     command = [str(exe.resolve()), "-debug_random_data", "-offline", f"-force_enable_mods={force_mods}"]
     if persist_root is not None:
         command.extend(["-persistent_storage_root", str(persist_root)])
-    return _launch("client", command, game_dir, extra_env, on_observe, subprocess.DEVNULL)
+    return _launch(name, command, game_dir, extra_env, on_observe, subprocess.DEVNULL,
+                   configure_injector=configure_injector)
 
 
 def wait_dedicated_ready(process: LogProcess, timeout: float) -> bool:
@@ -241,11 +245,12 @@ def wait_tokens(process: LogProcess, names: tuple[str, ...], timeout: float) -> 
 
 
 class ClientExecutor:
-    """Own client smoke fixtures and launches in an existing DST install."""
+    """Own client launches in an existing DST install."""
 
     def __init__(self, game: Path, cleanup: ExitStack):
         self.game = game
         self._cleanup = cleanup
+        self._next_client_id = 1
 
     def start_local_server(self, cluster: str) -> tuple[LogProcess, int]:
         persist = Path(mkdtemp(prefix="ds_lc_smoke_"))
@@ -261,6 +266,39 @@ class ClientExecutor:
         client = start_client(self.game, force_mods, extra_env)
         self._cleanup.callback(client.stop)
         return client
+
+    def start_clients(
+        self, count: int, force_mods: str, extra_env: dict | None = None, *,
+        interval: float = 0, configure_injector: bool = True,
+    ) -> list[LogProcess]:
+        """Launch an isolated batch, rolling back that batch on a launch error."""
+        if count < 0:
+            raise ValueError("client count must be nonnegative")
+        if not math.isfinite(interval) or interval < 0:
+            raise ValueError("client launch interval must be finite and nonnegative")
+        if count == 0:
+            return []
+
+        clients = []
+        with ExitStack() as batch:
+            ensure_steam_appid(self.game, batch)
+            root = Path(mkdtemp(prefix="ds_clients_"))
+            batch.callback(remove_persist_tree, root)
+            for index in range(count):
+                name = f"client-{self._next_client_id}"
+                self._next_client_id += 1
+                persist = root / name
+                persist.mkdir()
+                client = start_client(
+                    self.game, force_mods, extra_env, persist_root=persist, name=name,
+                    configure_injector=configure_injector,
+                )
+                batch.callback(client.stop, timeout=0)
+                clients.append(client)
+                if interval and index + 1 < count:
+                    time.sleep(interval)
+            self._cleanup.enter_context(batch.pop_all())
+        return clients
 
 
 @contextmanager

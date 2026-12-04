@@ -160,6 +160,63 @@ class DedicatedExecutorTest(unittest.TestCase):
 
 
 class ClientExecutorTest(unittest.TestCase):
+    def test_batch_isolates_clients_and_spaces_launches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "bin64").mkdir()
+            appid = game / "bin64" / "steam_appid.txt"
+            env = {"STRESS_CONNECT_IP": "127.0.0.1", "STRESS_CONNECT_PORT": "11000"}
+            launch_events = []
+            clients = []
+            roots = []
+
+            def start(game_dir, mods, extra_env, *, persist_root, name, configure_injector):
+                self.assertEqual((game_dir, mods, extra_env), (game, "stress_test_bot", env))
+                self.assertFalse(configure_injector)
+                self.assertTrue(persist_root.is_dir())
+                self.assertTrue(appid.is_file())
+                launch_events.append(name)
+                roots.append(persist_root)
+                client = mock.Mock()
+                clients.append(client)
+                return client
+
+            def pause(interval):
+                launch_events.append(interval)
+
+            with mock.patch.object(network, "start_client", side_effect=start), \
+                    mock.patch.object(network.time, "sleep", side_effect=pause), \
+                    ExitStack() as cleanup:
+                executor = network.ClientExecutor(game, cleanup)
+                self.assertEqual(executor.start_clients(
+                    2, "stress_test_bot", env, interval=3, configure_injector=False,
+                ), clients)
+                self.assertEqual(launch_events, ["client-1", 3, "client-2"])
+                self.assertEqual(len(set(roots)), 2)
+                for client in clients:
+                    client.stop.assert_not_called()
+
+            for client in clients:
+                client.stop.assert_called_once_with(timeout=0)
+            self.assertFalse(any(root.parent.exists() for root in roots))
+            self.assertFalse(appid.exists())
+
+    def test_failed_batch_rolls_back_before_executor_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "bin64").mkdir()
+            first = mock.Mock()
+            with mock.patch.object(network, "start_client",
+                                   side_effect=[first, OSError("second spawn failed")]) as launch, \
+                    ExitStack() as cleanup:
+                executor = network.ClientExecutor(game, cleanup)
+                with self.assertRaisesRegex(OSError, "second spawn failed"):
+                    executor.start_clients(3, "stress_test_bot")
+                first.stop.assert_called_once_with(timeout=0)
+                self.assertEqual(launch.call_count, 2)
+                self.assertFalse(launch.call_args.kwargs["persist_root"].parent.exists())
+                self.assertFalse((game / "bin64" / "steam_appid.txt").exists())
+
     def test_failed_client_launch_stops_dedicated_before_restoring_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             game = Path(tmp) / "game"
