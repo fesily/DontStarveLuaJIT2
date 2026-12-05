@@ -340,8 +340,20 @@ BLR:                word & 0xFFFFFC1F == 0xD63F0000 , Rn = (word>>5)&0x1F
 未证实：slot 43 `DeserializeDestruction`（唯一候选 `FUN_00c1cab0` 的 `+0x158` 调用形如 3 实参，
 与本函数 2 参数签名不符，且该函数无 Replica 相关类型）、slot 44/46/47/48。
 `NotifyReplicaOfMessageDeliveryStatus` 全局只有 2 个候选点（`~RakPeer` @`0xa29c84`、`FUN_00ea7658`），
-量级上像是几乎不走的路径。要把这四个钉死，得对候选函数逐个做"实参个数 + 对象来源"核对，
-或者干脆上动态（专用服务器 harness 下断在派发点）。
+量级上像是几乎不走的路径。
+
+**动态下断这条路在本机是堵的（已取证，别再试 lldb）**：客户端与 macOS 专用服务器二进制
+（`dontstarve_dedicated_server_nullrenderer_1`，6.7 MB，本机确实有）都是
+`flags=0x10000(runtime)` 硬化运行时，Klei 签名（TeamID `Q55YTJ84EN`），entitlements 只有
+`allow-dyld-environment-variables` + `disable-library-validation`，**没有 `get-task-allow`**；
+SIP = enabled，本机 codesigning identity = 0 ⇒ 既不能自签替换也拿不到 task port。
+唯一被放开的入口就是本仓库已在用的 `DYLD_INSERT_LIBRARIES`（`Contents/MacOS/libInjector.dylib`）。
+
+真要做，成本是三件事叠起来：①当前安装的这份 macOS 构建对这些虚函数**零符号**
+（`IsRetired` / `ConstructionRequest` 命中数 0，而老一档 r759671 分别是 6 / 12），
+得先跨构建把落点找回来；②写注入探针做内联 hook，打印调用者返回地址；
+③**要有人开一局**——纯 headless 分片对跑不出 RM3 销毁/投递流量。
+本轮按用户决定停在这里，不投入。
 
 对齐后 Android 完整槽序（`_ZTVN6RakNet7Replica3E` @`0xfd4b38`）：
 
