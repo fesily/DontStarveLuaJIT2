@@ -195,8 +195,37 @@ Android 侧的 vtable 是**有符号的**（ctor `RakNet::Replica3::Replica3` @`
 | 2 | `PostDeserializeConstruction` | 有默认实现 | 同上 |
 | 3 | `PostSerializeConstructionExisting` | 有默认实现 | 同上 |
 | 4 | `PostDeserializeConstructionExisting` | 有默认实现 | 同上 |
-| 5 | `OnUserReplicaPreSerializeTick` | 有默认实现 | Android vtable 里没有；**PC/macOS 有**（slot 21）⇒ 平台分叉 |
-| 6-7 | `SerializeDestruction`、`DeserializeDestruction`、`QueryActionOnPopConnection` 三者中的**两个** | 均为纯虚 | 位置强制：上游这三项连续，DST 在 `DeserializeConstructionExisting`(16) 与 `OnPoppedConnection`(18) 之间只剩 1 槽。**三者都显示为 `__cxa_pure_virtual`，从 vtable 本身无法区分谁留谁走** |
+| 5 | `OnUserReplicaPreSerializeTick` | 有默认实现 | Android 的 Replica3 vtable 里没有这个槽。**曾一度写成"PC/macOS 有 ⇒ 平台分叉"，现予撤回**：Windows x64 与 Android 的符号数同为 0，只有 macOS r759671 有 3 个；且那个符号本身带 ICF alias 注释。所以只能断言"Android 侧不存在"，不能断言平台差异 |
+| 6 | `SerializeDestruction` | 纯虚 | **已定死**：它出现在派生类 `cNetworkClientObject2` vtable 的 **slot 42**——在继承块（0..38）与 DST 自加虚函数（39 `StopTracking`、40 `IsRetired`、41 `GetName`）之后。基类若仍声明它，覆写只能占用继承位，不可能被追加到末尾 |
+| 7 | `DeserializeDestruction` | 纯虚 | 同上，**slot 43**（紧跟 42）。x64 派生类同样是追加形态（slot 43/44） |
+
+⇒ slot 17 的唯一幸存者就是 **`QueryActionOnPopConnection`**（纯虚保留）。直接证据：
+`cNetworkClientObject2` 在 **slot 17** 实现了它（Android `0x0093b2a8`、x64 `0x100315b24`），
+而基类那一格是 `__cxa_pure_virtual`。
+
+还有一个更漂亮的闭合验证——**10 个幸存纯虚槽与派生类的 10 个实现一一对应**：
+
+| Replica3 纯虚槽 | 上游纯虚 | `cNetworkClientObject2` 的实现 |
+|---|---|---|
+| 8 | `WriteAllocationID` | `0x0093ba2c` |
+| 9 | `QueryConstruction` | `0x0093b200` |
+| 11 | `QueryRemoteConstruction` | `0x0093b234` |
+| 13 | `SerializeConstruction` | `0x0093ac70` |
+| 14 | `DeserializeConstruction` | `0x0093ada8` |
+| 17 | `QueryActionOnPopConnection` | `0x0093b2a8` |
+| 19 | `DeallocReplica` | `0x0093ba9c` |
+| 20 | `QuerySerialization` | `0x0093b248` |
+| 22 | `Serialize` | `0x0093b184` |
+| 24 | `Deserialize` | `0x0093b1f8` |
+
+上游 12 个纯虚减去被删的 `SerializeDestruction` / `DeserializeDestruction` 正好等于这 10 个，
+一个不多一个不少 —— 删除集至此完全确定，不再是推断。
+
+附带发现：DST 在具体 replica 类尾部**追加了一批上游没有的虚函数**
+（`StopTracking`、`IsRetired`、`GetName`、`SerializeConstructionRequestAccepted`、
+`DeserializeConstructionRequestAccepted`、`SerializeConstructionRequestRejected`、
+`DeserializeConstructionRequestRejected`、`NotifyReplicaOfMessageDeliveryStatus`；
+`rg` 在 `ReplicaManager3.h` 里全部 0 命中）。这些挂在派生类上，不在 RakNet 命名空间的契约里。
 
 对齐后 Android 完整槽序（`_ZTVN6RakNet7Replica3E` @`0xfd4b38`）：
 
@@ -212,11 +241,11 @@ Android 侧的 vtable 是**有符号的**（ctor `RakNet::Replica3::Replica3` @`
 14     PURE          DeserializeConstruction
 15     SerializeConstructionExisting         0x007d7edc
 16     DeserializeConstructionExisting       0x007d7ee0
-17     PURE          ← SerializeDestruction / DeserializeDestruction / QueryActionOnPopConnection 三选一
+17     PURE          QueryActionOnPopConnection        （派生类在 17 实现它 ⇒ 就是它）
 18     OnPoppedConnection                    0x0093ba98
-19,20  PURE          DeallocReplica / QuerySerialization / Serialize 中的两个
+19,20  PURE          DeallocReplica / QuerySerialization
 21     ★OnUserReplicaPostSerializeTick       0x00983dec   （Klei 新增，插在这里）
-22     PURE          上述三者中剩下的一个
+22     PURE          Serialize
 23     OnSerializeTransmission               0x007d7ee8   （保留！x64 侧曾误判为已删）
 24     PURE          Deserialize
 25     PreDestruction                        0x007d7eec
@@ -229,9 +258,11 @@ Android 侧的 vtable 是**有符号的**（ctor `RakNet::Replica3::Replica3` @`
 注意 15/16、23、25 这几个 RakNet 默认实现落在 `0x007d7edc..0x007d7ef4` 这 24 字节里——都是空体
 `{}`，被链接器排在一起，这是"它们是上游默认实现而非 DST 覆盖"的旁证。
 
-**残留未知**：第 6-7 项到底是哪两个。唯一的破法是看调用点——反编译 Android 上
-`Connection_RM3` 的销毁发送路径，数它用到的 `(replica + N*8)` 偏移，就能定出 slot 17 的真实身份。
-本轮没做。
+**这 7 个已完全确定**（见上面的删除表与一一对应验证）。原先留的"三选二未知"已闭合。
+
+方法上值得记一笔：定位这类"基类删了虚函数"的最强证据不是调用点，而是**派生类的 vtable**——
+被删的名字会以**新虚函数**的身份出现在继承块之后。`cNetworkClientObject2` 正是这样把
+`SerializeDestruction`/`DeserializeDestruction` 追加到 42/43 的，一眼可辨。
 
 #### Klei RM3 补丁函数的符号存在性矩阵
 
@@ -429,7 +460,8 @@ EOS 是 2018 年后的技术，却住在基线 4.081 的库里。
 | 全部返回类型 | 反编译对应函数看返回值寄存器/是否无返回；`GetVPort`、`IsEOSSocket` 这类是平凡函数，成本很低 |
 | 全部函数体 | 逐个反编译；`ReplicaManager3::Update` 的重写已在 r1 报告里描述过一半 |
 | `RakPeerSocket` 与 `RakNetSocket2` 的真实关系 | 读 `RakPeerSocket` ctor 的 vtable store 与首个基类 ctor 调用 |
-| `Replica3` 删除集中"三选二"那一项 | §1.5 已定出 7 个里的 5 个 + 一个三元组；确定 slot 17 身份要反编译 Android `Connection_RM3` 的销毁发送路径，数 `(replica + N*8)` 偏移 |
+| ~~`Replica3` 删除集中"三选二"那一项~~ | **已闭合**（§1.5）：删的是 `SerializeDestruction` + `DeserializeDestruction`，slot 17 = `QueryActionOnPopConnection`；证据是派生类 vtable 的追加位与纯虚一一对应 |
+| x64 侧 Replica3 是否真的没有 `BroadcastDestruction` | Android 有（slot 38），x64 的派生类却把它排在 slot 39（继承块之后）。两者矛盾，需重读 x64 那个未命名 PTR 的真实边界 |
 | MSVC vftable 的绝对索引 | Windows 侧只核到"`SerializeMessageHeader` 紧邻 `GetConstructedReplicas`、到 `SendSerialize` 距离 10 槽"这一不变量；MSVC 的 vftable 前导布局与 Itanium 不同，要对绝对槽号得先确定 dtor/RTTI 前置项排布 |
 | `Connection_RM3` 尾成员语义 | i386 上 +4 B、arm64/x64 上表现为一个 u64；仍无名无用途 |
 | `ReplicaManager3` 的 arm64/x64 布局 | `types_android_2.3.1.hpp` 里那份重建自相矛盾（`pluginBase[16]` 对上 `PluginInterface2` 实为 24 B），不能直接用；需从 RM3 ctor 重新量 |
