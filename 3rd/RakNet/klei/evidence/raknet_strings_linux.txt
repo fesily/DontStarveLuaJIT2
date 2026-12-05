@@ -1,0 +1,55 @@
+../foreign/build/raknet/DS_HuffmanEncodingTree.cpp
+../foreign/build/raknet/DS_Map.h
+../foreign/build/raknet/DS_MemoryPool.h
+../foreign/build/raknet/DS_OrderedList.h
+../foreign/build/raknet/DS_RangeList.h
+../foreign/build/raknet/FileList.cpp
+../foreign/build/raknet/FileListTransfer.cpp
+../foreign/build/raknet/PluginInterface2.cpp
+../foreign/build/raknet/RPC4Plugin.cpp
+../foreign/build/raknet/RakNetSocket2.cpp
+../foreign/build/raknet/RakPeer.cpp
+../foreign/build/raknet/RakString.cpp
+../foreign/build/raknet/ReliabilityLayer.cpp
+../foreign/build/raknet/ReliabilityLayer.h
+../foreign/build/raknet/ReplicaManager3.cpp
+../foreign/build/raknet/StringCompressor.cpp
+../foreign/build/raknet/StringTable.cpp
+../foreign/build/raknet/TCPInterface.cpp
+ID_DST_REPLICA_MANAGER_DESTRUCTION
+ID_DST_REPLICA_MANAGER_FRAME_COMPLETE
+ID_DST_REPLICA_MANAGER_FRAME_CONSTRUCT_AND_SERIALIZE
+ID_DST_REPLICA_MANAGER_FRAME_SERIALIZE
+ID_DST_REPLICA_MANAGER_FRAME_STARTED
+ID_DST_REPLICA_MGR_READY
+ID_LOBBY2_SEND_MESSAGE
+ID_LOBBY2_SERVER_ERROR
+ID_REPLICA_MANAGER_CONSTRUCTION
+ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE
+ID_REPLICA_MANAGER_DOWNLOAD_STARTED
+ID_REPLICA_MANAGER_SCOPE_CHANGE
+ID_REPLICA_MANAGER_SERIALIZE
+RAKNET_ALREADY_STARTED
+RAKNET_STARTED
+RakNet detected a missing replica (%llu)
+RakPeerSocket::GetBoundAddress failed to have correct socket.
+RakPeerSocket::Send failed to have correct socket/connection.
+ReplicaManager3::Update::AutoConstructByQuery
+ReplicaManager3::Update::OnUserReplicaPostSerializeTick
+ReplicaManager3::Update::OnUserReplicaPreSerializeTick
+ReplicaManager3::Update::SendSerializeIfChanged Loop
+UNASSIGNED_SYSTEUNASSIGNED_RAKNE../foreign/build/raknet/BitStream.cpp
+[RakNet] DirectoryDeltaTransfer download %hu discarded: sender used an unsafe path
+[RakNet] DirectoryDeltaTransfer output directory too long, download refused
+[RakNet] DirectoryDeltaTransfer refused a path from the sender: %s
+[RakNet] FileListTransfer::DecodeSetHeader: refused set %u - count %u, total %u [total refused: %u]
+[RakNet] FileListTransfer::OnReferencePush: set %u over budget - %llu + %u > %u [total refused: %u]
+[RakNet] RakPeer: truncated ID_CONNECTION_REQUEST_ACCEPTED (%u bytes); connection not completed [total refused: %u]
+[RakNet] RakPeer: truncated ID_NEW_INCOMING_CONNECTION (%u bytes); address and ping state not committed [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: %u construct + %u destruct records need %llu bits, %u present; frame refused [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: record %u of %u declares %u payload bits, %u present; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: truncated construction record %u of %u; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: truncated destruction record %u of %u; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnFramePacket: serialize record consumed no input; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnSerialize: record for %llu declares %u payload bits, %u present; rest of frame dropped [total refused: %u]
+https://lobby-v2[RakNet] %s

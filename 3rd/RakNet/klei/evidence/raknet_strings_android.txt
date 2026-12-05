@@ -1,0 +1,45 @@
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/DS_Map.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/DS_MemoryPool.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/DS_RangeList.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/DependentExtensions/Lobby2/Lobby2Message.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/ReliabilityLayer.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/TCPInterface.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/cpp/../foreign/build/raknet/ThreadPool.h
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/BitStream.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/DS_ByteQueue.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/DS_HuffmanEncodingTree.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/DependentExtensions/Lobby2/Lobby2Message.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/DirectoryDeltaTransfer.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/FileList.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/FileListTransfer.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/NatPunchthroughClient.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/PluginInterface2.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/RPC4Plugin.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/RakNetSocket2.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/RakPeer.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/RakString.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/ReliabilityLayer.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/ReplicaManager3.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/StatisticsHistory.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/StringCompressor.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/StringTable.cpp
+/Users/julesm/DoNotStarveTogether/android/app/src/main/foreign/build/raknet/TCPInterface.cpp
+ID_DST_REPLICA_MANAGER_DESTRUCTION
+ID_DST_REPLICA_MANAGER_FRAME_COMPLETE
+ID_DST_REPLICA_MANAGER_FRAME_CONSTRUCT_AND_SERIALIZE
+ID_DST_REPLICA_MANAGER_FRAME_SERIALIZE
+ID_DST_REPLICA_MANAGER_FRAME_STARTED
+ID_DST_REPLICA_MGR_READY
+ID_LOBBY2_SEND_MESSAGE
+ID_LOBBY2_SERVER_ERROR
+ID_REPLICA_MANAGER_CONSTRUCTION
+ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE
+ID_REPLICA_MANAGER_DOWNLOAD_STARTED
+ID_REPLICA_MANAGER_SCOPE_CHANGE
+ID_REPLICA_MANAGER_SERIALIZE
+RAKNET_ALREADY_STARTED
+RAKNET_STARTED
+RakNet detected a missing replica (%llu)
+RakPeerSocket::Send failed to have correct socket/connection.
+UNASSIGNED_RAKNET_GUID
+[RakNet] %s

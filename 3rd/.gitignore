@@ -1,4 +1,6 @@
 frida-gum/
 frida-gum-build/
 angle/
-RakNet/
+# 3rd/RakNet is TRACKED reference source (pristine RakNet 4.081 + the Klei delta spec),
+# not a fetched build artifact — see 3rd/RakNet/README.md. Listed here before, so negate.
+!RakNet/

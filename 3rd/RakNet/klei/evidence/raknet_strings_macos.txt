@@ -1,0 +1,71 @@
+../foreign/build/raknet/DS_Hash.h
+../foreign/build/raknet/DS_List.h
+../foreign/build/raknet/DS_Map.h
+../foreign/build/raknet/DS_MemoryPool.h
+../foreign/build/raknet/DS_OrderedList.h
+../foreign/build/raknet/DS_RangeList.h
+../foreign/build/raknet/DS_ThreadsafeAllocatingQueue.h
+../foreign/build/raknet/DependentExtensions/Lobby2/Lobby2Message.h
+../foreign/build/raknet/ReliabilityLayer.h
+../foreign/build/raknet/TCPInterface.h
+../foreign/build/raknet/ThreadPool.h
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/BitStream.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/DS_ByteQueue.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/DS_HuffmanEncodingTree.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/DependentExtensions/Lobby2/Lobby2Message.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/DirectoryDeltaTransfer.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/FileList.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/FileListTransfer.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/NatPunchthroughClient.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/PacketLogger.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/PluginInterface2.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/RPC4Plugin.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/RakNetSmartPtr.h
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/RakNetSocket2.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/RakPeer.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/RakString.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/ReliabilityLayer.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/ReplicaManager3.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/StatisticsHistory.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/StringCompressor.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/StringTable.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/TCPInterface.cpp
+/Users/build/jenkins/workspace/DST_BuildGame_OSX/foreign/build/raknet/_FindFirst.cpp
+FileList::DeleteFiles: unlink (%s) failed.\n
+ID_DST_REPLICA_MANAGER_DESTRUCTION
+ID_DST_REPLICA_MANAGER_FRAME_COMPLETE
+ID_DST_REPLICA_MANAGER_FRAME_CONSTRUCT_AND_SERIALIZE
+ID_DST_REPLICA_MANAGER_FRAME_SERIALIZE
+ID_DST_REPLICA_MANAGER_FRAME_STARTED
+ID_DST_REPLICA_MGR_READY
+ID_LOBBY2_SEND_MESSAGE
+ID_LOBBY2_SERVER_ERROR
+ID_REPLICA_MANAGER_CONSTRUCTION
+ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE
+ID_REPLICA_MANAGER_DOWNLOAD_STARTED
+ID_REPLICA_MANAGER_SCOPE_CHANGE
+ID_REPLICA_MANAGER_SERIALIZE
+RAKNET_ALREADY_STARTED
+RAKNET_STARTED
+RakNet detected a missing replica (%llu)
+RakPeerSocket::GetBoundAddress failed to have correct socket.
+RakPeerSocket::Send failed to have correct socket/connection.
+ReplicaManager3::Update::AutoConstructByQuery
+ReplicaManager3::Update::OnUserReplicaPostSerializeTick
+ReplicaManager3::Update::OnUserReplicaPreSerializeTick
+ReplicaManager3::Update::SendSerializeIfChanged Loop
+UNASSIGNED_RAKNET_GUID
+[RakNet] %s
+[RakNet] DirectoryDeltaTransfer download %hu discarded: sender used an unsafe path
+[RakNet] DirectoryDeltaTransfer output directory too long, download refused
+[RakNet] DirectoryDeltaTransfer refused a path from the sender: %s
+[RakNet] FileListTransfer::DecodeSetHeader: refused set %u - count %u, total %u [total refused: %u]
+[RakNet] FileListTransfer::OnReferencePush: set %u over budget - %llu + %u > %u [total refused: %u]
+[RakNet] RakPeer: truncated ID_CONNECTION_REQUEST_ACCEPTED (%u bytes); connection not completed [total refused: %u]
+[RakNet] RakPeer: truncated ID_NEW_INCOMING_CONNECTION (%u bytes); address and ping state not committed [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: %u construct + %u destruct records need %llu bits, %u present; frame refused [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: record %u of %u declares %u payload bits, %u present; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: truncated construction record %u of %u; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnConstruction: truncated destruction record %u of %u; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnFramePacket: serialize record consumed no input; rest of frame dropped [total refused: %u]
+[RakNet] ReplicaManager3::OnSerialize: record for %llu declares %u payload bits, %u present; rest of frame dropped [total refused: %u]
