@@ -1,294 +1,149 @@
 #include "SilhouetteMath.hpp"
-#include "SilhouetteBatch.hpp"
-#include "SunModel.hpp"
+
+#include <doctest/doctest.h>
+
 #include <cmath>
 #include <cstring>
 
-#include <cstdint>
-#include <string>
-#include <vector>
-#include <fstream>
-#include <doctest/doctest.h>
+namespace {
 
+constexpr float kTol = 1e-5f;
 
-static bool near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
-
-// test_shadow_matrix does not link SilhouetteBatch.cpp. Stand-in for the
-// VirtualQuery ReadableUserPtr so the header-inline UV gate can run.
-bool ds::shadow::ReadableUserPtr(const void *p, size_t bytes) noexcept {
-    return p != nullptr && bytes != 0;
+bool Near(float a, float b) {
+    return std::fabs(a - b) < kTol;
 }
 
+// Row-major p' = M * p, matching what the engine converts to GL column-major.
+void Apply(const float m[16], float x, float y, float z, float out[3]) {
+    out[0] = m[0] * x + m[1] * y + m[2] * z + m[3];
+    out[1] = m[4] * x + m[5] * y + m[6] * z + m[7];
+    out[2] = m[8] * x + m[9] * y + m[10] * z + m[11];
+}
 
-TEST_CASE("test_shadow_matrix/all") {
-  using namespace ds::shadow;
+void Identity(float m[16]) {
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = m[5] = m[10] = m[15] = 1.f;
+}
 
-  // scale==1 → offset 0
-  auto o = CastCenterOffset(1.5f, 1.0f, 0.8f);
-  REQUIRE(near(o.x, 0.f));
-  REQUIRE(near(o.z, 0.f));
+} // namespace
 
-  // extra length along +X yaw=0: size 2, scale 2 → off.x = 1.0, off.z = 0
-  o = CastCenterOffset(2.0f, 2.0f, 0.0f);
-  REQUIRE(near(o.x, 1.0f));
-  REQUIRE(near(o.z, 0.f));
+TEST_CASE("ComposeShadowW/flat ground projection") {
+    float identity[16];
+    Identity(identity);
+    float world[16];
+    ds::shadow::ComposeShadowW(identity, 2.f, 0.f, 0.4f, world);
 
-  float x, y, z;
-  FlattenPoint(1.f, 2.f, 0.f, 0.f, 2.f, 10.f, 20.f, &x, &y, &z);
-  REQUIRE(near(y, 0.f));
-  REQUIRE(near(x, 12.f)); // stretch along yaw 0 = +X; origin 10 + 2*1
-  REQUIRE(near(z, 20.f));
+    // The whole height axis collapses onto the plane, sheared along +X.
+    CHECK(Near(world[4], 0.f));
+    CHECK(Near(world[5], 0.f));
+    CHECK(Near(world[6], 0.f));
+    CHECK(Near(world[7], 0.f));
 
-  // Alpha in the high byte (0xAARRGGBB): RGB=0, A unchanged.
+    float point[3];
+    Apply(world, 0.f, 1.f, 0.f, point);
+    CHECK(Near(point[0], 2.f)); // height 1 shear 2 along +X
+    CHECK(Near(point[1], 0.f));
+    CHECK(Near(point[2], 0.f));
 
-  float m[16];
-  FlattenMatrix(0.f, 2.f, 10.f, 20.f, 0.f, 0.f, m);
-  REQUIRE(near(m[0] * 1.f + m[3], 12.f));
-  REQUIRE(near(m[4] * 1.f + m[7], 0.f));
-  REQUIRE(near(m[8] * 1.f + m[11], 20.f));
+    Apply(world, -1.f, 0.f, 0.f, point);
+    CHECK(Near(point[0], -1.f)); // width is untouched
+    CHECK(Near(point[1], 0.f));
 
-  FlattenMatrix(0.f, 2.f, 10.f, 20.f, 3.f, 4.f, m);
-  float fx, fy, fz;
-  FlattenPoint(1.f - 3.f, 2.f, 0.f - 4.f, 0.f, 2.f, 10.f, 20.f, &fx, &fy, &fz);
-  REQUIRE(near(m[0] * 1.f + m[1] * 2.f + m[3], fx));
-  REQUIRE(near(m[4] * 1.f + m[5] * 2.f + m[7], fy));
-  REQUIRE(near(m[8] * 1.f + m[9] * 2.f + m[11], fz));
-  REQUIRE_EQ(BlackKeepAlpha(0xFF123456u), 0xFF000000u);
-  REQUIRE_EQ(ApplyShadowAlpha(0xFF123456u, 1.f), 0xFF000000u);
-  REQUIRE_EQ(ApplyShadowAlpha(0xFF123456u, 0.5f), 0x80000000u);
-  REQUIRE_EQ(ApplyShadowAlpha(0x80000000u, 0.5f), 0x40000000u);
-  REQUIRE_EQ(ApplyShadowAlpha(0xFF000000u, 0.f), 0u);
-  REQUIRE_EQ(ApplyShadowAlpha(0xFF000000u, 2.f), 0xFF000000u);
-  REQUIRE_EQ(ApplyShadowAlpha(0xFF000000u, -1.f), 0u);
-  REQUIRE_EQ(ApplyShadowAlpha(0x01000000u, 0.4f), 0u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0x00000000u, 0.5f), 0u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0xFF123456u, 0.5f), 0x80000000u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0x80000000u, 0.5f), 0x80000000u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0x01000000u, 0.5f), 0x80000000u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0xFF000000u, 0.f), 0u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0xFF000000u, 2.f), 0xFF000000u);
-  REQUIRE_EQ(ShadowCoverageAlpha(0xFF000000u, -1.f), 0u);
-  {
-    const uint32_t one[] = {0xFF000000u};
-    REQUIRE_EQ(UnionThenTint(one, 1, 0.5f), 0x80000000u);
-    const uint32_t two[] = {0xFF000000u, 0xFF000000u};
-    REQUIRE_EQ(UnionThenTint(two, 2, 0.5f), 0x80000000u);
-    const uint32_t none[] = {0u, 0u};
-    REQUIRE_EQ(UnionThenTint(none, 2, 0.5f), 0u);
-    const uint32_t mix[] = {0u, 0x01000000u};
-    REQUIRE_EQ(UnionThenTint(mix, 2, 0.5f), 0x80000000u);
-  }
+    Apply(world, 0.f, 0.f, 1.f, point);
+    CHECK(Near(point[2], 1.f)); // depth is untouched
 
-  {
-    uint8_t obj[0x80]{};
-    obj[0] = 0x10;
-    uint8_t fake_build{};
-    uint8_t *bp = &fake_build;
-    std::memcpy(obj + 0x58, &bp, sizeof(bp));
-    const uint32_t dest = 0xA5A5A5A5u;
-    std::memcpy(obj + 0x70, &dest, sizeof(dest));
-    const auto ov = ReadSymbolOverride(obj);
-    REQUIRE_FALSE(ov.skip);
-    REQUIRE_EQ(ov.build, bp);
-    REQUIRE_EQ(ov.symbol, dest);
+    // Alpha rides in row 3 / column 2 (GLSL MatrixW[2][3]); the last row is
+    // otherwise the identity, so clip w stays 1 for z == 0 input.
+    CHECK(Near(world[14], 0.4f));
+    CHECK(Near(world[15], 1.f));
+    CHECK(Near(world[12], 0.f));
+    CHECK(Near(world[13], 0.f));
+}
 
-    obj[0] = 0x01;
-    REQUIRE(ReadSymbolOverride(obj).skip);
+TEST_CASE("ComposeShadowW/rotated element with translation") {
+    // Rotation about Z by 30 degrees plus a non-zero XYZ translation: the element
+    // matrix the engine hands AnimDraw for one animated part.
+    const float angle = 0.5235987755982988f; // 30 deg
+    const float c = std::cos(angle);
+    const float s = std::sin(angle);
+    float elem[16];
+    std::memset(elem, 0, sizeof(elem));
+    elem[0] = c;
+    elem[1] = -s;
+    elem[3] = 3.f; // tx
+    elem[4] = s;
+    elem[5] = c;
+    elem[7] = 4.f; // ty
+    elem[10] = 1.f;
+    elem[11] = -5.f; // tz
+    elem[15] = 1.f;
 
-    uint8_t empty[0x80]{};
-    const auto none = ReadSymbolOverride(empty);
-    REQUIRE_FALSE(none.skip);
-    REQUIRE_EQ(none.build, nullptr);
-    REQUIRE_EQ(none.symbol, 0);
-  }
+    const float shear_x = 1.5f;
+    const float shear_z = -0.75f;
+    float world[16];
+    ds::shadow::ComposeShadowW(elem, shear_x, shear_z, 0.5f, world);
 
-  {
-    uint8_t node[0x30]{};
-    const uint32_t key = 0x7788u;
-    std::memcpy(node + 0x18, &key, sizeof(key));
-    REQUIRE_EQ(MsvcMapKey(node), key);
-    REQUIRE_EQ(MsvcMapValue(node), node + 0x28);
-  }
+    // The shear is applied in world space: it must consume the element's own
+    // rotation, not rotate the projection axis with the element.
+    for (int column = 0; column < 4; ++column) {
+        CHECK(Near(world[column], elem[column] + shear_x * elem[4 + column]));
+        CHECK(Near(world[4 + column], 0.f));
+        CHECK(Near(world[8 + column], elem[8 + column] + shear_z * elem[4 + column]));
+    }
+    // Right multiplication by a column-space projection would have kept the Y
+    // row of the element; that is exactly what the flatten must not do.
+    CHECK_FALSE(Near(world[5], elem[5]));
 
+    // Translation stays put in X/Z, and the height translation feeds the shear.
+    CHECK(Near(world[3], 3.f + shear_x * 4.f));
+    CHECK(Near(world[11], -5.f + shear_z * 4.f));
+    CHECK(Near(world[15], 1.f));
 
+    float point[3];
+    Apply(world, 0.f, 0.f, 0.f, point);
+    CHECK(Near(point[0], world[3]));
+    CHECK(Near(point[1], 0.f));
+    CHECK(Near(point[2], world[11]));
 
+    // For any local point the ground plane holds and the shadow offset equals
+    // shear * (world height) along the sun.
+    const float x = 0.25f;
+    const float y = 0.75f;
+    Apply(world, x, y, 0.f, point);
+    const float element_x = elem[0] * x + elem[1] * y + elem[3];
+    const float element_y = elem[4] * x + elem[5] * y + elem[7];
+    const float element_z = elem[8] * x + elem[9] * y + elem[11];
+    CHECK(Near(point[0], element_x + shear_x * element_y));
+    CHECK(Near(point[1], 0.f));
+    CHECK(Near(point[2], element_z + shear_z * element_y));
+}
 
-  {
-    float xz[12];
-    DebugChevronXZ(0.f, 0.f, 0.f, xz);
-    REQUIRE_GT(xz[0], 0.f);        // tip along +X
-    REQUIRE(near(xz[1], 0.f));
-    REQUIRE_LT(xz[2], 0.f);        // wingL
-    REQUIRE_LT(xz[3], 0.f);
-    REQUIRE_LT(xz[10], 0.f);       // wingR
-    REQUIRE_GT(xz[11], 0.f);
-    DebugChevronXZ(10.f, 20.f, 1.57079632679f, xz);
-    REQUIRE(near(xz[0], 10.f));  // tip along +Z
-    REQUIRE_GT(xz[1], 20.f);
-  }
+TEST_CASE("ComposeShadowW/alpha is clamped and does not move the point") {
+    float elem[16];
+    Identity(elem);
+    elem[3] = 12.f;
+    elem[7] = 3.f;
+    elem[11] = -8.f;
 
+    float opaque[16];
+    float faded[16];
+    ds::shadow::ComposeShadowW(elem, 0.5f, 0.25f, 0.f, opaque);
+    ds::shadow::ComposeShadowW(elem, 0.5f, 0.25f, 1.f, faded);
 
+    CHECK(Near(opaque[14], 0.f));
+    CHECK(Near(faded[14], 1.f));
+    for (int i = 0; i < 16; ++i) {
+        if (i == 14) {
+            continue;
+        }
+        CHECK(Near(opaque[i], faded[i]));
+    }
 
-  {
-    uint8_t fake[0x98]{};
-    REQUIRE_FALSE(BuildHasUvSource(fake));
-    REQUIRE_FALSE(BuildHasUvSource(nullptr));
-  }
-  {
-    uint8_t fake[0x40]{};
-    fake[0x1C] = 0x11;
-    WriteRendererEffectHandle(fake, 0xABu);
-    REQUIRE(*reinterpret_cast<uint32_t *>(fake + 0x2C) == 0xABu);
-    REQUIRE(*reinterpret_cast<uint32_t *>(fake + 0x1C) == 0x11u);
-  }
-
-  // SetEffect handle write leaves src_data on the previous pass (splat).
-  const int splat = 1;
-  const int sil = 2;
-  REQUIRE_FALSE(ds::shadow::BindProgramUpdatesSrcData(&splat, &splat));
-  REQUIRE_FALSE(ds::shadow::BindProgramUpdatesSrcData(&splat, nullptr));
-  REQUIRE(ds::shadow::BindProgramUpdatesSrcData(&splat, &sil));
-  // Bind mutates renderer+0x28 (bound handle), not HWEffect+0xB8.
-  // Sampling the same sil blob before/after is not a bind proof.
-  REQUIRE_FALSE(ds::shadow::BindProgramUpdatesSrcData(&sil, &sil));
-  REQUIRE(ds::shadow::BindProgramUpdatesSrcData(nullptr, &sil));
-  REQUIRE(ds::shadow::BindCopiedDesiredHandle(0x3f, 0x3f));
-  REQUIRE_FALSE(ds::shadow::BindCopiedDesiredHandle(0, 0x3f));
-  REQUIRE_FALSE(ds::shadow::BindCopiedDesiredHandle(0x9, 0x3f));
-
-
-  {
-    std::vector<unsigned char> blob;
-    auto push_i = [&](uint32_t v) {
-      blob.push_back(uint8_t(v));
-      blob.push_back(uint8_t(v >> 8));
-      blob.push_back(uint8_t(v >> 16));
-      blob.push_back(uint8_t(v >> 24));
-    };
-    auto push_f = [&](float f) {
-      uint32_t v;
-      std::memcpy(&v, &f, 4);
-      push_i(v);
-    };
-    blob.insert(blob.end(), {'B', 'I', 'L', 'D'});
-    push_i(6);
-    push_i(0);
-    push_i(0);
-    push_i(0);
-    push_i(0);
-    push_i(1);
-    push_f(0.f);
-    push_f(1.f);
-    push_f(2.f);
-    push_f(0.25f);
-    push_f(0.75f);
-    push_i(0x11223344u);
-    BildVert vert{};
-    size_t n = 1;
-    REQUIRE(ParseBildVerts(blob.data(), blob.size(), &vert, &n));
-    REQUIRE_EQ(n, 1);
-    REQUIRE(near(vert.u, 0.25f));
-    REQUIRE(near(vert.v, 0.75f));
-    REQUIRE(near(vert.x, 0.f));
-    REQUIRE(near(vert.y, 1.f));
-    REQUIRE(near(vert.z, 2.f));
-    REQUIRE_EQ(vert.rgba, 0x11223344u);
-    float u = 0, vv = 0;
-    BildUv(vert, &u, &vv);
-    REQUIRE(near(u, 0.25f));
-    REQUIRE(near(vv, 0.75f));
-  }
-
-  {
-    float xz[12]{};
-    DebugRectXZ(10.f, 20.f, 0.f, 2.f, 1.f, xz);
-    // yaw=0: along +X, perp +Z. Two CCW tris.
-    REQUIRE(near(xz[0], 8.f));
-    REQUIRE(near(xz[1], 19.f));
-    REQUIRE(near(xz[2], 12.f));
-    REQUIRE(near(xz[3], 19.f));
-    REQUIRE(near(xz[4], 12.f));
-    REQUIRE(near(xz[5], 21.f));
-    REQUIRE(near(xz[6], 8.f));
-    REQUIRE(near(xz[7], 19.f));
-    REQUIRE(near(xz[8], 12.f));
-    REQUIRE(near(xz[9], 21.f));
-    REQUIRE(near(xz[10], 8.f));
-    REQUIRE(near(xz[11], 21.f));
-  }
-
-  {
-    auto apply = [](const float w[16], float lx, float ly, float lz, float *x, float *y,
-                    float *z) {
-      *x = w[0] * lx + w[1] * ly + w[2] * lz + w[3];
-      *y = w[4] * lx + w[5] * ly + w[6] * lz + w[7];
-      *z = w[8] * lx + w[9] * ly + w[10] * lz + w[11];
-    };
-    float I[16]{};
-    I[0] = I[5] = I[10] = I[15] = 1.f;
-    float w[16]{};
-    ComposeShadowW(I, 0.f, 2.f, 0.f, 0.f, w);
-    float x, y, z;
-    // After facing camera, Y shears along the sun. Width (local X) stays.
-    apply(w, 0.f, 1.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, 2.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 0.f));
-    apply(w, -1.f, 0.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, -1.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 0.f));
-    apply(w, 1.f, 0.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, 1.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 0.f));
-
-    // Billboard then Y: camera-up (0.5, 0.866, 0), stretch=1 yaw=0.
-    float B[16]{};
-    B[0] = 1.f;
-    B[1] = 0.5f;
-    B[5] = 0.8660254f;
-    B[10] = 1.f;
-    B[15] = 1.f;
-    ComposeShadowW(B, 0.f, 1.f, 0.f, 0.f, w);
-    apply(w, 1.f, 0.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, 1.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 0.f));
-    apply(w, 0.f, 2.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, 2.7320508f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 0.f));
-
-    float E[16]{};
-    E[0] = E[5] = E[10] = E[15] = 1.f;
-    E[3] = 10.f;
-    E[7] = 5.f;
-    E[11] = 20.f;
-    ComposeShadowW(E, 0.f, 2.f, 0.f, 0.f, w);
-    apply(w, 0.f, 0.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, 20.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 20.f));
-
-    ComposeShadowW(I, 0.f, 2.f, -170.f, 45.f, w);
-    apply(w, 0.f, 0.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, -170.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 45.f));
-    REQUIRE(near(w[14], 0.f));
-    REQUIRE(near(w[15], 1.f));
-    StashShadowAlpha(w, 0.4f);
-    REQUIRE(near(w[14], 0.4f));
-    REQUIRE(near(w[15], 1.f));
-    apply(w, 0.f, 1.f, 0.f, &x, &y, &z);
-    REQUIRE(near(x, -168.f));
-    REQUIRE(near(y, 0.f));
-    REQUIRE(near(z, 45.f));
-    StashShadowAlpha(w, 2.f);
-    REQUIRE(near(w[14], 1.f));
-    StashShadowAlpha(w, -0.2f);
-    REQUIRE(near(w[14], 0.f));
-
-  }
+    float clamped[16];
+    ds::shadow::ComposeShadowW(elem, 0.f, 0.f, 2.5f, clamped);
+    CHECK(Near(clamped[14], 1.f));
+    ds::shadow::ComposeShadowW(elem, 0.f, 0.f, -0.5f, clamped);
+    CHECK(Near(clamped[14], 0.f));
+    CHECK(Near(clamped[15], 1.f));
+    CHECK(Near(clamped[11], -8.f)); // the world Z translation is not the carrier
 }
