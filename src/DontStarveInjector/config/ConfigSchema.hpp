@@ -33,20 +33,21 @@ bool TryCoerceSavedString(std::string_view raw, const OptionSchemaEntry &schema,
 void RegisterCoreOptionSchema(ConfigSchemaRegistry &r);
 
 // L0 seed of the VM domain keys (LuaVmType, EnabledGenGC, DisableJITWhenServer).
-// plugin_core_vm registers the identical entries in ds_plugin_module_init; they
-// are seeded here as well because that module can be skipped — see
-// BuildCascadeSchema().
+// These are the one part of the VM domain the cascade owns itself; a package row of
+// the same name never overrides them.
 void RegisterCoreVmOptionSchema(ConfigSchemaRegistry &r);
 
-// Business keys (AngleBackend, EnableVBPool, NetworkOpt, EnableNetSim,
-// EnableForkSave, EnableLagCompensation) are owned by their plugins'
-// ds_plugin_module_init. Cascade merges them via refresh_cascade_after_plugins
-// after DynamicPluginLoader; L0 does not seed business schema (OB-S4).
+// Business keys are the packages' own `configuration_options` rows, projected by
+// core/PluginModinfo.cpp and registered through register_package_options() before
+// any module is mapped. The preset entries built here therefore win over package
+// rows, and no module_init contributes schema any more.
 
 class ConfigSchemaRegistry {
 public:
     // returns false on conflict (same key, different type/default/allowed)
     bool add(OptionSchemaEntry e);
+    // Rollback of a staged entry (external module registration window).
+    bool remove(std::string_view key);
     const OptionSchemaEntry *find(std::string_view key) const;
     std::vector<const OptionSchemaEntry *> all() const;
     size_t size() const { return entries_.size(); }
@@ -55,7 +56,8 @@ private:
     std::unordered_map<std::string, OptionSchemaEntry> entries_;
 };
 
-// Cascade schema for ds::config::resolve(): L0 identity keys plus the VM trio.
+// Cascade schema for ds::config::resolve(): L0 identity keys, the VM trio, and the
+// Mod/ modinfo widget keys that no package owns (AngleBackend).
 // The VM keys must be present even when plugin_core_vm's ds_plugin_module_init
 // never runs: DynamicPluginLoader can skip that module (load_failed /
 // abi_mismatch / missing_init / init_failed / duplicate_stem) while
@@ -65,8 +67,7 @@ private:
 // default and modoverrides alike; get_lua_vm_type() then returns
 // GameLuaType::unknown, no VM library can be picked, the injector degrades to the
 // game VM and the mod asks for a restart — one extra full vanilla-Lua boot.
-// plugin_core_vm re-registers the identical entries (add() compares entries), and
-// refresh_cascade_after_plugins() logs any divergence instead of ignoring it.
+// refresh_cascade_for_plugins() resolves against this schema plus the packages' rows.
 ConfigSchemaRegistry BuildCascadeSchema();
 
 } // namespace ds::plugin

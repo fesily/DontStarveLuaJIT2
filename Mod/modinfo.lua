@@ -32,7 +32,6 @@ api_version                = 10
 dont_starve_compatible     = true
 reign_of_giants_compatible = true
 dst_compatible             = true
-luajit_compatible          = true
 --TODO: need test compatible without the mod
 --all_clients_require_mod = true
 client_only_mod            = true
@@ -103,18 +102,6 @@ configuration_options = {
         options = toggle,
         default = true,
     },
-    {
-        name = "NetworkOptEntity",
-        label = translate({ en = "Network Entity Optimizations", zh = "网络实体优化" }),
-        hover = translate({
-            en = "Optimize network entity transmission, out-of-order sending of entities, may have unexpected situations",
-            zh = "优化网络实体传输, 并行发送实体, 可能导致意外的情况"
-        }),
-        options = toggle,
-        default = true,
-        disabled_value = false,
-        disabled_by = disable_by_non_win,
-    },
     AddSection(translate({ en = "JitOptions", zh = "JIT选项" })),
     {
         name = "EnabledJIT",
@@ -125,19 +112,6 @@ configuration_options = {
         }),
         options = toggle,
         default = true
-    },
-    {
-        name = "HideGlobalJIT",
-        label = translate({ en = "Hide Global jit", zh = "隐藏全局jit变量" }),
-        hover = translate({
-            en =
-            "Hide the global jit variable from normal mods. Only inject jit into mods that declare luajit_compatible in modinfo.lua",
-            zh = "隐藏全局jit变量。仅向在modinfo.lua中声明了luajit_compatible的mod注入jit"
-        }),
-        options = toggle,
-        default = true,
-        disabled_value = false,
-        disabled_by = disable_by_lua51
     },
     {
         name = "LuaVmType",
@@ -233,19 +207,6 @@ configuration_options = {
         default = false,
     },
     {
-        name = "EnableVBPool",
-        label = translate({ en = "VB Pool (Preview)", zh = "顶点缓冲池" }),
-        hover = translate({
-            en = "Reuse GPU vertex buffers to reduce allocation overhead. Preview feature.",
-            zh = "复用GPU顶点缓冲区以减少分配开销。预览功能。"
-        }),
-        options = toggle,
-        default = false,
-        disabled_value = false,
-        require_restart = true,
-        disabled_by = disable_by_non_win,
-    },
-    {
         name = "AngleBackend",
         label = translate({ en = "Rendering Engine", zh = "渲染后端" }),
         hover = translate({
@@ -266,6 +227,13 @@ configuration_options = {
     AddSection(translate({ zh = "插件配置", en = "Plugin Options" })),
     -- BEGIN GENERATED PLUGIN OPTIONS
     AddSection("Debug Profiler"),
+    {
+        name = "EnableProfilerNative",
+        label = translate({ en = "Enable profiler plugin", zh = "启用性能分析插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "DisableForceFullGC",
         label = translate({ en = "GC Incremental Only", zh = "禁用强制完全gc,仅gc小部分" }),
@@ -308,49 +276,14 @@ configuration_options = {
         default = "off",
         host_gate = "any_of",
     },
-    AddSection("Network RPC"),
-    {
-        name = "NetworkOpt",
-        label = translate({ en = "Network RPC Optimizations", zh = "网络RPC优化" }),
-        hover = translate({ en = "Optimize network rpc transmission, out-of-order sending of RPCs, may have unexpected situations", zh = "优化网络RPC传输, 并行发送RPC, 可能导致意外的情况" }),
-        options = toggle,
-        default = true,
-        disabled_by = disable_by_non_win,
-        disabled_value = false,
-        host_gate = true,
-    },
-    AddSection("Network Stats"),
-    {
-        name = "EnableClientPing",
-        label = translate({ en = "Client ping (per-client RTT)", zh = "客户端延迟(每客户端RTT)" }),
-        hover = translate({ en = "Read each client's round-trip time from the engine and expose it to Lua (network.stats plugin, Windows/Linux x64).", zh = "从引擎读取每个客户端的往返延迟并暴露给 Lua（network.stats 插件，Windows/Linux x64）。" }),
-        options = toggle,
-        default = true,
-        disabled_by = disable_by_non_x64,
-        disabled_value = false,
-        require_restart = true,
-        host_gate = true,
-    },
-    AddSection("FPS Render"),
-    {
-        name = "TargetRenderFPS",
-        label = translate({ en = "Render FPS", zh = "渲染帧率" }),
-        hover = translate({ en = "Render FPS", zh = "渲染帧率" }),
-        options = {
-            { description = translate({ en = "off", zh = "禁用" }), data = 60 },
-            { description = "30fps", data = 30 },
-            { description = "60fps", data = 60 },
-            { description = "90fps", data = 90 },
-            { description = "120fps", data = 120 },
-            { description = "144fps", data = 144 },
-            { description = "165fps", data = 165 },
-            { description = "200fps", data = 200 },
-            { description = "240fps", data = 240 },
-        },
-        default = 60,
-        host_gate = true,
-    },
     AddSection("Render Shadow (Sun Drive)"),
+    {
+        name = "EnableShadowNative",
+        label = translate({ en = "Enable shadow plugin", zh = "启用阴影插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "ShadowSunDrive",
         label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
@@ -390,6 +323,76 @@ configuration_options = {
             { description = translate({ en = "Southern", zh = "南半球" }), data = "south" },
         },
         default = "north",
+    },
+    AddSection("Render VBPool"),
+    {
+        name = "EnableVBPool",
+        label = translate({ en = "Vertex buffer pool", zh = "顶点缓冲池" }),
+        hover = translate({ en = "Reuse GPU vertex buffers to reduce allocation overhead. Preview feature.", zh = "复用GPU顶点缓冲区以减少分配开销。预览功能。" }),
+        options = toggle,
+        default = false,
+        disabled_by = disable_by_non_win,
+        disabled_value = false,
+        require_restart = true,
+        host_gate = true,
+    },
+    AddSection("Network Entity"),
+    {
+        name = "NetworkOptEntity",
+        label = translate({ en = "Network Entity Optimizations", zh = "网络实体优化" }),
+        hover = translate({ en = "Optimize network entity transmission, out-of-order sending of entities, may have unexpected situations", zh = "优化网络实体传输, 并行发送实体, 可能导致意外的情况" }),
+        options = toggle,
+        default = true,
+        disabled_by = disable_by_non_win,
+        disabled_value = false,
+    },
+    AddSection("Network RPC"),
+    {
+        name = "NetworkOpt",
+        label = translate({ en = "Network RPC Optimizations", zh = "网络RPC优化" }),
+        hover = translate({ en = "Optimize network rpc transmission, out-of-order sending of RPCs, may have unexpected situations", zh = "优化网络RPC传输, 并行发送RPC, 可能导致意外的情况" }),
+        options = toggle,
+        default = true,
+        disabled_by = disable_by_non_win,
+        disabled_value = false,
+    },
+    AddSection("Network Stats"),
+    {
+        name = "EnableClientPing",
+        label = translate({ en = "Client ping (per-client RTT)", zh = "客户端延迟(每客户端RTT)" }),
+        hover = translate({ en = "Read each client's round-trip time from the engine and expose it to Lua (network.stats plugin, Windows/Linux x64).", zh = "从引擎读取每个客户端的往返延迟并暴露给 Lua（network.stats 插件，Windows/Linux x64）。" }),
+        options = toggle,
+        default = true,
+        disabled_by = disable_by_non_x64,
+        disabled_value = false,
+        require_restart = true,
+        host_gate = true,
+    },
+    AddSection("FPS Render"),
+    {
+        name = "EnableRenderFps",
+        label = translate({ en = "Enable render FPS plugin", zh = "启用渲染帧率插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
+    {
+        name = "TargetRenderFPS",
+        label = translate({ en = "Render FPS", zh = "渲染帧率" }),
+        hover = translate({ en = "Render FPS", zh = "渲染帧率" }),
+        options = {
+            { description = translate({ en = "off", zh = "禁用" }), data = 60 },
+            { description = "30fps", data = 30 },
+            { description = "60fps", data = 60 },
+            { description = "90fps", data = 90 },
+            { description = "120fps", data = 120 },
+            { description = "144fps", data = 144 },
+            { description = "165fps", data = 165 },
+            { description = "200fps", data = 200 },
+            { description = "240fps", data = 240 },
+        },
+        default = 60,
+        host_gate = true,
     },
     AddSection("Network Sim"),
     {

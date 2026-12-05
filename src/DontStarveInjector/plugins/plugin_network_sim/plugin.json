@@ -1,0 +1,22 @@
+{
+  "id": "network.sim",
+  "native": {
+    "entry": "plugin_network_sim",
+    "enabled_by": "EnableNetSim",
+    "provides": [
+      { "id": "DS_LUAJIT_net_sim_enable", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_net_sim_set", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_net_sim_update", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_net_sim_get_stats", "expose_to_lua": true }
+    ]
+  },
+  "lua": {
+    "entry": "modmain.lua",
+    "requires": [
+      "DS_LUAJIT_net_sim_enable",
+      "DS_LUAJIT_net_sim_set",
+      "DS_LUAJIT_net_sim_update",
+      "DS_LUAJIT_net_sim_get_stats"
+    ]
+  }
+}

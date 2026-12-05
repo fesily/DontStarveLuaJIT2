@@ -34,7 +34,6 @@ using ds::core_vm::detail::MarkLuaStateClosed;
 using ds::core_vm::detail::RequestVmType;
 using ds::core_vm::detail::ReinitializeCurrentVm;
 using ds::core_vm::detail::CreateLuaStateForCurrentVm;
-using ds::core_vm::detail::UseGameIO;
 using ds::core_vm::detail::load_game_fn_io_open;
 using ds::core_vm::detail::replace_game_io_open;
 using ds::core_vm::detail::CacheRuntimeSetup;
@@ -168,7 +167,22 @@ void CacheRuntimeSetup(const std::string &mainPath, const Signatures &signatures
     vmSwitchCoordinator.exports = exports;
 }
 
+namespace {
+bool game_vm_pinned = false;
+}
+
+void PinGameVm() {
+    game_vm_pinned = true;
+}
+
+bool CanSwitchVm() {
+    return !game_vm_pinned;
+}
+
 void RequestVmType(GameLuaType type, const char *moduleName, std::string_view reason) {
+    if (game_vm_pinned && type != GameLuaType::game) {
+        return;
+    }
     auto currentType = GetCurrentVmType();
     if (GameLuaContextImpl::currentCtx != nullptr && type == currentType) {
         if (vmSwitchCoordinator.hasPendingSwitch) {

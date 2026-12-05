@@ -202,7 +202,7 @@ bool InstallGenerateVBHook() {
         return false;
     }
     ds::sig::ResolveReport generate_vb{};
-    if (!ds::sig::host_resolve("render.shadow.generate_vb", &generate_vb) || generate_vb.target_va == 0) {
+    if (!ds::sig::host_resolve_hook("render.shadow.generate_vb", &generate_vb)) {
         spdlog::error("[render.shadow] GenerateVB signature miss ({})", generate_vb.detail);
         return false;
     }

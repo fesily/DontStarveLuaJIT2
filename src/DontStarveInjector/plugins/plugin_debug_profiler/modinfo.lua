@@ -20,16 +20,14 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 20
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "debug.profiler"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative + AlwaysOn
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-
--- User-facing keys (Lua gate); native OptionRuleKind is AlwaysOn (identity gate skips AllOf/AnyOf key match).
 configuration_options = {
+    {
+        name = "EnableProfilerNative",
+        label = translate({ en = "Enable profiler plugin", zh = "启用性能分析插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "DisableForceFullGC",
         label = translate({ en = "GC Incremental Only", zh = "禁用强制完全gc,仅gc小部分" }),
@@ -79,10 +77,3 @@ configuration_options = {
         host_gate = "any_of",
     },
 }
-
-when = function(ctx)
-    if not ctx or not ctx.has_luajit then
-        return false
-    end
-    return true
-end

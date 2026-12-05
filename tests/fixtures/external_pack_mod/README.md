@@ -1,7 +1,6 @@
 # External pack fixture
 
-Minimal enabled-mod layout for manual/CI discovery tests.
-
-- Root `modinfo.lua` sets `luajit_plugin_pack` + `plugin_id`.
-- Optional package under `plugins/plugin_example/`.
-- No real DLL (native load tests use temp trees).
+`modinfo.lua` describes the DST mod. `plugin.json` declares its Lua plugin entry.
+The game runs `modmain.lua` in the standard mod environment. After DST loads the
+mod batch, the plugin host runs `plugin_main.lua` with the owner Mod API and the
+shared bridge in `ctx`.

@@ -2,17 +2,18 @@
     1. Inject lua text into file afterload
     2. Replace lua text
 ]]
-local spdlog, native_getenv= ...
+local spdlog, native_getenv, dispatch_after_lua_bridge, native_injector, dispatch_plugins,
+    surface, private_io, installer_name = ...
+local jit = surface and surface.jit
 
 if jit and jit.off then
     jit.off()
 end
 
-GameLuaInjector = {
+local _M = {
     injectors = {},
     relocations = {}
 }
-local _M = GameLuaInjector
 
 function _M.inject_module_text(target_filename, afterload)
     if not _M.injectors[target_filename] then
@@ -24,6 +25,63 @@ end
 function _M.relocation_file(target_filename, new_filename)
     _M.relocations[target_filename] = new_filename
 end
+
+_M.inject_module_text("mods", function()
+    local manager = rawget(_G, "ModManager")
+    local create_environment = rawget(_G, "CreateEnvironment")
+    if type(manager) ~= "table" or type(manager.LoadMods) ~= "function"
+        or type(create_environment) ~= "function" then
+        return
+    end
+    local batch
+    _G.CreateEnvironment = function(name, worldgen, frontend)
+        local owner = create_environment(name, worldgen, frontend)
+        if batch and not frontend and name == installer_name then
+            local current = batch
+            rawset(owner, "__ds_installer", {
+                injector = native_injector,
+                jit = jit,
+                ready = function()
+                    current.installer = owner
+                end,
+            })
+            current.owners[#current.owners + 1] = owner
+        end
+        return owner
+    end
+    local load_mods = manager.LoadMods
+    manager.LoadMods = function(self, ...)
+        local previous = batch
+        local current = { owners = {} }
+        batch = current
+        local loaded, problem = pcall(load_mods, self, ...)
+        batch = previous
+        for _, owner in ipairs(current.owners) do
+            rawset(owner, "__ds_installer", nil)
+        end
+        if not loaded then
+            error(problem, 0)
+        end
+        local failed = {}
+        for _, mod in ipairs(self.failedmods) do
+            failed[mod.name] = true
+        end
+        local owners = {}
+        for _, owner in ipairs(self.mods) do
+            if not failed[owner.modname] and KnownModIndex:IsModCompatibleWithMode(owner.modname) then
+                owners[owner.modname] = owner
+            end
+        end
+        local installer_owner = current.installer
+        if installer_owner and owners[installer_owner.modname] ~= installer_owner then
+            installer_owner = nil
+        end
+        local ok, report = pcall(dispatch_plugins, owners, installer_owner)
+        if not ok then
+            spdlog.error("[plugin] mod batch dispatch failed: " .. tostring(report))
+        end
+    end
+end)
 
 local function do_inject(injector_list, m)
     if not injector_list then
@@ -155,12 +213,10 @@ function _M.push_event(event_name, ...)
     end
 end
 
-local myio = io2 or io
 local myenv
-local function myloadfile(filename, chunkname)
-    spdlog.info("mydofile " .. filename)
+local function load_host_file(filename, chunkname)
     local load = _VERSION == "Lua 5.1" and loadstring or load
-    local f = assert(myio.open(filename))
+    local f = assert(private_io.open(filename))
     ---@type string
     local str = f:read "*a"
     f:close()
@@ -176,8 +232,8 @@ local function myloadfile(filename, chunkname)
     return fn, err
 end
 
-local function mydofile(filename, chunkname)
-    local fn, err = myloadfile(filename, chunkname or filename)
+local function run_host_file(filename, chunkname)
+    local fn, err = load_host_file(filename, chunkname or filename)
     if not fn then
         error(err)
     end
@@ -190,15 +246,16 @@ if type(os.getenv) == "nil" then
     os.getenv = native_getenv
 end
 
-myenv = setmetatable({ io = myio, dofile = mydofile, spdlog = spdlog, os=os,
-    -- Both injector tables are captured by reference when this chunk runs: the host publishes
-    -- the native table before loading the framework, and this mod removes the real GLOBAL
-    -- fields while the game keeps booting, so the event scripts must not look them up later.
-    -- A table constructor is a rawset, so neither field reaches the real GLOBAL via __newindex.
-    -- Without a published native table (standalone framework) the field is nil: an event script
-    -- that needs it fails loudly instead of silently using an empty shell.
-    GameLuaInjector = _M, GameInjector = GameInjector },
+myenv = setmetatable({ RunHostLuaFile = run_host_file, spdlog = spdlog, os=os, jit=jit,
+    GameLuaInjector = _M, GameInjector = native_injector },
     { __index = _G, __newindex = _G })
+
+-- Record when the VM bridge becomes available.
+if type(dispatch_after_lua_bridge) == "function" then
+    _M.register_event("after_lua_bridge", function()
+        return dispatch_after_lua_bridge(myenv)
+    end)
+end
 
 local function register_event_code(event_name, script)
     if not script or type(script) ~= "string" or script == "" then
@@ -232,17 +289,9 @@ function _M.register_event_game_initialized(script)
     register_event_code("game_initialized", script)
 end
 
-function _M.register_event_game_initialized_injector_file(file, args)
+function _M.register_event_game_initialized_injector_file(file, source, args)
     _M.register_event("game_initialized", function()
-        if not file or type(file) ~= "string" or file == "" then
-            return
-        end
-        local inject_fp = io.open(file, 'r')
-        if not inject_fp then
-            error('DontStarveInjector: Cannot open Injector File: ' .. file)
-        end
-        local fn = loadstring(inject_fp:read '*a')
-        inject_fp:close()
+        local fn, err = loadstring(source, "@" .. file)
         if fn then
             local inject_args = args or {}
             -- GAME_INJECTOR_FILE scripts share myenv's GameInjector/GameLuaInjector; writes
@@ -250,7 +299,7 @@ function _M.register_event_game_initialized_injector_file(file, args)
             setfenv(fn, setmetatable({ arg = inject_args }, { __index = myenv, __newindex = _G }))
             return xpcall(fn, debug.traceback)
         else
-            print("[luajit] Error in injector file: " .. file)
+            print("[luajit] Error in injector file: " .. tostring(err))
         end
     end)
 end
@@ -279,7 +328,7 @@ function _M.check_enable_debugger()
                     error("LUA_DEBUG_CORE_ROOT environment variable not set")
                 end
                 local filename = path .. "/script/debugger.lua"
-                debugger = assert(myloadfile(filename))(filename)
+                debugger = run_host_file(filename, filename)
 
                 local port = 12306;
                 if not TheNet:IsDedicated() then
@@ -308,3 +357,5 @@ function _M.check_enable_debugger()
     end
     return true
 end
+
+return _M

@@ -77,6 +77,14 @@ def write_offline_cluster(
     return shard_dir / "server_log.txt"
 
 
+def enable_mod_in_shard(shard_log: Path, folder: str) -> Path:
+    """Enable one fixture mod without the injector's force_enable_mods path."""
+    # The engine resolves ../modoverrides.lua against the shard's save/ directory.
+    path = shard_log.parent / "modoverrides.lua"
+    path.write_text(f'return {{ ["{folder}"] = {{ enabled = true }} }}\n', encoding="utf-8")
+    return path
+
+
 def remove_persist_tree(persist_root: Path, attempts: int = 5, delay: float = 0.3) -> bool:
     """Delete an isolated persist tree, retrying to outlive handle release.
 

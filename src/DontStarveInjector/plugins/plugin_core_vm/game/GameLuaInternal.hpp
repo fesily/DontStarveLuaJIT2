@@ -18,6 +18,8 @@ GameLuaContextImpl *GetContextForType(GameLuaType type);
 const char *GetDefaultModuleName(GameLuaType type);
 
 // VM switch / lifecycle (definitions in game/VmSwitch.cpp)
+void PinGameVm();
+bool CanSwitchVm();
 void RequestVmType(GameLuaType type, const char *moduleName, std::string_view reason);
 bool ReinitializeCurrentVm(std::string_view reason);
 void ApplyVmType(GameLuaType type, const std::optional<std::string> &moduleName, std::string_view reason);
@@ -30,7 +32,6 @@ void MarkLuaStateCreated(lua_State *L, std::string_view entryName);
 void MarkLuaStateClosed(lua_State *L, std::string_view entryName);
 
 // GAME_IO helpers (used from context openlibs / ReplaceApis paths)
-bool UseGameIO();
 void load_game_fn_io_open(const Signatures &signatures);
 void replace_game_io_open(GameLuaContext &ctx, lua_State *L);
 

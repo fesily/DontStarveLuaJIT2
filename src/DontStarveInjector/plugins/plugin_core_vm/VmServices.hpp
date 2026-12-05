@@ -1,10 +1,7 @@
 #pragma once
 // core.vm service discovery helpers for peer plugins.
-// Prefer PluginContext.services (Host DI at load). Hot paths may cache that
-// pointer or fall back to typed request_service — never hardcode DLL names.
 #include "GameLua.hpp"
 #include "core/PluginServices.hpp"
-#include "core/PluginTypes.hpp"
 
 #include <atomic>
 
@@ -23,33 +20,23 @@ inline std::atomic<GetGameLuaContextFn> &game_lua_context_fn_cache() {
     return cached;
 }
 
-inline bool BindGameLuaContextService(const ds::plugin::PluginContext *ctx = nullptr) {
+inline bool BindGameLuaContextService() {
     if (auto *fn = game_lua_context_fn_cache().load(std::memory_order_acquire)) {
         (void) fn;
         return true;
     }
-    void *raw = nullptr;
-    if (ctx) {
-        auto it = ctx->services.find(kGetGameLuaContextService);
-        if (it != ctx->services.end()) {
-            raw = it->second;
-        }
-    }
-    if (!raw) {
-        raw = reinterpret_cast<void *>(kGetGameLuaContext.request());
-    }
-    if (!raw) {
+    auto *fn = kGetGameLuaContext.request();
+    if (!fn) {
         return false;
     }
-    game_lua_context_fn_cache().store(reinterpret_cast<GetGameLuaContextFn>(raw),
-                                      std::memory_order_release);
+    game_lua_context_fn_cache().store(fn, std::memory_order_release);
     return true;
 }
 
 inline GameLuaContext *TryGetGameLuaContext() {
     auto *fn = game_lua_context_fn_cache().load(std::memory_order_acquire);
     if (!fn) {
-        if (!BindGameLuaContextService(nullptr)) {
+        if (!BindGameLuaContextService()) {
             return nullptr;
         }
         fn = game_lua_context_fn_cache().load(std::memory_order_acquire);

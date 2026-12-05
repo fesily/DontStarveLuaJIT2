@@ -1198,12 +1198,12 @@ COMPAT53_API void luaL_requiref(lua_State* L, const char* modname, lua_CFunction
 #include <dlfcn.h>
 #endif
 #include "config/ConfigSchema.hpp"
-#include "core/PluginPath.hpp"
-#include "core/ExternalPluginDiscovery.hpp"
+#include "injector/PluginStageDispatch.hpp"
 #include "util/PathText.hpp"
 
 #include <fstream>
 #include <iterator>
+#include <string_view>
 #include "util/PersistentString.hpp"
 
 
@@ -1212,71 +1212,11 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vm_type(const char *type, const c
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_vm_type_name(int next);
 DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int tt);
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_mod_version();
+DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_complete_startup();
 
-#include "injector/GameInjectorApply.hpp"
 
-// Lua-face package discovery. The registry in Mod/plugins/init.lua used to be a
-// hand-written stem list; DST's Lua sandbox has no directory listing, so the
-// plugin set could drift from what is actually installed (a Windows-only package
-// listed on Linux aborted the whole chunk on a missing modinfo.lua). This export
-// answers "which package dirs under <plugins>/ carry modinfo.lua" from the same
-// filesystem the native loader scans, so Lua never references an absent package.
-// sol2 pushes a bare std::vector as a container *userdata*, so the caller in
-// Mod/plugins/init.lua would see userdata instead of a table and disable every
-// plugin; sol::as_table converts it to a 1-based sequence table.
-static sol::as_table_t<std::vector<std::string>> game_injector_list_plugin_packages(const std::string &plugins_dir) {
-    return sol::as_table(ds::plugin::list_installed_plugin_packages(plugins_dir));
-}
-
-// The single native root the loader uses. The Lua registry lists packages from
-// it and must read their files from the same tree: MODROOT is an engine path
-// (UGC mapping) and may name another install when the Injector is overridden.
-static std::string game_injector_plugin_root() {
-    const auto roots = ds::plugin::default_plugin_search_dirs();
-    return roots.empty() ? std::string{} : ds::util::path_to_utf8(roots.front());
-}
-
-// Read a Lua source file under the native root. Klei's kleiloadlua resolves the
-// engine-loaded mod tree, and the game's captured luaL_loadfile belongs to the
-// original PUC VM (running it on the LuaJIT state crashes), so the injector only
-// hands back source text; Lua compiles it with its own loadstring. The path is
-// jailed to the resolved plugin root on purpose.
-static sol::object game_injector_readfile_abs(sol::this_state ts, const std::string &path) {
-    lua_State *L = ts;
-    const auto roots = ds::plugin::default_plugin_search_dirs();
-    const auto candidate = ds::util::path_from_utf8(path);
-    if (roots.empty() || !ds::plugin::path_under_root(roots.front(), candidate)) {
-        return sol::nil;
-    }
-    std::ifstream in(candidate, std::ios::binary);
-    if (!in) {
-        return sol::nil;
-    }
-    std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (!in.eof() && in.fail()) {
-        return sol::nil;
-    }
-    return sol::make_object(L, source);
-}
-
-// Reads a C function's environment (the stock require package table). The manager needs this
-// before it replaces GLOBAL.package; debug.getfenv is not part of the mod surface.
-static int game_injector_get_function_environment(lua_State *L) {
-    if (!lua_isfunction(L, 1)) {
-        return luaL_error(L, "GetFunctionEnvironment: function expected");
-    }
-    lua_getfenv(L, 1);
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        lua_pushnil(L);
-    }
-    return 1;
-}
-
-// game/GameLuaContext.cpp — the mod-owned hand-off (see game/PrivateLuaRegistry.hpp). Declared
-// here instead of through that header: this TU remaps every lua_* name.
 namespace ds::core_vm::detail {
-int initialize_mod_environment(lua_State *L);
+bool CanSwitchVm();
 }
 
 int luaopen_GameInjector(lua_State* L) {
@@ -1288,24 +1228,17 @@ int luaopen_GameInjector(lua_State* L) {
     module.set_function("DS_LUAJIT_Fengxun_Decrypt", &DS_LUAJIT_Fengxun_Decrypt);
     module.set_function("DS_LUAJIT_set_vm_type", &DS_LUAJIT_set_vm_type);
     module.set_function("DS_LUAJIT_get_vm_type_name", &DS_LUAJIT_get_vm_type_name);
-    module.set_function("DS_LUAJIT_update", &DS_LUAJIT_update);
+    module.set_function("DS_LUAJIT_can_switch_vm", &ds::core_vm::detail::CanSwitchVm);
+    module.set_function("DS_LUAJIT_update", [](int mode) { return DS_LUAJIT_update(nullptr, mode); });
     module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
-    module.set_function("DS_LUAJIT_list_plugin_packages", &game_injector_list_plugin_packages);
-    module.set_function("DS_LUAJIT_plugin_root", &game_injector_plugin_root);
-    module.set_function("DS_LUAJIT_readfile_abs", &game_injector_readfile_abs);
+    module.set_function("DS_LUAJIT_complete_startup", &DS_LUAJIT_complete_startup);
 
-    // Typed exports from plugins (GiSig trampolines / LuaCFunction), plus the one entry this
-    // mod calls before it clears the real GLOBAL fields. A plain C function keeps the return
-    // pair exact: sol would collapse (root, registry) into one converted value.
     module.push();
-    lua_pushcclosure(L, &ds::core_vm::detail::initialize_mod_environment, 0);
-    lua_setfield(L, -2, "InitializeModEnvironment");
-    lua_pushcclosure(L, &game_injector_get_function_environment, 0);
-    lua_setfield(L, -2, "GetFunctionEnvironment");
-    ds::core_vm::apply_game_injector_exports(L, -1);
+    lua_pushcclosure(L, &ds::core_vm::detail::get_native_plugin_service, 0);
+    lua_setfield(L, -2, "GetPluginService");
     lua_settop(L, lua_gettop(L) - 1);
 
-    lua["GameInjector"] = module;
+    module.push();
     return 1;
 }
 

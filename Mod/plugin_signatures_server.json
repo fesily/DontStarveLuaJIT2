@@ -3,13 +3,33 @@
   "platforms": {
     "linux-x64": {
       "module": {
-        "digest": "c8271cae2a21f04f",
+        "digest": "9941482a7c3c89e9",
         "size": 6191872,
-        "version": "763928"
+        "version": "765779"
       },
       "owners": {
         "core.vm": {
           "entries": {
+            "core.vm.build_type": {
+              "client_only": false,
+              "definition_revision": 1,
+              "hits_policy": 2,
+              "pattern": "48 8D 05 ?? ?? ?? ?? C3",
+              "pattern_offset": 0,
+              "platform_mask": 2,
+              "raw_hit_rvas": [
+                3315412,
+                294484,
+                294516,
+                294548,
+                294580,
+                294644,
+                294660,
+                294676
+              ],
+              "resolve_kind": 1,
+              "target_rva": 3315408
+            },
             "core.vm.execution_error": {
               "client_only": false,
               "definition_revision": 1,
@@ -132,9 +152,9 @@
     },
     "windows-x64": {
       "module": {
-        "digest": "edebf6dd2537ffd4",
+        "digest": "c011a967a4a6a637",
         "size": 7159808,
-        "version": "763928"
+        "version": "765779"
       },
       "owners": {
         "core.vm": {
@@ -147,17 +167,17 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                997024,
-                1422080,
-                1422096,
+                1422176,
+                997040,
                 1422128,
                 1422144,
-                1422160,
-                3507968,
-                4335040
+                1422192,
+                1422208,
+                3507888,
+                4334960
               ],
               "resolve_kind": 0,
-              "target_rva": 1422128
+              "target_rva": 1422176
             },
             "core.vm.execution_error": {
               "client_only": false,
@@ -167,10 +187,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                4335072
+                4334992
               ],
               "resolve_kind": 0,
-              "target_rva": 4335072
+              "target_rva": 4334992
             },
             "core.vm.lua_module": {
               "client_only": false,
@@ -180,10 +200,10 @@
               "pattern_offset": -55,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                4308023
+                4307943
               ],
               "resolve_kind": 0,
-              "target_rva": 4307968
+              "target_rva": 4307888
             },
             "core.vm.register_debug_getsize": {
               "client_only": false,
@@ -193,10 +213,10 @@
               "pattern_offset": -39,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1216551
+                1216567
               ],
               "resolve_kind": 0,
-              "target_rva": 1216512
+              "target_rva": 1216528
             }
           }
         },
@@ -210,10 +230,10 @@
               "pattern_offset": -125,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3557837
+                3557773
               ],
               "resolve_kind": 0,
-              "target_rva": 3557712
+              "target_rva": 3557648
             },
             "debug.profiler.push": {
               "client_only": false,
@@ -223,10 +243,10 @@
               "pattern_offset": -373,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3557557
+                3557493
               ],
               "resolve_kind": 0,
-              "target_rva": 3557184
+              "target_rva": 3557120
             }
           }
         },
@@ -240,10 +260,10 @@
               "pattern_offset": -6,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                42134
+                42150
               ],
               "resolve_kind": 0,
-              "target_rva": 42128
+              "target_rva": 42144
             },
             "fps.render.notebook_mode": {
               "client_only": false,
@@ -253,10 +273,10 @@
               "pattern_offset": -62,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                38958
+                38974
               ],
               "resolve_kind": 0,
-              "target_rva": 38896
+              "target_rva": 38912
             }
           }
         },
@@ -270,10 +290,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                4495600
+                4495584
               ],
               "resolve_kind": 0,
-              "target_rva": 4495600
+              "target_rva": 4495584
             },
             "injector.set_thread_name": {
               "client_only": false,
@@ -283,10 +303,10 @@
               "pattern_offset": -36,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1363732
+                1363748
               ],
               "resolve_kind": 0,
-              "target_rva": 1363696
+              "target_rva": 1363712
             }
           }
         },
@@ -326,10 +346,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3419594
+                3419514
               ],
               "resolve_kind": 0,
-              "target_rva": 3419594
+              "target_rva": 3419514
             },
             "network.rpc.rpc4_signal": {
               "client_only": false,
@@ -339,10 +359,10 @@
               "pattern_offset": -7,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3481943
+                3481863
               ],
               "resolve_kind": 0,
-              "target_rva": 3481936
+              "target_rva": 3481856
             }
           }
         },
@@ -356,10 +376,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3406880
+                3406800
               ],
               "resolve_kind": 0,
-              "target_rva": 3406880
+              "target_rva": 3406800
             },
             "network.sim.send_bitstream": {
               "client_only": false,
@@ -369,10 +389,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3420288
+                3420208
               ],
               "resolve_kind": 0,
-              "target_rva": 3420288
+              "target_rva": 3420208
             }
           }
         },
@@ -386,10 +406,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                2039088
+                2039120
               ],
               "resolve_kind": 0,
-              "target_rva": 2039088
+              "target_rva": 2039120
             }
           }
         },
@@ -403,10 +423,10 @@
               "pattern_offset": 3,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1503555
+                1503587
               ],
               "resolve_kind": 0,
-              "target_rva": 1503558
+              "target_rva": 1503590
             },
             "network.tick.reset_value": {
               "client_only": false,
@@ -416,10 +436,10 @@
               "pattern_offset": 1,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1503479
+                1503511
               ],
               "resolve_kind": 0,
-              "target_rva": 1503480
+              "target_rva": 1503512
             },
             "network.tick.update_fps": {
               "client_only": false,
@@ -429,10 +449,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1503426
+                1503458
               ],
               "resolve_kind": 0,
-              "target_rva": 1503426
+              "target_rva": 1503458
             }
           }
         }

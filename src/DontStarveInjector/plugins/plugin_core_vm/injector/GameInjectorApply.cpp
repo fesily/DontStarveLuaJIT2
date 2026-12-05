@@ -1,3 +1,4 @@
+#include "GameInjectorApply.hpp"
 #include "GameLua.hpp"
 #include "core/GameInjectorLuaRegistry.hpp"
 
@@ -27,16 +28,11 @@ LuaApis &A() {
     return GetGameLuaContext().api;
 }
 
-// Upvalues: [1]=fn lightud, [2]=ntypes as integer, [3]=types blob lightud (heap copy)
-// We store a heap descriptor owned until process exit (register-once).
-
 struct SigBlob {
     GiType types[kGiMaxTypes]{};
     uint8_t ntypes = 0;
+    ds_plugin_invoke_fn invoke = nullptr;
 };
-
-// Keep blobs alive (apply only runs after all modules registered; no free).
-std::vector<SigBlob *> g_blobs;
 
 void *up_fn(lua_State *L) {
     return A()._lua_touserdata(L, lua_upvalueindex(1));
@@ -45,10 +41,6 @@ void *up_fn(lua_State *L) {
 const SigBlob *up_sig(lua_State *L) {
     return static_cast<const SigBlob *>(A()._lua_touserdata(L, lua_upvalueindex(2)));
 }
-
-// Win64 / SysV x64: pass integers/pointers in GPRs. We only support the types
-// used by current plugins — packed as uint64_t slots, then call via a
-// fixed-arity switch on argc (ret handled separately).
 
 using U64 = uint64_t;
 
@@ -96,34 +88,7 @@ static U64 read_arg(lua_State *L, int idx, GiType t, int *opt_storage) {
     }
 }
 
-// Call fn with 0..8 uint64 args (integer/pointer ABI). F64 passed as bits —
-// only used if we add float args later on platforms matching this packing.
-using Fn0 = U64 (*)();
-using Fn1 = U64 (*)(U64);
-using Fn2 = U64 (*)(U64, U64);
-using Fn3 = U64 (*)(U64, U64, U64);
-using Fn4 = U64 (*)(U64, U64, U64, U64);
-using Fn5 = U64 (*)(U64, U64, U64, U64, U64);
-using Fn6 = U64 (*)(U64, U64, U64, U64, U64, U64);
-using Fn7 = U64 (*)(U64, U64, U64, U64, U64, U64, U64);
-using Fn8 = U64 (*)(U64, U64, U64, U64, U64, U64, U64, U64);
-
-static U64 call_u64(void *fn, const U64 *a, int n) {
-    switch (n) {
-    case 0: return reinterpret_cast<Fn0>(fn)();
-    case 1: return reinterpret_cast<Fn1>(fn)(a[0]);
-    case 2: return reinterpret_cast<Fn2>(fn)(a[0], a[1]);
-    case 3: return reinterpret_cast<Fn3>(fn)(a[0], a[1], a[2]);
-    case 4: return reinterpret_cast<Fn4>(fn)(a[0], a[1], a[2], a[3]);
-    case 5: return reinterpret_cast<Fn5>(fn)(a[0], a[1], a[2], a[3], a[4]);
-    case 6: return reinterpret_cast<Fn6>(fn)(a[0], a[1], a[2], a[3], a[4], a[5]);
-    case 7: return reinterpret_cast<Fn7>(fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
-    case 8: return reinterpret_cast<Fn8>(fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
-    default: return 0;
-    }
-}
-
-static int push_ret(lua_State *L, GiType ret, U64 r, void *fn) {
+static int push_ret(lua_State *L, GiType ret, U64 r) {
     switch (ret) {
     case GiType::Void:
         return 0;
@@ -131,9 +96,6 @@ static int push_ret(lua_State *L, GiType ret, U64 r, void *fn) {
         A()._lua_pushboolean(L, r ? 1 : 0);
         return 1;
     case GiType::I8:
-        // int8_t/int32_t returns keep their sign: the raw U64 register value has
-        // unspecified upper bits, so pushing it directly turned -1 into
-        // 4294967295 for Lua consumers.
         A()._lua_pushinteger(L, static_cast<lua_Integer>(static_cast<int8_t>(r)));
         return 1;
     case GiType::I32:
@@ -168,11 +130,7 @@ static int push_ret(lua_State *L, GiType ret, U64 r, void *fn) {
         return 1;
     }
     case GiType::NetSimStats: {
-        // Prefer return value if non-null; else treat as const NetSimStats*(*)().
         const NetSimStats *s = reinterpret_cast<const NetSimStats *>(r);
-        if (!s && fn) {
-            s = reinterpret_cast<const NetSimStats *(*)()>(fn)();
-        }
         A()._lua_newtable(L);
         if (!s) return 1;
         auto seti = [&](const char *k, lua_Integer v) {
@@ -201,24 +159,20 @@ static int push_ret(lua_State *L, GiType ret, U64 r, void *fn) {
 static int generic_trampoline(lua_State *L) {
     void *fn = up_fn(L);
     const SigBlob *sig = up_sig(L);
-    if (!fn || !sig || sig->ntypes < 1) {
+    if (!fn || !sig || !sig->invoke || sig->ntypes < 1) {
         return 0;
     }
     const GiType ret = sig->types[0];
     const int argc = static_cast<int>(sig->ntypes) - 1;
 
-    // Special: NetSimStats with 0 args — call as const NetSimStats*(*)()
-    if (ret == GiType::NetSimStats && argc == 0) {
-        return push_ret(L, ret, 0, fn);
-    }
-
-    U64 args[8]{};
-    int opt_store[8]{};
-    for (int i = 0; i < argc && i < 8; ++i) {
+    U64 args[kGiMaxTypes - 1]{};
+    int opt_store[kGiMaxTypes - 1]{};
+    for (int i = 0; i < argc; ++i) {
         args[i] = read_arg(L, i + 1, sig->types[static_cast<size_t>(i + 1)], &opt_store[i]);
     }
-    const U64 r = call_u64(fn, args, argc);
-    return push_ret(L, ret, r, fn);
+    U64 result = 0;
+    sig->invoke(fn, args, &result);
+    return push_ret(L, ret, result);
 }
 
 } // namespace
@@ -226,17 +180,22 @@ static int generic_trampoline(lua_State *L) {
 namespace ds::core_vm {
 
 void apply_game_injector_exports(lua_State *L, int table_idx) {
+    (void)apply_game_injector_exports_from(L, table_idx, 0);
+}
+
+std::size_t apply_game_injector_exports_from(lua_State *L, int table_idx, std::size_t start) {
     auto &api = GetGameLuaContext().api;
     table_idx = api._lua_absindex(L, table_idx);
 
     const int n = ds_copy_game_injector_exports(nullptr, 0);
     if (n <= 0) {
-        return;
+        return start;
     }
     std::vector<ds::plugin::GameInjectorExport> exports(static_cast<size_t>(n));
     ds_copy_game_injector_exports(exports.data(), n);
 
-    for (const auto &e : exports) {
+    for (std::size_t i = start; i < exports.size(); ++i) {
+        const auto &e = exports[i];
         if (!e.name || !e.fn || e.ntypes < 1) {
             continue;
         }
@@ -245,16 +204,18 @@ void apply_game_injector_exports(lua_State *L, int table_idx) {
             api._lua_setfield(L, table_idx, e.name);
             continue;
         }
-        auto *blob = new SigBlob{};
-        blob->ntypes = e.ntypes;
-        std::memcpy(blob->types, e.types, e.ntypes * sizeof(GiType));
-        g_blobs.push_back(blob);
-
+        if (!e.invoke) {
+            continue;
+        }
         api._lua_pushlightuserdata(L, e.fn);
-        api._lua_pushlightuserdata(L, blob);
+        auto *blob = new (api._lua_newuserdata(L, sizeof(SigBlob))) SigBlob{};
+        blob->ntypes = e.ntypes;
+        blob->invoke = e.invoke;
+        std::memcpy(blob->types, e.types, e.ntypes * sizeof(GiType));
         api._lua_pushcclosure(L, &generic_trampoline, 2);
         api._lua_setfield(L, table_idx, e.name);
     }
+    return exports.size();
 }
 
 } // namespace ds::core_vm

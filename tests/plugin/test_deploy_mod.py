@@ -124,6 +124,49 @@ class DeployTest(unittest.TestCase):
         self.assertIsNone(result["shell"])
         self.assertFalse((game / "bin64" / "Winmm.dll").exists())
 
+    def test_stale_platform_package_dir_is_pruned(self) -> None:
+        source, target, game = self._setup()
+        # A package this platform's build no longer ships (Windows-only before).
+        stale = target / "plugins" / "plugin_network_sim"
+        stale.mkdir(parents=True)
+        (stale / "modinfo.lua").write_text("requires = { is_windows = true }")
+        (stale / "plugin_network_sim.dll.pkg").write_text("old win build")
+        # Anything that is not a built-in package dir is copied, never removed.
+        keep = target / "plugins" / "update_pending"
+        keep.mkdir(parents=True)
+        (keep / "leftover.lua").write_text("scaffolding")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual(result["pruned"], ["plugins/plugin_network_sim"])
+        self.assertFalse(stale.exists())
+        self.assertTrue((keep / "leftover.lua").is_file())
+
+    def test_stale_plugin_lua_is_pruned(self) -> None:
+        source, target, game = self._setup()
+        # Scaffolding the host no longer loads (the old Lua plugin host files).
+        (target / "plugins").mkdir(parents=True, exist_ok=True)
+        (target / "plugins" / "host.lua").write_text("old host")
+        (target / "plugins" / "init.lua").write_text("old registry")
+        # Files outside plugins/ are never pruned, whatever their suffix.
+        (target / "signatures_client.json").write_text("{}")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertIn("plugins/host.lua", result["pruned"])
+        self.assertIn("plugins/init.lua", result["pruned"])
+        self.assertFalse((target / "plugins" / "host.lua").exists())
+        self.assertFalse((target / "plugins" / "init.lua").exists())
+        self.assertTrue((target / "signatures_client.json").is_file())
+
+    def test_dry_run_does_not_prune(self) -> None:
+        source, target, game = self._setup()
+        stale = target / "plugins" / "plugin_render_angle"
+        stale.mkdir(parents=True)
+        result = dm.deploy(source, target, game_dir=game, dry_run=True)
+        self.assertEqual(result["pruned"], ["plugins/plugin_render_angle"])
+        self.assertTrue(stale.is_dir())
+
     def test_source_tree_gets_no_twins(self) -> None:
         source, target, game = self._setup()
         result = dm.deploy(source, target, game_dir=game)
@@ -180,6 +223,69 @@ class DeployTest(unittest.TestCase):
         source, target, _game = self._setup()
         result = dm.deploy(source, target, game_dir=None)
         self.assertIsNone(result["shell"])
+
+
+class ShellRuntimeTest(unittest.TestCase):
+    """The app-local VC++ runtime beside the shell goes into <game>/bin64 too."""
+
+    def _setup(self) -> tuple[Path, Path, Path]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        source = make_tree(
+            root / "Mod",
+            {
+                "bin64/windows/msvcp140.dll": "crt-msvcp",
+                "bin64/windows/vcruntime140.dll": "crt-vcr",
+                "bin64/windows/vcruntime140_1.dll": "crt-vcr1",
+            },
+        )
+        game = root / "steamapps" / "common" / "Don't Starve Together"
+        (game / "bin64").mkdir(parents=True)
+        return source, root / "target", game
+
+    def test_runtime_beside_shell_goes_to_game_bin64(self) -> None:
+        source, target, game = self._setup()
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual(
+            result["runtime"],
+            ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"],
+        )
+        expected = {
+            "msvcp140.dll": "crt-msvcp",
+            "vcruntime140.dll": "crt-vcr",
+            "vcruntime140_1.dll": "crt-vcr1",
+        }
+        for name, body in expected.items():
+            self.assertEqual((game / "bin64" / name).read_text(), body)
+        self.assertTrue((game / "bin64" / "Winmm.dll").is_file())
+
+    def test_no_shell_skips_runtime(self) -> None:
+        source, target, game = self._setup()
+
+        result = dm.deploy(source, target, game_dir=game, shell=False)
+
+        self.assertEqual(result["runtime"], [])
+        self.assertFalse((game / "bin64" / "msvcp140.dll").exists())
+
+    def test_every_dll_beside_shell_is_copied_like_install_bat(self) -> None:
+        source, target, game = self._setup()
+        (source / "bin64" / "windows" / "vccorlib140.dll").write_text("crt-extra")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertIn("vccorlib140.dll", result["runtime"])
+        self.assertEqual((game / "bin64" / "vccorlib140.dll").read_text(), "crt-extra")
+
+    def test_unrelated_dll_beside_shell_is_not_a_runtime(self) -> None:
+        source, target, game = self._setup()
+        (source / "bin64" / "windows" / "Winmm.pdb").write_text("sym")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertNotIn("Winmm.pdb", result["runtime"])
 
 
 class SkipRuleTest(unittest.TestCase):

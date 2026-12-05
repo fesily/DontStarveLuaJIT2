@@ -2,7 +2,7 @@
 """Game test: a mod's string.dump returns real PUC Lua 5.1 bytecode.
 
 Flow, per round: stage the injector shell, install two local mods into
-``<GAME_DIR>/mods/`` — the repo's own ``Mod`` tree as ``ds_harness_luajit_puc``
+``<GAME_DIR>/mods/`` — the repo's own ``Mod`` tree as ``workshop-3444078585``
 (it installs the runtime/env hand-off) and ``tests/game_mods/puc_dump`` as
 ``ds_harness_puc_dump`` (the probe) — then boot the dedicated server with an
 isolated ``-persistent_storage_root`` and require, in modmain AND in worldgen:
@@ -16,7 +16,7 @@ bytes are the Lua 5.1 header (``\\27Lua\\81\\0``), then kept using the function.
 There is no per-mod dump policy or record any more: every Lua function dumps real
 PUC 5.1 bytecode while the bridge exists, and nothing is written to
 ``unsafedata/``. The probe therefore only asserts the bytecode, the access
-matrix and the 30 s source-cache cleanup.
+surface and the 30 s source-cache cleanup.
 
 Path handoff: ``--injector`` and ``--core-vm`` come from this build's CTest, so
 the run never falls back to whatever binaries happen to sit in ``Mod/deps``. The
@@ -29,11 +29,8 @@ Exit codes: 0 PASS, 1 FAIL, 2 SKIP (mapped by :func:`harness.skip.map_exit`).
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
-import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
@@ -41,31 +38,15 @@ ROOT = TESTS_DIR.parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
-from harness.game_dir import find_server_exe, resolve_game_dir  # noqa: E402
-from harness.inject_env import stage_inject_shell  # noqa: E402
-from harness.launch import DedicatedProc  # noqa: E402
+from harness.executor import DedicatedExecutor, dedicated_executor, run_dedicated_case  # noqa: E402
 from harness.logs import tail  # noqa: E402
-from harness.mods import injected_mod  # noqa: E402
-from harness.skip import map_exit, skip_code  # noqa: E402
 
 PROBE_SRC = Path(__file__).resolve().parent / "puc_dump"
 PROBE_FOLDER = "ds_harness_puc_dump"
-PROBE_COMPAT_SRC = Path(__file__).resolve().parent / "puc_dump_compat"
-PROBE_COMPAT_FOLDER = "ds_harness_puc_dump_compat"
-PROBE_COMPAT_TABLE_SRC = Path(__file__).resolve().parent / "puc_dump_compat_table"
-PROBE_COMPAT_TABLE_FOLDER = "ds_harness_puc_dump_compat_table"
-# Every probe validates its own access matrix (plain: no capability; compat true/table: the
-# per-env LuaJIT containers and no private root) and prints the same fixed markers.
-PROBES = [
-    (PROBE_FOLDER, PROBE_SRC),
-    (PROBE_COMPAT_FOLDER, PROBE_COMPAT_SRC),
-    (PROBE_COMPAT_TABLE_FOLDER, PROBE_COMPAT_TABLE_SRC),
-]
+PROBES = [(PROBE_FOLDER, PROBE_SRC)]
 TOOL_SRC = ROOT / "Mod"
-TOOL_FOLDER = "ds_harness_luajit_puc"
+TOOL_FOLDER = "workshop-3444078585"
 CLUSTER = "DsHarnessPucDump"
-SHARD = "Master"
 
 TOKEN_MAIN = "[ds_luajit_env] main ok"
 TOKEN_WORLDGEN = "[ds_luajit_env] worldgen ok"
@@ -105,29 +86,6 @@ def mod_overrides() -> str:
     return "return {\n" + ",\n".join(entries) + ",\n}\n"
 
 
-def stage_plugin_faces(faces_src: Path, plugins_root: Path) -> None:
-    """Mirror the package Lua faces next to this build's plugin modules.
-
-    A real install keeps `Mod/plugins/<face>.lua` and
-    `Mod/plugins/plugin_*/{modinfo,modmain}.lua` beside the modules, and the
-    mod's plugin loader reads every face from that single native plugin root
-    (``GameInjector.DS_LUAJIT_plugin_root``) — a package without ``modinfo.lua``
-    is invisible to discovery, and a missing flat face is a hard load error.
-    The build tree only carries the modules, so the Lua faces are copied in.
-    Only ``.lua`` files are staged: the modules always come from this build.
-    """
-    plugins_root.mkdir(parents=True, exist_ok=True)
-    for face in sorted(faces_src.glob("*.lua")):
-        shutil.copyfile(face, plugins_root / face.name)
-    for package in sorted(p for p in faces_src.iterdir() if p.is_dir()):
-        for item in sorted(package.rglob("*.lua")):
-            if not item.is_file():
-                continue
-            target = plugins_root / package.name / item.relative_to(package)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(item, target)
-
-
 def _fmt_status(status: int | None) -> str:
     if status is None:
         return "running"
@@ -135,18 +93,18 @@ def _fmt_status(status: int | None) -> str:
 
 
 def run_round(
-    game_dir: Path,
-    persist_root: Path,
+    executor: DedicatedExecutor,
     inject_env: dict,
     timeout: float,
     label: str,
-) -> tuple[bool, DedicatedProc]:
+) -> bool:
     """One fresh save root: generate a world, wait for both probe markers."""
-    write_offline_cluster(persist_root, CLUSTER, SHARD)
+    persist_root = executor.persist_root
+    cluster_dir = executor.shard_log.parent.parent
     # pause_when_empty would freeze the simulation with nobody connected, and the
     # 30 s DoTaskInTime cleanup would never fire. This is the test's own temporary
     # cluster, so it is rewritten here.
-    cluster_ini = persist_root / "DoNotStarveTogether" / CLUSTER / "cluster.ini"
+    cluster_ini = cluster_dir / "cluster.ini"
     text = cluster_ini.read_text(encoding="utf-8")
     cluster_ini.write_text(
         text.replace("pause_when_empty = true", "pause_when_empty = false"), encoding="utf-8"
@@ -157,27 +115,11 @@ def run_round(
     # copy is harmless, a missing one silently disables mod registration (the
     # read failure prints nothing).
     overrides = mod_overrides()
-    for directory in (
-        persist_root / "DoNotStarveTogether" / CLUSTER,
-        persist_root / "DoNotStarveTogether",
-    ):
-        directory.mkdir(parents=True, exist_ok=True)
+    for directory in (cluster_dir, cluster_dir.parent):
         (directory / "modoverrides.lua").write_text(overrides, encoding="utf-8")
 
-    proc = DedicatedProc()
-    ok_main = False
-    ok_worldgen = False
-    ok_world = False
-    ok_cleared = False
-    try:
-        proc.start(
-            game_dir,
-            persist_root,
-            CLUSTER,
-            SHARD,
-            force_mods=";".join([TOOL_FOLDER] + [folder for folder, _ in PROBES]),
-            extra_env=inject_env,
-        )
+    force_mods = ";".join([TOOL_FOLDER] + [folder for folder, _ in PROBES])
+    with executor.server(force_mods=force_mods, extra_env=inject_env) as proc:
         # modmain runs long before worldgen, so a missing main marker is reported
         # early instead of burning the whole world-generation budget.
         ok_main = proc.logs.wait_any([TOKEN_MAIN], min(timeout, 120.0)) is not None
@@ -186,11 +128,14 @@ def run_round(
         # The cleanup runs 30 s of simulation time after sim post-init; 120 s of
         # wall clock covers world start plus that delay without hiding a stall.
         ok_cleared = proc.logs.wait_any([TOKEN_CLEARED], min(timeout, 120.0)) is not None
-    finally:
-        status = proc.stop()
+    status = proc.exit_code()
 
     refused = [pattern for pattern in REFUSAL_EVIDENCE if proc.logs.contains(pattern)]
     failures = [pattern for pattern in FAILURE_EVIDENCE if proc.logs.contains(pattern)]
+    for plugin in ("debug.profiler", "jit.tailcall", "jit.runtime"):
+        marker = f"[plugin] face failed id={plugin}"
+        if proc.logs.contains(marker):
+            failures.append(marker)
     missing_markers = []
     for folder, _ in PROBES:
         if not proc.logs.contains(f"{TOKEN_MAIN} {folder}"):
@@ -219,11 +164,10 @@ def run_round(
     if not ok_cleared:
         print(f"[harness] {label}: the 30 s source cleanup never ran "
               f"(world_ready={ok_world} main={ok_main} worldgen={ok_worldgen})")
-        ini = persist_root / "DoNotStarveTogether" / CLUSTER / "cluster.ini"
-        if ini.is_file():
-            for line in ini.read_text(encoding="utf-8").splitlines():
+        if cluster_ini.is_file():
+            for line in cluster_ini.read_text(encoding="utf-8").splitlines():
                 if "pause_when_empty" in line:
-                    print(f"[harness] {label}: {ini.name}: {line.strip()}")
+                    print(f"[harness] {label}: {cluster_ini.name}: {line.strip()}")
         ok = False
     if refused:
         print(f"[harness] {label}: refusal evidence present: {refused}")
@@ -237,7 +181,7 @@ def run_round(
     if not ok:
         print("[harness] --- log tail ---")
         print(tail(proc.logs.joined()))
-    return ok, proc
+    return ok
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -249,52 +193,30 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    game_dir = resolve_game_dir()
-    exe = find_server_exe(game_dir) if game_dir is not None else None
-    if game_dir is None or exe is None:
-        return skip_code("DST dedicated binary not found")
+    with dedicated_executor(CLUSTER) as executor:
+        injector = Path(args.injector).resolve()
+        core_vm = Path(args.core_vm).resolve()
+        if not injector.is_file():
+            print(f"[harness] FAIL: injector module missing: {injector}")
+            return 1
+        if not core_vm.is_file():
+            print(f"[harness] FAIL: core.vm module missing: {core_vm}")
+            return 1
+        # plugins/plugin_core_vm/<module> -> plugins
+        plugins_root = core_vm.parent.parent
+        if not plugins_root.is_dir():
+            print(f"[harness] FAIL: plugin root missing: {plugins_root}")
+            return 1
 
-    print(f"[harness] game_dir={game_dir}")
-    print(f"[harness] server_exe={exe}")
-
-    injector = Path(args.injector).resolve()
-    core_vm = Path(args.core_vm).resolve()
-    if not injector.is_file():
-        print(f"[harness] FAIL: injector module missing: {injector}")
-        return 1
-    if not core_vm.is_file():
-        print(f"[harness] FAIL: core.vm module missing: {core_vm}")
-        return 1
-    # plugins/plugin_core_vm/<module> -> plugins
-    plugins_root = core_vm.parent.parent
-    if not plugins_root.is_dir():
-        print(f"[harness] FAIL: plugin root missing: {plugins_root}")
-        return 1
-
-    if not stage_inject_shell(game_dir):
-        print("[harness] FAIL: injector shell/real module missing (game is present)")
-        return 1
-
-    stage_plugin_faces(TOOL_SRC / "plugins", plugins_root)
-    inject_env = {
-        "DS_LUAJIT_INJECTOR": str(injector),
-        "DS_LUAJIT_PLUGIN_DIR": str(plugins_root),
-    }
-    timeout = float(os.environ.get("DS_T_PUC_DUMP", "300"))
-    work = Path(tempfile.mkdtemp(prefix="ds_puc_dump_"))
-    round1 = work / "round1"
-
-    ok1 = False
-    try:
-        with contextlib.ExitStack() as stack:
-            for folder, src in PROBES:
-                stack.enter_context(injected_mod(game_dir, src, folder))
-            stack.enter_context(injected_mod(game_dir, TOOL_SRC, TOOL_FOLDER))
-            ok1, _ = run_round(game_dir, round1, inject_env, timeout, "round1")
-    finally:
-        if round1.exists():
-            remove_persist_tree(round1)
-        shutil.rmtree(work, ignore_errors=True)
+        inject_env = {
+            "DS_LUAJIT_INJECTOR": str(injector),
+            "DS_LUAJIT_PLUGIN_DIR": str(plugins_root),
+        }
+        timeout = float(os.environ.get("DS_T_PUC_DUMP", "300"))
+        for folder, src in PROBES:
+            executor.install_mod(src, folder)
+        executor.install_mod(TOOL_SRC, TOOL_FOLDER)
+        ok1 = run_round(executor, inject_env, timeout, "round1")
 
     if ok1:
         print(f"[harness] PASS: {TOKEN_MAIN} + {TOKEN_WORLDGEN} + cleanup, no policy record")
@@ -304,4 +226,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(map_exit(main(sys.argv[1:])))
+    sys.exit(run_dedicated_case(main, sys.argv[1:]))

@@ -6,6 +6,7 @@
 #include "game/InjectorFileHijack.hpp"
 #include "game/PrivateLuaRegistry.hpp"
 #include "game/GameLuaInternal.hpp"
+#include "injector/PluginStageDispatch.hpp"
 #include "DontStarveSignature.hpp"
 #include "CoreVmSignatures.hpp"
 #include "core/SignatureResolveApi.hpp"
@@ -37,7 +38,6 @@
 #include <frida-gum.h>
 
 using namespace std::literals;
-using ds::core_vm::detail::UseGameIO;
 using ds::core_vm::detail::replace_game_io_open;
 using ds::core_vm::detail::load_game_fn_io_open;
 using ds::core_vm::detail::CreateLuaStateForCurrentVm;
@@ -54,11 +54,7 @@ void hook_register_debug_getsize(void *addr);
 // valid under both the game Lua 5.1 and LuaJIT; injected from our luaL_openlibs path so both
 // VMs expose the same debug.getsize (原版一致性).
 void install_debug_getsize(lua_State *L);
-// Hand the environment over to this mod: binds GameInjector/GameLuaInjector into the mod env and
-// returns (root, real registry). Called from Lua (GameInjector.InitializeModEnvironment) before
-// the mod clears the real GLOBAL fields. The root is invisible to Lua by construction (LuaJIT
-// second registry / PUC holder upvalue), so no registry filter is installed.
-int initialize_mod_environment(lua_State *L);
+void initialize_lua_surface(GameLuaContext &ctx, lua_State *L);
 } // namespace ds::core_vm::detail
 
 struct LuaStackGuard {
@@ -158,49 +154,35 @@ struct GameLuaContextImpl : GameLuaContext {
         // up with the same debug.getsize (原版一致性). The engine's own register_debug_getsize
         // step stays hijacked above; this only adds the function to the debug table.
         ds::core_vm::detail::install_debug_getsize(L);
-         if (InjectorCtx::instance()->config.DisableReplaceLuaIO) {
-            spdlog::info("DISABLE_REPLACE_LUA_IO is set, skip replacing io module");
-        } else if (UseGameIO()) {
-            if (luaType != GameLuaType::game && luaopen_game_io) {
-                cleanup_lua_io_lib(L);
-                replace_game_io_open(*this, L);
-                assert(check_lua_io_lib(L));
-                spdlog::info("Replaced Lua io library with game io library");
-            }
-            // open io2 module
-            api._lua_pushcfunction(L, luaopen_io2);
-            api._lua_pushstring(L, "io2");
-            api._lua_call(L, 1, 0);
-            spdlog::info("Injector luaopen_io2");
+        if (luaType != GameLuaType::game) {
+            FAST_ASSUME(luaopen_game_io != nullptr);
+            cleanup_lua_io_lib(L);
+            replace_game_io_open(*this, L);
+            assert(check_lua_io_lib(L));
         }
+        api._lua_pushcfunction(L, luaopen_io2);
+        api._lua_pushstring(L, "io2");
+        api._lua_call(L, 1, 0);
 
-        // The native table must exist before the framework chunk runs: the framework captures it
-        // by reference in the event environment it builds, and this mod clears the real GLOBAL
-        // field while the game keeps booting. One table per state: luaopen_GameInjector
-        // allocates a fresh table on every call, so a second publish would orphan the reference
-        // the framework already captured.
-        api._lua_getglobal(L, "GameInjector");
-        const bool native_published = api._lua_istable(L, -1) != 0;
-        api._lua_pop(L, 1);
-        if (!native_published) {
-            int luaopen_GameInjector(lua_State *L);
-            api._lua_pushcfunction(L, luaopen_GameInjector);
-            api._lua_pushstring(L, "GameInjector");
-            api._lua_call(L, 1, 0);
-        }
-        // Deferred code reads the native table from the private root: the hand-off clears
-        // GLOBAL.GameInjector/GameLuaInjector right after binding them into the mod env.
+        ds::core_vm::detail::initialize_lua_surface(*this, L);
+        do_lua_env(*this, L, "GAME_INIT");
+        gameLuaInjectorFramework.init(*this, L);
+        ds::core_vm::detail::plugin_state_open(L);
         {
             const int top = api._lua_gettop(L);
             api.push_private_root(L);
-            api._lua_getglobal(L, "GameInjector");
-            FAST_ASSERT(api._lua_istable(L, -1) != 0);
-            api._lua_setfield(L, -2, "GameInjector");
+            api._lua_getfield(L, -1, GameLuaInjectorName);
+            if (api._lua_istable(L, -1)) {
+                api._lua_getfield(L, -1, "push_event");
+                api._lua_pushstring(L, "after_lua_bridge");
+                if (api._lua_pcall(L, 1, 0, 0) != 0) {
+                    const char *message = api._lua_tostring(L, -1);
+                    spdlog::error("after_lua_bridge push failed: {}", message ? message : "?");
+                    api._lua_pop(L, 1);
+                }
+            }
             api._lua_settop(L, top);
         }
-
-        do_lua_env(*this, L, "GAME_INIT");
-        gameLuaInjectorFramework.init(*this, L);
 
         if (InjectorConfig::instance()->enable_lua_debugger) {
             dontstarveinjector::lua_debugger_helper::initialize_lua_debugger();
@@ -349,6 +331,9 @@ struct GameLuaContextImpl : GameLuaContext {
         };
         HOOK_LUA_API(luaL_loadbuffer) + [](lua_State *L, const char *buff, size_t size, const char *name) {
             auto &ctx = *currentCtx;
+            if (name == "@scripts/worldgen_main.lua"sv) {
+                ctx.install_injector_file_hooks(L);
+            }
             if (name == "@scripts/main.lua"sv) {
                 ctx.install_injector_file_hooks(L);
                 int top = ctx->_lua_gettop(L);
@@ -358,7 +343,22 @@ struct GameLuaContextImpl : GameLuaContext {
                     return ctx->_luaL_loadbuffer(L, buff, size, name);
                 }
                 // Keep original chunk name; do not use new_buffer.c_str() as name.
-                return ctx->_luaL_loadbuffer(L, new_buffer.c_str(), new_buffer.size(), name);
+                const int status = ctx->_luaL_loadbuffer(L, new_buffer.c_str(), new_buffer.size(), name);
+                if (status != 0) {
+                    return status;
+                }
+                ctx->push_game_injector(L);
+                ctx->_lua_pushcclosure(L, +[](lua_State *state) -> int {
+                    auto &api = GetGameLuaContext().api;
+                    const int nargs = api._lua_gettop(state);
+                    api._lua_pushvalue(state, lua_upvalueindex(1));
+                    api._lua_insert(state, 1);
+                    api._lua_pushvalue(state, lua_upvalueindex(2));
+                    api._lua_insert(state, 2);
+                    api._lua_call(state, nargs + 1, LUA_MULTRET);
+                    return api._lua_gettop(state);
+                }, 2);
+                return 0;
             }
             return ctx->_luaL_loadbuffer(L, buff, size, name);
         };
@@ -368,7 +368,7 @@ struct GameLuaContextImpl : GameLuaContext {
         std::vector<const std::string *> hookTargets;
         hookTargets.reserve(exports.size());
         for (auto &[name, _]: exports) {
-            if (UseGameIO() && name == "luaopen_io"sv) {
+            if (name == "luaopen_io"sv) {
                 continue;
             }
             // Only APIs resolvable in the loaded LuaJIT module. Hook(null) AVs.

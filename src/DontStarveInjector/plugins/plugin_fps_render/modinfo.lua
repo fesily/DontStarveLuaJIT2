@@ -20,17 +20,15 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 50
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "fps.render"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative + AlwaysOn
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-
 -- Number options: host is_bool_on treats non-zero as on (default 60fps is enabled).
--- Native OptionRuleKind is AlwaysOn (identity gate skips AllOf/AnyOf key match).
 configuration_options = {
+    {
+        name = "EnableRenderFps",
+        label = translate({ en = "Enable render FPS plugin", zh = "启用渲染帧率插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "TargetRenderFPS",
         label = translate({ en = "Render FPS", zh = "渲染帧率" }),
@@ -53,10 +51,3 @@ configuration_options = {
         host_gate = true,
     },
 }
-
-when = function(ctx)
-    if ctx and ctx.is_windows == false then
-        return false
-    end
-    return true
-end

@@ -12,6 +12,7 @@ struct Entry {
     ds::plugin::GiType types[ds::plugin::kGiMaxTypes]{};
     uint8_t ntypes = 0;
     void *fn = nullptr;
+    ds_plugin_invoke_fn invoke = nullptr;
 };
 
 std::mutex g_mu;
@@ -21,7 +22,8 @@ std::vector<Entry> g_exports;
 
 namespace ds::plugin {
 
-bool register_game_injector_export(const char *name, const GiType *types, size_t ntypes, void *fn) {
+bool register_game_injector_export(const char *name, const GiType *types, size_t ntypes, void *fn,
+                                  ds_plugin_invoke_fn invoke) {
     if (!name || !name[0] || !fn || !types || ntypes < 1 || ntypes > kGiMaxTypes) {
         return false;
     }
@@ -39,9 +41,37 @@ bool register_game_injector_export(const char *name, const GiType *types, size_t
     ent.name = name;
     ent.ntypes = static_cast<uint8_t>(ntypes);
     ent.fn = fn;
+    ent.invoke = invoke;
     std::memcpy(ent.types, types, ntypes * sizeof(GiType));
     g_exports.push_back(std::move(ent));
     return true;
+}
+
+bool unregister_game_injector_export(const char *name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    std::lock_guard lock(g_mu);
+    for (auto it = g_exports.begin(); it != g_exports.end(); ++it) {
+        if (it->name == name) {
+            g_exports.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool game_injector_export_exists(const char *name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    std::lock_guard lock(g_mu);
+    for (const auto &e : g_exports) {
+        if (e.name == name) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int copy_game_injector_exports(GameInjectorExport *out, int max) {
@@ -56,6 +86,7 @@ int copy_game_injector_exports(GameInjectorExport *out, int max) {
         out[i].name = e.name.c_str();
         out[i].ntypes = e.ntypes;
         out[i].fn = e.fn;
+        out[i].invoke = e.invoke;
         std::memcpy(out[i].types, e.types, e.ntypes * sizeof(GiType));
     }
     return n;

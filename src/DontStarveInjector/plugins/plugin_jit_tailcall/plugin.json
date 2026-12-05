@@ -1,0 +1,8 @@
+{
+  "id": "jit.tailcall",
+  "lua": {
+    "entry": "modmain.lua",
+    "requires": ["vm.luajit"],
+    "provides": ["jit.tailcall.mod_metadata"]
+  }
+}

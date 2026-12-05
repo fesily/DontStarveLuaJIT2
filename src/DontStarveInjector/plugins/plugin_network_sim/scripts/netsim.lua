@@ -1,67 +1,28 @@
 -- netsim.lua
 -- Lua bridge for the native C++ network simulator (client-side only).
--- Bridge functions accessible via GameInjector sol2 table — no ffi/cdef needed.
-
--- The state hand-off clears GLOBAL.GameInjector; the package env carries the owning mod's
--- table, so prefer it and keep the GLOBAL read only for pre-hand-off hosts.
-local GameInjector = GameInjector
-if type(GameInjector) ~= "table" then
-    GameInjector = _G.GameInjector
-end
-if not GameInjector then return end
-if GameInjector.DS_LUAJIT_net_sim_enable == nil then return end
-
-local ffi_get_stats
-
-local jit_runtime = _G.jit
-if jit_runtime ~= nil then
-    local ok_ffi, ffi = pcall(require, "ffi")
-    local ok_loader, load_library_ex = pcall(require, "luavm.ffi_load")
-    if ok_ffi and ok_loader then
-        local ok_lib, lib = pcall(load_library_ex, "Injector")
-        if ok_lib and lib ~= nil then
-            ffi.cdef[[
-                typedef struct {
-                    bool enabled;
-                    uint32_t delay_ms;
-                    uint32_t jitter_ms;
-                    uint32_t loss_pct;
-                    uint64_t packets_total;
-                    uint64_t packets_delayed;
-                    uint64_t packets_dropped;
-                    uint64_t packets_released;
-                    uint32_t queue_depth;
-                } NetSimStats;
-
-                const NetSimStats* DS_LUAJIT_net_sim_get_stats(void);
-            ]]
-
-            ffi_get_stats = function()
-                return lib.DS_LUAJIT_net_sim_get_stats()
-            end
-        end
-    end
-end
+local ctx = ...
+local services = ctx.services
+local enable = services:get("DS_LUAJIT_net_sim_enable")
+local set = services:get("DS_LUAJIT_net_sim_set")
+local update = services:get("DS_LUAJIT_net_sim_update")
+local get_stats = services:get("DS_LUAJIT_net_sim_get_stats")
 
 local NetSim = {}
 
 function NetSim.Enable(on)
-    GameInjector.DS_LUAJIT_net_sim_enable(on)
+    enable(on)
 end
 
 function NetSim.Set(delay_ms, jitter_ms, loss_pct)
-    GameInjector.DS_LUAJIT_net_sim_set(delay_ms, jitter_ms, loss_pct)
+    set(delay_ms, jitter_ms, loss_pct)
 end
 
 function NetSim.Update()
-    GameInjector.DS_LUAJIT_net_sim_update()
+    update()
 end
 
 function NetSim.GetStats()
-    if ffi_get_stats ~= nil then
-        return ffi_get_stats()
-    end
-    return GameInjector.DS_LUAJIT_net_sim_get_stats()
+    return get_stats()
 end
 
 function NetSim.Simulate(delay_ms, jitter_ms, loss_pct)
@@ -80,7 +41,7 @@ engine.NetSim = NetSim
 AddSimPostInit(function()
     if not TheWorld or TheWorld.ismastersim then return end
     scheduler:ExecutePeriodic(0, function()
-        GameInjector.DS_LUAJIT_net_sim_update()
+        update()
     end)
 end)
 

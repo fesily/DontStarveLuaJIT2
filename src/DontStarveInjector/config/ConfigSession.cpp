@@ -1,13 +1,15 @@
 #include "config/InjectorHostConfig.hpp"
 #include "config/ConfigSession.hpp"
-#include "game_info.hpp"
 #include "config/sources/LuajitConfigFile.hpp"
 #include "config/CascadeEngine.hpp"
 #include "config/path/ConfigPaths.hpp"
+#include "config/path/ModFolderAliases.hpp"
 #include "config/ConfigSchema.hpp"
+#include "core/PluginPath.hpp"
+#include "util/PathText.hpp"
+#include "util/Unsafedata.hpp"
 
-#include <optional>
-#include <spdlog/spdlog.h>
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -27,14 +29,6 @@ static ds::config::CascadeContext build_cascade_context() {
     ctx.is_client = ictx->DontStarveInjectorIsClient;
     ctx.steam_account_id = ictx->steam_account_id;
 
-    const auto identity = ds::config::path::build_mod_identity();
-    ctx.modname = identity.modname;
-    ctx.modid = identity.modid;
-    ctx.aliases = identity.aliases;
-    if (const auto cfg = luajit_config::read_from_file(); cfg && !cfg->modmain_path.empty()) {
-        ctx.modmain_path = cfg->modmain_path;
-    }
-
     if (!ctx.is_client) {
         const auto ownerdir_value = ds::config::path::read_env_or_cmd_value("ownerdir");
         if (!ownerdir_value.empty()) {
@@ -43,6 +37,26 @@ static ds::config::CascadeContext build_cascade_context() {
             ctx.ownerdir_hint = std::to_string(ictx->steam_account_id);
         }
     }
+
+    const auto client_save = ctx.is_client
+        ? ds::config::path::GetClientSaveDirForAccount(ctx.steam_account_id)
+        : ds::config::path::GetClientSaveDirForOwner(ctx.ownerdir_hint.value_or(""));
+    if (const auto cfg = luajit_config::read_from_file(ds::unsafedata::config_path(client_save))) {
+        ctx.client_disable_jit_when_server = cfg->server_disable_luajit;
+    }
+
+    const auto module_dir = ds::plugin::injector_module_dir();
+    const auto parent = module_dir.parent_path().filename();
+    const auto folder = ds::util::path_to_utf8(module_dir.filename());
+    const auto &aliases = ds::config::path::kModFolderAliases;
+    if (parent == "mods" || parent == "322330" ||
+        std::ranges::find(aliases, folder) != aliases.end()) {
+        ctx.modmain_path = ds::util::path_to_utf8(module_dir / "modmain.lua");
+    }
+    auto identity = ds::config::path::build_mod_identity(ctx.modmain_path);
+    ctx.modname = std::move(identity.modname);
+    ctx.modid = std::move(identity.modid);
+    ctx.aliases = std::move(identity.aliases);
     return ctx;
 }
 
@@ -67,24 +81,13 @@ DS_INJECTOR_CXX_API const ResolvedConfig *ensure_resolved() {
     return current();
 }
 
-DS_INJECTOR_CXX_API void refresh_cascade_after_plugins(
-    const ds::plugin::ConfigSchemaRegistry &host_schema) {
-    auto &cascade = cascade_option_schema();
-    for (const auto *e : host_schema.all()) {
-        if (e == nullptr) {
-            continue;
-        }
-        // add() keeps the existing entry on a conflict. A VM-key conflict means
-        // plugin_core_vm's copy and the BuildCascadeSchema() seed diverged; the
-        // seeded entries win, so make that visible instead of silently dropping
-        // the plugin's definition.
-        if (!cascade.add(*e)) {
-            spdlog::warn("config: plugin schema '{}' differs from the cascade seed; keeping the seeded entry",
-                         e->key);
-        }
-    }
+DS_INJECTOR_CXX_API void refresh_cascade_for_plugins(
+    const ds::plugin::ConfigSchemaRegistry &schema) {
+    // The caller owns the whole schema (preset keys + every installed package's
+    // scalar rows), so the cascade resolves against exactly that set: no merge, no
+    // late re-add, and the same priority order as ConfigResolve.cpp.
     auto ctx = build_cascade_context();
-    g_resolved_config = ds::config::resolve(cascade, ctx);
+    g_resolved_config = ds::config::resolve(schema, ctx);
 }
 
 } // namespace ds::config

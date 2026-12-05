@@ -19,14 +19,6 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 60
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "save.fork"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative in C++ projection
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-
 configuration_options = {
     {
         name = "EnableForkSave",
@@ -42,14 +34,3 @@ configuration_options = {
         host_gate = true,
     },
 }
-
-when = function(ctx)
-    -- Called only by package Host, never by KnownModIndex.
-    if not ctx or not ctx.has_luajit then
-        return false
-    end
-    if ctx.is_client ~= nil then
-        return not ctx.is_client
-    end
-    return TheNet:IsDedicated()
-end

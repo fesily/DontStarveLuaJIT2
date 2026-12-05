@@ -12,6 +12,7 @@ set(SOURCES
         ${DONTSTARVEINJECTOR_UTIL_DIR}/module.cpp
         ${DONTSTARVEINJECTOR_UTIL_DIR}/lua51_object.cpp
         ${DONTSTARVEINJECTOR_UTIL_DIR}/PersistentString.cpp
+        ${DONTSTARVEINJECTOR_UTIL_DIR}/GamePaths.cpp
         ${DONTSTARVEINJECTOR_UTIL_DIR}/Unsafedata.cpp
         config/ConfigSession.cpp
         GameRuntimeApis.cpp
@@ -25,7 +26,6 @@ set(SOURCES
         core/SignatureManager.cpp
         core/InjectorSignatures.cpp
         core/InjectorProviderRegistration.cpp
-        core/PluginOptionRules.cpp
         config/ConfigSchema.cpp
         config/CascadeEngine.cpp
         config/ConfigResolve.cpp
@@ -38,15 +38,13 @@ set(SOURCES
         config/sources/ModOverridesSource.cpp
         config/sources/EnvOrCmdSource.cpp
         config/sources/SaveParse.cpp
-        core/RegisterBuiltinPlugins.cpp
         core/PluginConfigBridge.cpp
         core/DynamicPluginLoader.cpp
         core/PluginPath.cpp
-        core/PluginPendingUpdates.cpp
-        core/PluginProcessLock.cpp
         core/CoreVmBootstrap.cpp
-        core/PluginPackModinfo.cpp
-        core/ExternalPluginDiscovery.cpp
+        core/PluginModinfo.cpp
+        core/PluginPackages.cpp
+        core/ExternalPackFs.cpp
         core/EnabledDstMods.cpp
 )
 
@@ -75,6 +73,16 @@ find_package(spdlog CONFIG REQUIRED)
 find_package(range-v3 CONFIG REQUIRED)
 find_package(Tracy CONFIG REQUIRED)
 find_package(mimalloc CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+# POSIX preload stub: a MI_OVERRIDE=ON archive, kept separate from the
+# MI_OVERRIDE=OFF one the Windows CRT shim consumes. Linux links the archive
+# directly; macOS force-loads it so the __DATA,__interpose table is present.
+if (UNIX)
+    find_library(DS_MIMALLOC_OVERRIDE_LIBRARY NAMES mimalloc-override)
+    if (NOT DS_MIMALLOC_OVERRIDE_LIBRARY)
+        message(FATAL_ERROR "mimalloc-override static archive is required for the POSIX InjectorStub")
+    endif()
+endif ()
 find_package(Boost REQUIRED COMPONENTS pfr)
 find_package(slikenet CONFIG REQUIRED)
 # SLikeNet find_dependency(OpenSSL): vcpkg MODULE pins a single debug/lib
@@ -97,19 +105,19 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
 
 # PUC 5.1 dump service (DS: real Lua 5.1 string.dump for mods). Private static
 # library: it owns the second PUC 5.1 state per call, so the game VM never links a
-# PUC runtime and only ever sees the POD ABI in luajit/src/lua_ds_pucdump.h.
+# PUC runtime and only ever sees the POD ABI in 3rd/luajit/src/lua_ds_pucdump.h.
 add_library(ds_puc51_dump STATIC core/LuaPucDumpService.cpp)
 set_target_properties(ds_puc51_dump PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ds_puc51_dump PRIVATE
     # PUC 5.1 internal headers first: lobject.h/lstate.h/lundump.h must resolve to
-    # the src/lua51original tree, never to the LuaJIT one.
-    ${PROJECT_SOURCE_DIR}/src/lua51original/src
-    ${CMAKE_BINARY_DIR}/src/lua51original
+    # the 3rd/lua51original tree, never to the LuaJIT one.
+    ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
+    ${CMAKE_BINARY_DIR}/3rd/lua51original
     ${CMAKE_CURRENT_SOURCE_DIR}
     # ABI header only (lua_ds_pucdump.h); it defines no lua_* type. Kept PRIVATE:
-    # Injector compiles against src/lua51original and must not gain a LuaJIT
+    # Injector compiles against 3rd/lua51original and must not gain a LuaJIT
     # include path (it would resolve lualib.h/luaconf.h to the other VM).
-    ${PROJECT_SOURCE_DIR}/luajit/src
+    ${PROJECT_SOURCE_DIR}/3rd/luajit/src
 )
 target_compile_features(ds_puc51_dump PRIVATE cxx_std_23)
 if (NOT MSVC)
@@ -119,7 +127,7 @@ if (TARGET liblua_static)
     target_link_libraries(ds_puc51_dump PRIVATE liblua_static)
     add_dependencies(ds_puc51_dump liblua_static)
 else()
-    message(FATAL_ERROR "liblua_static (src/lua51original) required for ds_puc51_dump")
+    message(FATAL_ERROR "liblua_static (3rd/lua51original) required for ds_puc51_dump")
 endif ()
 
 add_library(Injector SHARED ${SOURCES})
@@ -153,6 +161,7 @@ set_target_properties(Injector PROPERTIES
 
 add_dependencies(Injector create_missfuncs)
 add_dependencies(Injector create_modinfo_hpp)
+target_include_directories(Injector PRIVATE ${CMAKE_BINARY_DIR})
 
 target_include_directories(Injector PRIVATE ${SOL2_INCLUDE_DIRS})
 target_include_directories(Injector PUBLIC ${FRIDA_GUM_INCLUDE_DIR})
@@ -192,15 +201,15 @@ target_link_libraries(Injector PRIVATE ds_signature_provider)
 target_include_directories(Injector PUBLIC ${FUNCTION_RELOCATION_INCLUDE_DIR})
 
 # L0 config cascade (save write-back + stock sol2) uses a dedicated PUC
-# Lua 5.1 VM (src/lua51original → liblua_static). Do NOT link game LuaJIT here:
+# Lua 5.1 VM (3rd/lua51original → liblua_static). Do NOT link game LuaJIT here:
 # core.vm owns the game VM; sol in GameLuaModule is GameDbg-specialized and lives
 # only in plugin_core_vm.
 #
-# Headers: PRIVATE lua51original so Injector TUs (sol cascade
+# Headers: PRIVATE 3rd/lua51original so Injector TUs (sol cascade
 # incomplete type) see stock lua.h — not LUAJIT_INCLUDE_DIR (that stays on core.vm).
 target_include_directories(Injector PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/lua51original/src
-    ${CMAKE_BINARY_DIR}/src/lua51original  # generated luaconf.h if needed
+    ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
+    ${CMAKE_BINARY_DIR}/3rd/lua51original  # generated luaconf.h if needed
 )
 # Prefer build-tree include for configured luaconf.h
 if (TARGET liblua_static)
@@ -213,7 +222,7 @@ if (TARGET liblua_static)
         target_link_options(Injector PRIVATE "-Wl,--exclude-libs,ALL")
     endif()
 else()
-    message(FATAL_ERROR "liblua_static (src/lua51original) required for L0 config cascade")
+    message(FATAL_ERROR "liblua_static (3rd/lua51original) required for L0 config cascade")
 endif()
 
 # Optional legacy switches: macros only — do not re-link game JIT into L0.
@@ -280,6 +289,21 @@ if (NOT WIN32)
     add_library(InjectorStub SHARED
         ${DONTSTARVEINJECTOR_ROOT}/loader/injector_stub.cpp)
     target_link_libraries(InjectorStub PRIVATE injector_bootstrap ${CMAKE_DL_LIBS})
+    if (UNIX)
+        # The stub is the preload object, so its allocator definitions must be
+        # the process-wide ones. Linux uses direct symbol definitions; macOS
+        # uses mimalloc's __DATA,__interpose table, which requires loading every
+        # object from the archive (-force_load) instead of --undefined=malloc.
+        target_link_libraries(InjectorStub PRIVATE Threads::Threads)
+        if (APPLE)
+            target_link_options(InjectorStub PRIVATE
+                "LINKER:-force_load,${DS_MIMALLOC_OVERRIDE_LIBRARY}")
+        else ()
+            target_link_libraries(InjectorStub PRIVATE
+                "${DS_MIMALLOC_OVERRIDE_LIBRARY}")
+            target_link_options(InjectorStub PRIVATE "LINKER:--undefined=malloc")
+        endif ()
+    endif ()
     target_include_directories(InjectorStub PRIVATE ${DONTSTARVEINJECTOR_ROOT})
     target_compile_features(InjectorStub PRIVATE cxx_std_23)
     set_target_properties(InjectorStub PROPERTIES
@@ -329,10 +353,55 @@ add_subdirectory(util)
 # shared helper and orchestrates add_subdirectory.
 #
 # Install / package policy:
-# - plugin package → plugins/<name>/  (DLL + optional modinfo/modmain/scripts)
+# - plugin package → plugins/<name>/  (DLL + modinfo/modmain/scripts)
 # - shared runtimes + lua51* + signatures → deps/
 # - Injector → Mod root (.); shell → bin64/<platform> under Mod
 # - GAME_INSTALL_PREFIX: shell only; never plugin packages into game bin64
+
+# Stage each target's manifest, options and Lua files next to its module.
+function(ds_stage_plugin_package name source_dir has_native)
+    set(_src_modinfo "${source_dir}/modinfo.lua")
+    if (NOT EXISTS "${_src_modinfo}")
+        message(FATAL_ERROR "package ${name}: missing ${_src_modinfo}")
+    endif ()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_src_modinfo}")
+
+    set(_stage_dir "$<TARGET_FILE_DIR:Injector>/plugins/${name}")
+    file(GENERATE OUTPUT "${_stage_dir}/modinfo.lua" INPUT "${_src_modinfo}")
+    install(FILES "${_stage_dir}/modinfo.lua"
+        DESTINATION plugins/${name}
+        COMPONENT plugins)
+
+    if (EXISTS "${source_dir}/plugin.json")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_dir}/plugin.json")
+        file(GENERATE OUTPUT "${_stage_dir}/plugin.json" INPUT "${source_dir}/plugin.json")
+        install(FILES "${_stage_dir}/plugin.json" DESTINATION plugins/${name} COMPONENT plugins)
+    else()
+        message(FATAL_ERROR "package ${name}: missing ${source_dir}/plugin.json")
+    endif ()
+
+    set(_src_modmain "${source_dir}/modmain.lua")
+    if (EXISTS "${_src_modmain}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_src_modmain}")
+        file(GENERATE OUTPUT "${_stage_dir}/modmain.lua" INPUT "${_src_modmain}")
+        install(FILES "${_stage_dir}/modmain.lua"
+            DESTINATION plugins/${name}
+            COMPONENT plugins)
+    elseif (NOT has_native)
+        message(FATAL_ERROR
+            "package ${name}: a Lua-only package needs ${_src_modmain} as its entry.")
+    endif ()
+
+    file(GLOB _pkg_scripts CONFIGURE_DEPENDS "${source_dir}/scripts/*.lua")
+    foreach(_script IN LISTS _pkg_scripts)
+        get_filename_component(_script_name "${_script}" NAME)
+        file(GENERATE OUTPUT "${_stage_dir}/scripts/${_script_name}" INPUT "${_script}")
+        install(FILES "${_stage_dir}/scripts/${_script_name}"
+            DESTINATION plugins/${name}/scripts
+            COMPONENT plugins)
+    endforeach ()
+endfunction()
+
 function(ds_add_dynamic_plugin name)
     add_library(${name} MODULE ${ARGN})
     # Plugin dir (CMAKE_CURRENT_SOURCE_DIR when called from plugins/<name>/)
@@ -340,7 +409,8 @@ function(ds_add_dynamic_plugin name)
     target_include_directories(${name} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${DONTSTARVEINJECTOR_ROOT}
-        ${DONTSTARVEINJECTOR_UTIL_DIR})
+        ${DONTSTARVEINJECTOR_UTIL_DIR}
+        ${PROJECT_SOURCE_DIR}/src/SignatureProvider)
     target_compile_features(${name} PRIVATE cxx_std_23)
     target_link_libraries(${name} PRIVATE Injector)
     # Multi-config generators (Ninja Multi-Config / VS) need per-config props;
@@ -378,33 +448,20 @@ function(ds_add_dynamic_plugin name)
         LIBRARY DESTINATION plugins/${name} COMPONENT plugins
         ARCHIVE DESTINATION plugins/${name} COMPONENT plugins)
 
-    # Package Lua (optional files present in the plugin source dir)
-    set(_pkg_lua_files "")
-    foreach(_f IN ITEMS modinfo.lua modmain.lua)
-        if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_f}")
-            list(APPEND _pkg_lua_files "${CMAKE_CURRENT_SOURCE_DIR}/${_f}")
-        endif()
-    endforeach()
-    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts")
-        install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-            DESTINATION plugins/${name}
-            COMPONENT plugins
-            FILES_MATCHING PATTERN "*.lua")
-    endif()
-    if (_pkg_lua_files)
-        install(FILES ${_pkg_lua_files}
-            DESTINATION plugins/${name}
-            COMPONENT plugins)
-    endif()
+    # Manifest + Lua face, staged next to the module (see ds_stage_plugin_package).
+    ds_stage_plugin_package(${name} "${CMAKE_CURRENT_SOURCE_DIR}" TRUE)
 endfunction()
 
+
+# Lua-only packages: no module, same package layout/staging/install rules.
+add_subdirectory(plugins/plugin_jit_tailcall)
+add_subdirectory(plugins/plugin_jit_runtime)
 
 # Always-on / cross-platform plugins. Gum only for plugins that call gum/cs.
 add_subdirectory(plugins/plugin_dummy)
 add_subdirectory(plugins/plugin_save_fork)
 add_subdirectory(plugins/plugin_core_vm)
 target_link_libraries(plugin_core_vm PRIVATE Frida::Gum)
-add_subdirectory(plugins/plugin_manager)
 
 # Gum plugins link Frida::Gum shared directly (no Injector re-export; selective).
 # Stage layout is platform-agnostic (3rd/frida-gum/<plat>/lib + Frida::Gum).
@@ -416,28 +473,32 @@ if (TARGET Frida::Gum AND FRIDA_GUM_RUNTIME AND EXISTS "${FRIDA_GUM_RUNTIME}")
 endif()
 
 if (_ds_gum_stage_ok)
-    # Cross-platform gum plugins (Linux/macOS often stub until signatures land).
-    add_subdirectory(plugins/plugin_network_rpc)
-    add_subdirectory(plugins/plugin_network_stats)
-    add_subdirectory(plugins/plugin_network_sim)
-    add_subdirectory(plugins/plugin_sim_lagcomp)
     add_subdirectory(plugins/plugin_debug_profiler)
-    add_subdirectory(plugins/plugin_fps_render)
-    add_subdirectory(plugins/plugin_network_tick)
-    set(_ds_gum_plugins
-            plugin_network_rpc
-            plugin_network_stats
-            plugin_network_sim
-            plugin_sim_lagcomp
-            plugin_debug_profiler
-            plugin_fps_render
-            plugin_network_tick)
-    # render.vbpool / render.angle / render.shadow need ANGLE stage (3rd/angle/win64) + GLES headers.
+    set(_ds_gum_plugins plugin_debug_profiler)
+    if ((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        add_subdirectory(plugins/plugin_network_stats)
+        list(APPEND _ds_gum_plugins plugin_network_stats)
+    endif()
+    # Windows-only packages: their whole implementation (and therefore every export the
+    # module registers) lives inside `#ifdef _WIN32`, so off Windows the module would
+    # reference symbols it never defines. The platform is expressed by what is built,
+    # not by a manifest gate.
+    #   network.sim / sim.lagcomp   - Win engine addresses (ReliabilityLayer, entity walk)
+    #   render.vbpool/angle/shadow  - ANGLE stage (3rd/angle/win64) + GLES headers
     if (WIN32)
+        add_subdirectory(plugins/plugin_fps_render)
+        add_subdirectory(plugins/plugin_network_tick)
+        add_subdirectory(plugins/plugin_network_rpc)
+        add_subdirectory(plugins/plugin_network_entity)
+        add_subdirectory(plugins/plugin_network_sim)
+        add_subdirectory(plugins/plugin_sim_lagcomp)
         add_subdirectory(plugins/plugin_render_vbpool)
         add_subdirectory(plugins/plugin_render_angle)
         add_subdirectory(plugins/plugin_render_shadow)
-        list(APPEND _ds_gum_plugins plugin_render_vbpool plugin_render_angle plugin_render_shadow)
+        list(APPEND _ds_gum_plugins plugin_fps_render plugin_network_tick plugin_network_rpc
+                plugin_network_sim plugin_sim_lagcomp plugin_render_vbpool plugin_render_angle
+                plugin_render_shadow)
     endif()
     foreach(_ds_gum_plugin IN LISTS _ds_gum_plugins)
         target_link_libraries(${_ds_gum_plugin} PRIVATE Frida::Gum)
@@ -445,7 +506,7 @@ if (_ds_gum_stage_ok)
     unset(_ds_gum_plugins)
 else()
     message(WARNING
-        "Skipping gum-using dynamic plugins (network.rpc / network.sim / sim.lagcomp / render.vbpool / render.angle / debug.profiler / fps.render / network.tick): "
+        "Skipping gum-using dynamic plugins (network.rpc / network.stats / debug.profiler / fps.render / network.tick, plus the Windows-only network.sim / sim.lagcomp / render.*): "
         "shared gum stage not available (need 3rd/frida-gum/<plat> lib + Frida::Gum). "
         "Run tools/setup_frida_gum.py, then reconfigure.")
 endif()
@@ -574,7 +635,6 @@ set(_ds_mod_deps_seed_targets Injector)
 foreach(_ds_seed_plugin IN ITEMS
         plugin_core_vm
         plugin_debug_profiler
-        plugin_manager
         plugin_fps_render
         plugin_network_tick
         plugin_network_rpc

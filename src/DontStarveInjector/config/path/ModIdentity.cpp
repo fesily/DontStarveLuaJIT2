@@ -1,7 +1,6 @@
 #include "ModIdentity.hpp"
 
 #include "config/path/ModFolderAliases.hpp"
-#include "config/sources/LuajitConfigFile.hpp"
 #include "util/PathText.hpp"
 
 #include <algorithm>
@@ -64,23 +63,16 @@ std::string resolve_modid_from_modname(std::string_view modname) {
 
 } // namespace
 
-ResolvedModIdentity build_mod_identity() {
+ResolvedModIdentity build_mod_identity(std::string_view modmain_path) {
     ResolvedModIdentity identity;
     identity.canonical_modname = std::string{kPrimaryWorkshopModName};
     identity.modname = identity.canonical_modname;
     identity.modid = resolve_modid_from_modname(identity.modname);
 
-    if (auto config = luajit_config::read_from_file(); config) {
-        if (!config->modmain_path.empty()) {
-            const auto canonical_from_modmain_path =
-                resolve_canonical_modname_from_modmain_path(config->modmain_path);
-            if (!canonical_from_modmain_path.empty()) {
-                identity.canonical_modname = canonical_from_modmain_path;
-                identity.modname = canonical_from_modmain_path;
-                identity.modid = resolve_modid_from_modname(identity.modname);
-                add_alias_variants(identity.aliases, canonical_from_modmain_path);
-            }
-        }
+    if (auto name = resolve_canonical_modname_from_modmain_path(modmain_path); !name.empty()) {
+        identity.canonical_modname = name;
+        identity.modname = std::move(name);
+        identity.modid = resolve_modid_from_modname(identity.modname);
         add_alias_variants(identity.aliases, identity.modname);
         add_alias_variants(identity.aliases, identity.modid);
     }

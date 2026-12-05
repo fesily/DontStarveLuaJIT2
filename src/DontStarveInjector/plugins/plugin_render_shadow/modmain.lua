@@ -1,13 +1,13 @@
 -- plugins/plugin_render_shadow/modmain.lua
 -- Lua only pushes TheWorld.state. Native Evaluate is the sun formula.
 
-local injector = GameInjector
+local ctx = ...
+if not ctx.is_client then
+    return
+end
 
 local function export(name)
-    if injector and injector[name] then
-        return injector[name]
-    end
-    return _G[name]
+    return ctx.services:get(name)
 end
 
 local sun_enabled = false

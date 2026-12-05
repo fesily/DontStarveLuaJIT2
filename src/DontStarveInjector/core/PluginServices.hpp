@@ -1,7 +1,7 @@
 #pragma once
 // Process-wide named service table (plugin discovery).
-// Preferred API (auto schema from Fn):
-//   host->register_service("name", &fn);
+// Host-side publication and typed lookup:
+//   ds::plugin::register_service("name", &fn);
 //   auto *fn = ds::plugin::request_service<decltype(&fn)>("name");
 // Presence-only: lookup_service(name).
 
@@ -16,6 +16,8 @@
 namespace ds::plugin {
 
 bool register_service(std::string_view name, const GiType *types, size_t ntypes, void *fn);
+// Registry cleanup for tests.
+bool unregister_service(std::string_view name);
 void *lookup_service(std::string_view name);
 void *lookup_service_typed(std::string_view name, const GiType *types, size_t ntypes);
 

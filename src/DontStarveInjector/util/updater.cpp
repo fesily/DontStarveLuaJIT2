@@ -9,9 +9,11 @@
 #include <string>
 #include "platform.hpp"
 #include "config/InjectorHostConfig.hpp"
+#include "config/path/ConfigPaths.hpp"
 #include "PersistentString.hpp"
 #include "config/sources/LuajitConfigFile.hpp"
 #include "util/PathText.hpp"
+#include "util/Unsafedata.hpp"
 
 using namespace std::literals;
 
@@ -226,7 +228,9 @@ std::optional<std::filesystem::path> getModindexPath()
 #endif
 
 const std::optional<luajit_config>& getLuajitConfig() {
-    static auto config = luajit_config::read_from_file();
+    static auto config = luajit_config::read_from_file(
+        ds::unsafedata::config_path(ds::config::path::GetClientSaveDirForAccount(
+            InjectorCtx::instance()->steam_account_id)));
     return config;
 }
 

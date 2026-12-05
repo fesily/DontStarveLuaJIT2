@@ -1,0 +1,4 @@
+{
+  "id": "debug.dummy",
+  "native": { "entry": "plugin_dummy" }
+}

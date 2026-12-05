@@ -18,18 +18,16 @@ server_only_mod = false
 all_clients_require_mod = false
 
 -- Optional engine
-priority = 50
-
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "render.shadow"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative + AlwaysOn
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
--- Native OptionRuleKind is AlwaysOn; no host_gate (widgets display-only).
+priority = 35
 
 configuration_options = {
+    {
+        name = "EnableShadowNative",
+        label = translate({ en = "Enable shadow plugin", zh = "启用阴影插件" }),
+        options = toggle,
+        default = true,
+        require_restart = true,
+    },
     {
         name = "ShadowSunDrive",
         label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
@@ -78,10 +76,3 @@ configuration_options = {
         default = "north",
     },
 }
-
-when = function(ctx)
-    if ctx and ctx.is_windows == false then
-        return false
-    end
-    return true
-end

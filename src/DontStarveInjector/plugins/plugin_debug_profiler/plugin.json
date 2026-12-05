@@ -1,0 +1,25 @@
+{
+  "id": "debug.profiler",
+  "native": {
+    "entry": "plugin_debug_profiler",
+    "enabled_by": "EnableProfilerNative",
+    "requires": ["ds_core_vm_get_game_lua_context", "ds_register_lua_event_listener"],
+    "provides": [
+      "lj_gc_fullgc_external",
+      { "id": "DS_LUAJIT_disable_fullgc", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_replace_profiler_api", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_enable_tracy", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_enable_framegc", "expose_to_lua": true }
+    ]
+  },
+  "lua": {
+    "entry": "modmain.lua",
+    "requires": [
+      "vm.luajit",
+      "DS_LUAJIT_disable_fullgc",
+      "DS_LUAJIT_replace_profiler_api",
+      "DS_LUAJIT_enable_tracy",
+      "DS_LUAJIT_enable_framegc"
+    ]
+  }
+}

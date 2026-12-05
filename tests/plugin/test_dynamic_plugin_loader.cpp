@@ -1,224 +1,162 @@
 #include "core/DynamicPluginLoader.hpp"
-#include "core/PluginHost.hpp"
+#include "core/PluginPackages.hpp"
+#include "core/PluginPath.hpp"
+#include "core/PluginServices.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <string>
 #include <doctest/doctest.h>
 
 using namespace ds::plugin;
 namespace fs = std::filesystem;
 
-static fs::path temp_dir(const char *name) {
-    auto d = fs::temp_directory_path() / name;
-    std::error_code ec;
-    fs::remove_all(d, ec);
-    fs::create_directories(d);
-    return d;
+namespace {
+
+#ifdef _WIN32
+constexpr auto kExtension = ".dll";
+#elif defined(__APPLE__)
+constexpr auto kExtension = ".so";
+#else
+constexpr auto kExtension = ".so";
+#endif
+
+void set_env(const char *key, const char *value) {
+#ifdef _WIN32
+    _putenv_s(key, value);
+#else
+    if (*value) {
+        setenv(key, value, 1);
+    } else {
+        unsetenv(key);
+    }
+#endif
 }
 
-// Removes the scratch tree even when an assertion unwinds the case.
-struct TempDirGuard {
-    fs::path dir;
-    explicit TempDirGuard(const fs::path &d) : dir(d) {}
-    ~TempDirGuard() {
+struct Fixture {
+    const char *id = "fixture.sdk";
+    const char *stem = "plugin_sdk";
+    fs::path root;
+    PluginHost host;
+    DynamicPluginLoader loader;
+
+    explicit Fixture(const char *name) : root(fs::temp_directory_path() / name) {
+        fs::remove_all(root);
+        fs::create_directories(root / stem);
+        set_env("DS_LUAJIT_PLUGIN_DIR", root.string().c_str());
+    }
+
+    ~Fixture() {
+        set_env("DS_LUAJIT_PLUGIN_DIR", "");
+        set_env("DS_TEST_PLUGIN_SDK_START", "");
         std::error_code ec;
-        fs::remove_all(dir, ec);
+        fs::remove_all(root, ec);
+    }
+
+    PluginPackageSpec package(const char *module_name = "loader_sdk", bool packaged = false) const {
+        const auto dir = root / stem;
+        const auto fixture = fs::path(injector_module_dir()) / "loader_fixtures" /
+                             (std::string{module_name} + kExtension);
+        const auto module = dir / (std::string{stem} + kExtension + (packaged ? ".pkg" : ""));
+        fs::copy_file(fixture, module);
+        std::ofstream(dir / "modinfo.lua") << R"(
+            version = "1"
+            configuration_options = {
+                {name = "EnableProbe", default = true, options = {
+                    {description = "On", data = true},
+                    {description = "Off", data = false},
+                }}
+            }
+        )";
+        std::ofstream(dir / "plugin.json") << R"({
+            "id": "fixture.sdk",
+            "native": {
+                "entry": "plugin_sdk",
+                "enabled_by": "EnableProbe",
+                "provides": [{"id": "fixture.sdk.answer", "expose_to_lua": true}]
+            }
+        })";
+        const auto scan = scan_builtin_plugin_packages();
+        if (!scan.rejected.empty()) {
+            INFO(scan.rejected.front());
+            REQUIRE(scan.rejected.empty());
+        }
+        REQUIRE(scan.rejected.empty());
+        REQUIRE_EQ(scan.packages.size(), 1);
+        const auto &candidate = scan.packages.front();
+        PluginPackageSpec spec;
+        spec.info = candidate.info;
+        spec.root = candidate.root;
+        spec.stem = candidate.stem;
+        spec.module = candidate.module;
+        spec.config["EnableProbe"] = candidate.info.configuration.front().default_value;
+        return spec;
+    }
+
+    LoadResult start() {
+        return host.activate_native(true, [&](const auto &spec, auto &error) {
+            return loader.load_module_path(host, spec, &error);
+        });
     }
 };
 
-TEST_CASE("test_dynamic_plugin_loader/empty_dir") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_empty");
-    TempDirGuard guard{dir};
-    auto r = loader.load_directory(host, dir);
-    REQUIRE(r.loaded_modules.empty());
-    REQUIRE(r.skipped.empty());
+} // namespace
+
+TEST_CASE("test_dynamic_plugin_loader/sdk_publishes_only_on_success") {
+    Fixture fixture("ds_loader_sdk");
+    auto spec = fixture.package();
+    REQUIRE(fixture.host.register_package(spec));
+    REQUIRE(fixture.loader.load_module_path(fixture.host, spec));
+    CHECK(lookup_service("fixture.sdk.answer") == nullptr);
+    CHECK_FALSE(game_injector_export_exists("fixture.sdk.answer"));
+    REQUIRE(fixture.start().ok);
+    const auto answer = request_service<int (*)()>("fixture.sdk.answer");
+    REQUIRE(answer);
+    CHECK_EQ(answer(), 42);
+    CHECK(request_service<double (*)()>("fixture.sdk.answer") == nullptr);
+    CHECK(game_injector_export_exists("fixture.sdk.answer"));
+    CHECK(unregister_service("fixture.sdk.answer"));
+    CHECK(unregister_game_injector_export("fixture.sdk.answer"));
 }
 
-TEST_CASE("test_dynamic_plugin_loader/non_plugin_file_ignored") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_noise");
-    TempDirGuard guard{dir};
-    std::ofstream(dir / "readme.txt") << "x";
-    auto r = loader.load_directory(host, dir);
-    REQUIRE(r.loaded_modules.empty());
+TEST_CASE("test_dynamic_plugin_loader/sdk_failure_does_not_publish") {
+    Fixture fixture("ds_loader_sdk_fail");
+    REQUIRE(fixture.host.register_package(fixture.package()));
+    set_env("DS_TEST_PLUGIN_SDK_START", "failed");
+    CHECK_FALSE(fixture.start().ok);
+    CHECK(lookup_service("fixture.sdk.answer") == nullptr);
+    CHECK_FALSE(game_injector_export_exists("fixture.sdk.answer"));
 }
 
-TEST_CASE("test_dynamic_plugin_loader/flat_module_ignored") {
-    // Flat plugin modules are unsupported: never attempted, and never reported as a load
-    // failure (they are simply not candidates). Files must live in plugins/<stem>/.
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_flat");
-    TempDirGuard guard{dir};
-#if defined(_WIN32)
-    auto bad = dir / "plugin_notalib.dll";
-#else
-    auto bad = dir / "plugin_notalib.so";
-#endif
-    std::ofstream(bad, std::ios::binary) << "not a pe/elf";
-    auto r = loader.load_directory(host, dir);
-    REQUIRE(r.loaded_modules.empty());
-    REQUIRE(r.skipped.empty());
+TEST_CASE("test_dynamic_plugin_loader/sdk_rejects_legacy_abi") {
+    Fixture fixture("ds_loader_sdk_old");
+    const auto spec = fixture.package("loader_abi_current");
+    REQUIRE(fixture.host.register_package(spec));
+    std::string reason;
+    CHECK_FALSE(fixture.loader.load_module_path(fixture.host, spec, &reason));
+    CHECK_EQ(reason, "abi_mismatch");
 }
 
-TEST_CASE("test_dynamic_plugin_loader/package_subdir_bad_library_skipped") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_pkg");
-    TempDirGuard guard{dir};
-    auto pkg = dir / "plugin_notalib";
-    fs::create_directories(pkg);
-#if defined(_WIN32)
-    auto bad = pkg / "plugin_notalib.dll";
-#else
-    auto bad = pkg / "plugin_notalib.so";
-#endif
-    std::ofstream(bad, std::ios::binary) << "not a pe/elf";
-    std::ofstream(pkg / "modinfo.lua") << "name='x'\n";
-    auto r = loader.load_directory(host, dir);
-    REQUIRE(r.loaded_modules.empty());
-    REQUIRE_FALSE(r.skipped.empty());
+TEST_CASE("test_dynamic_plugin_loader/sdk_partial_exits") {
+    Fixture fixture("ds_loader_sdk_partial");
+    REQUIRE(fixture.host.register_package(fixture.package()));
+    set_env("DS_TEST_PLUGIN_SDK_START", "partial");
+    (void)fixture.start();
+    FAIL("host did not exit after partial initialization");
 }
 
-
-// Workshop layout: the item ships "<module>.pkg" only. The candidate must be materialized
-// (canonical name) before the load attempt — the loader never opens the twin itself.
-TEST_CASE("test_dynamic_plugin_loader/packaged_twin_materialized_before_load") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_twin");
-    TempDirGuard guard{dir};
-#if defined(_WIN32)
-    const char *ext = ".dll";
-#else
-    const char *ext = ".so";
-#endif
-    auto pkg = dir / "plugin_pkgonly";
-    fs::create_directories(pkg);
-    const auto canonical = pkg / (std::string("plugin_pkgonly") + ext);
-    std::ofstream(canonical.string() + ".pkg", std::ios::binary) << "not a pe/elf";
-    REQUIRE_FALSE(fs::exists(canonical));
-
-    auto r = loader.load_directory(host, dir);
-    REQUIRE(fs::exists(canonical));      // materialized from the twin
-    REQUIRE(r.loaded_modules.empty());   // garbage payload: attempted and refused
-    REQUIRE_FALSE(r.skipped.empty());
-}
-
-// A stale canonical must not shadow a replaced twin: the replacement is compared and
-// materialized before the load attempt instead of mapping the previous build's derivative.
-TEST_CASE("test_dynamic_plugin_loader/packaged_twin_refreshes_stale_canonical") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_twin_stale");
-    TempDirGuard guard{dir};
-#if defined(_WIN32)
-    const char *ext = ".dll";
-#else
-    const char *ext = ".so";
-#endif
-    auto pkg = dir / "plugin_pkgswap";
-    fs::create_directories(pkg);
-    const auto canonical = pkg / (std::string("plugin_pkgswap") + ext);
-    std::ofstream(canonical, std::ios::binary) << "stale derivative";
-    std::ofstream(canonical.string() + ".pkg", std::ios::binary) << "replaced item payload";
-
-    auto r = loader.load_directory(host, dir);
-    std::ifstream in(canonical, std::ios::binary);
-    const std::string materialized((std::istreambuf_iterator<char>(in)),
-                                   std::istreambuf_iterator<char>());
-    REQUIRE_EQ(materialized, "replaced item payload");
-    REQUIRE(r.loaded_modules.empty()); // garbage payload: attempted and refused
-    REQUIRE_FALSE(r.skipped.empty());
-}
-
-// Package dir + flat module for one stem: the flat copy is not a candidate at all, so
-// only the package copy is attempted (one stemming from the folder layout only).
-TEST_CASE("test_dynamic_plugin_loader/flat_ignored_beside_package") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto dir = temp_dir("ds_plugin_loader_pref");
-    TempDirGuard guard{dir};
-#if defined(_WIN32)
-    const char *ext = ".dll";
-#else
-    const char *ext = ".so";
-#endif
-    auto pkg = dir / "plugin_notalib";
-    fs::create_directories(pkg);
-    std::ofstream(pkg / (std::string("plugin_notalib") + ext), std::ios::binary) << "not a pe/elf";
-    std::ofstream(dir / (std::string("plugin_notalib") + ext), std::ios::binary) << "not a pe/elf";
-
-    auto r = loader.load_directory(host, dir);
-    REQUIRE(r.loaded_modules.empty());
-    const std::string flat = (dir / (std::string("plugin_notalib") + ext)).string();
-    const std::string packaged = (pkg / (std::string("plugin_notalib") + ext)).string();
-    bool package_attempted = false;
-    for (const auto &entry : r.skipped) {
-        if (entry.find(flat) != std::string::npos) {
-            FAIL("flat module must never be attempted");
-        }
-        if (entry.find(packaged) != std::string::npos) {
-            package_attempted = true;
-        }
+TEST_CASE("test_dynamic_plugin_loader/mapping_requires_gate_and_dependencies") {
+    Fixture fixture("ds_loader_sdk_unmapped");
+    auto spec = fixture.package("loader_sdk", true);
+    auto canonical = spec.module;
+    canonical.replace_extension();
+    SUBCASE("native option disabled") {
+        spec.config["EnableProbe"].b = false;
     }
-    REQUIRE(package_attempted);
-}
-
-// Two plugins roots can carry the same package (mod-local tree + the
-// injector_module_dir() migration fallback). Initializing the second copy
-// re-registers the plugin's services; the loader must handle one copy per stem,
-// first root wins, and still pick up stems the first root did not have.
-TEST_CASE("test_dynamic_plugin_loader/duplicate_stem_across_roots") {
-    PluginHost host;
-    DynamicPluginLoader loader;
-    auto root1 = temp_dir("ds_plugin_loader_root1");
-    TempDirGuard guard1{root1};
-    auto root2 = temp_dir("ds_plugin_loader_root2");
-    TempDirGuard guard2{root2};
-#if defined(_WIN32)
-    const char *ext = ".dll";
-#else
-    const char *ext = ".so";
-#endif
-    auto make_pkg = [ext](const fs::path &root, const char *stem) {
-        auto pkg = root / stem;
-        fs::create_directories(pkg);
-        std::ofstream(pkg / (std::string(stem) + ext), std::ios::binary) << "not a pe/elf";
-    };
-    make_pkg(root1, "plugin_dupe");
-    make_pkg(root2, "plugin_dupe");
-    make_pkg(root2, "plugin_only2");
-
-    auto r1 = loader.load_directory(host, root1);
-    REQUIRE(r1.loaded_modules.empty());
-    REQUIRE_FALSE(r1.skipped.empty()); // garbage payload: attempted and refused
-
-    auto r2 = loader.load_directory(host, root2);
-    REQUIRE(r2.loaded_modules.empty());
-    const std::string dupe2 = (root2 / "plugin_dupe" / (std::string("plugin_dupe") + ext)).string();
-    const std::string only2 = (root2 / "plugin_only2" / (std::string("plugin_only2") + ext)).string();
-    bool dupe_skipped = false;
-    bool only2_attempted = false;
-    for (const auto &entry : r2.skipped) {
-        if (entry.find(dupe2) != std::string::npos) {
-            REQUIRE_NE(entry.find("duplicate_stem"), std::string::npos);
-            dupe_skipped = true;
-        }
-        if (entry.find(only2) != std::string::npos) {
-            REQUIRE_EQ(entry.find("duplicate_stem"), std::string::npos);
-            only2_attempted = true;
-        }
+    SUBCASE("required service missing") {
+        spec.info.native->requires_services = {"fixture.missing"};
     }
-    REQUIRE(dupe_skipped);
-    REQUIRE(only2_attempted);
+    REQUIRE(fixture.host.register_package(std::move(spec)));
+    CHECK(fixture.start().loaded_order.empty());
+    CHECK_FALSE(fs::exists(canonical));
 }
-
-// Real plugin_dummy load is skipped here: MODULE imports Injector.dll
-// (and its transitive deps). Under Inject() Injector is already mapped so
-// LoadLibrary binds cleanly; a bare unit EXE cannot satisfy that graph.

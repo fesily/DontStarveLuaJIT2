@@ -16,12 +16,22 @@ bool is_nil_object(const sol::object &object) {
     return !object.valid() || object.get_type() == sol::type::lua_nil;
 }
 
+// What the mod's own Lua sees: `modutil.lua:GetModConfigData` without
+// `get_local_config` resolves saved_server, then saved, then default.
+// `saved_client` is the player's private value for a server-hosted mod and wins
+// only when the caller asks for the local config, which no caller here does.
+// Reading it first made the native side disagree with the mod's Lua whenever
+// the two diverged (a stale saved_client silently drove the opposite option).
 sol::object get_saved_value(const sol::table &option) {
-    auto saved_client = option["saved_client"].get<sol::object>();
-    if (!is_nil_object(saved_client)) {
-        return saved_client;
+    auto saved_server = option["saved_server"].get<sol::object>();
+    if (!is_nil_object(saved_server)) {
+        return saved_server;
     }
-    return option["saved"].get<sol::object>();
+    auto saved = option["saved"].get<sol::object>();
+    if (!is_nil_object(saved)) {
+        return saved;
+    }
+    return option["saved_client"].get<sol::object>();
 }
 
 bool try_coerce_saved_value(const sol::object &raw, const ds::plugin::OptionSchemaEntry &schema,

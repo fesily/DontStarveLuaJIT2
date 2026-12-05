@@ -1,0 +1,9 @@
+{
+  "id": "network.stats",
+  "native": {
+    "entry": "plugin_network_stats",
+    "enabled_by": "EnableClientPing",
+    "provides": [{ "id": "DS_LUAJIT_net_client_ping", "expose_to_lua": true }]
+  },
+  "lua": { "entry": "modmain.lua", "requires": ["DS_LUAJIT_net_client_ping"] }
+}

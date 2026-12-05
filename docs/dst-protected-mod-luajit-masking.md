@@ -1,5 +1,7 @@
 # DST 受保护 Mod 在 LuaJIT 下的 C API 掩码与 reader 语义
 
+本文记录 reader 兼容性排查和当时的 Lua 环境设计。当前插件环境和入口见 [编写 DST 插件](external-plugin-guide.md)。
+
 > 目标案例：`workshop-3014076942`（【璇儿】Xuaner 6.2.x，自校验保护壳）
 >
 > 2026-11-14 根因复核：**首调即 EOF 的 `load(reader)`，PUC 5.1 调用 reader 两次，LuaJIT 只调用一次。** 目标壳依赖这项副作用。
@@ -283,7 +285,7 @@ gate:
 - `src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContextJit.cpp`：
   `lua_loadx` **仅 dump**（`LuaModDumpShouldDump` / `LuaModDumpReader`），且只有 `LuaModDumpEnabled()` 时安装；gate 的 peek/replay 已删除；无运行时开关；
 - `Mod/scripts/luajit_env_runtime.lua`：环境半部（`missing_apis`、api 表、surface、发布 `private_root.controller`、`InitializeModMain` hook、安装者 env 注册），返回 `{api, surface, root, registry, global, modmanager}`；`bootstrap -> runtime`；没有下游账本/策略模块，`string.dump` 不记录调用方；
-- `Mod/scripts/luajit_surface.lua`：隐藏（`safe_package`/共享 GLOBAL/registry 清理）与注入（per-env grant、`real_package`、私有 jit.* loader、`grant_plugin_view`）两面，及 env 注册；
+- `Mod/scripts/luajit_surface.lua`：隐藏（`safe_package`/共享 GLOBAL/registry 清理）与注入（两份共享 grant（`declared`/`installer`）、`real_package`、私有 jit.* loader；plugin 阶段直接跑在 installer env）两面，及 env 注册；
 - `luajit/src/lib_base.c`、`lib_debug.c`、`lj_debug.c`、`lj_arch.h`：
   `LJ_DS_NEW_PROXY_PATCH` 已移除。
 

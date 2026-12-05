@@ -1,7 +1,10 @@
 # External Plugin Discovery Design (Enabled DST Mods)
 
 **Date:** 2026-08-08  
-**Status:** Approved (design dialogue)  
+**Status:** Superseded in part by `docs/superpowers/plans/2026-11-26-external-pack-single-plugin.md`
+(the container layout, the two-level id and §5 "Variant B optional" no longer apply;
+the mod root is now the only package root and `plugin_id` is the plugin's only
+identity)
 **Scope:** Add dual-phase discovery so **enabled** Don't Starve Together mods marked as LuaJIT plugin packs are found by both the **C PluginHost** (EarlyNative modules) and the **Lua PluginHost** (AfterModMain faces). External packs use the existing DST mini-mod package layout.
 
 **Related:**

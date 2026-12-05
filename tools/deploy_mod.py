@@ -21,8 +21,13 @@ the twin's older PE build stamp wins at boot (`materialize` overwrites the
 canonical file) and a deployed module with no twin is deleted as a stale
 derivative (`prune_unpackaged_module`). Writing both keeps the dev copy live.
 
-The injection shell (`bin64/windows/Winmm.dll`) is copied into `<game>\\bin64`,
-exactly what `install.bat` does for a release package; `--no-shell` skips it.
+The injection shell (`bin64/windows/Winmm.dll`) and every dll staged beside it
+(the app-local VC++ runtime, `bin64/windows/msvcp140*.dll`,
+`vcruntime140*.dll`, `concrt140*.dll`, ...) are copied into `<game>\\bin64`,
+exactly what `install.bat` does for a release package; `--no-shell` skips both.
+The shell imports
+MSVCP140/VCRUNTIME140/VCRUNTIME140_1 and the game's static WINMM import
+resolves them at process init, so they must not come from System32.
 
 Usage:
     python tools/deploy_mod.py                       # Mod/ -> workshop item / mods/
@@ -181,6 +186,37 @@ def _copy_if_changed(src: Path, dst: Path) -> bool:
     return True
 
 
+# Scaffolding inside plugins/ that the runtime builds for itself; a copy-only deploy
+# must not resurrect a previous build's copy of it.
+PLUGIN_DIR_REMOVABLE_SUFFIXES = {".lua", ".pkg"}
+
+
+def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
+    """Entries under plugins/ the source no longer ships.
+
+    The package set is per platform: a Windows-only package (network.sim,
+    sim.lagcomp, render.*) has no source directory in a Linux checkout, and the
+    handlers the host used to load from `plugins/*.lua` are compiled in now. A
+    copy-only deploy would leave the previous tree's copies behind, and the scan
+    would parse a manifest whose keys this build does not know. Only `plugins/` is
+    eligible, and only package directories plus `.lua`/`.pkg` files there; every other
+    path in the mod tree is copied, never removed.
+    """
+    src_plugins = source / "plugins"
+    dst_plugins = target / "plugins"
+    if not src_plugins.is_dir() or not dst_plugins.is_dir():
+        return []
+    stale: list[Path] = []
+    for entry in sorted(dst_plugins.iterdir()):
+        if (src_plugins / entry.name).exists():
+            continue
+        if entry.is_dir():
+            stale.append(entry)
+        elif entry.is_file() and entry.suffix in PLUGIN_DIR_REMOVABLE_SUFFIXES:
+            stale.append(entry)
+    return stale
+
+
 def deploy(
     source: Path,
     target: Path,
@@ -225,6 +261,20 @@ def deploy(
         except OSError as exc:
             errors.append("%s: %s" % (twin_rel.as_posix(), exc.strerror or exc))
 
+    pruned: list[str] = []
+    for stale in _stale_plugin_entries(source, target):
+        rel = stale.relative_to(target).as_posix()
+        pruned.append(rel)
+        if dry_run:
+            continue
+        try:
+            if stale.is_dir():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
+        except OSError as exc:
+            errors.append("%s: %s" % (rel, exc.strerror or exc))
+
     result: dict[str, object] = {
         "target": target,
         "packaged": packaged,
@@ -232,21 +282,51 @@ def deploy(
         "copied": copied,
         "unchanged": unchanged,
         "twins": twins,
+        "pruned": pruned,
         "shell": None,
+        "runtime": [],
         "errors": errors,
     }
 
     if shell and game_dir:
         src_shell = source / SHELL_REL
-        dst_shell = game_dir / "bin64" / "Winmm.dll"
-        if src_shell.is_file() and (game_dir / "bin64").is_dir():
+        dst_bin = game_dir / "bin64"
+        if src_shell.is_file() and dst_bin.is_dir():
             try:
                 if not dry_run:
-                    _copy_if_changed(src_shell, dst_shell)
-                result["shell"] = dst_shell
+                    _copy_if_changed(src_shell, dst_bin / src_shell.name)
+                result["shell"] = dst_bin / src_shell.name
             except OSError as exc:
                 errors.append("bin64/Winmm.dll: %s" % (exc.strerror or exc))
+            runtime = _shell_runtime(source)
+            for src in runtime:
+                try:
+                    if not dry_run:
+                        _copy_if_changed(src, dst_bin / src.name)
+                    result["runtime"].append(src.name)
+                except OSError as exc:
+                    errors.append("bin64/%s: %s" % (src.name, exc.strerror or exc))
     return result
+
+
+def _shell_runtime(source: Path) -> list[Path]:
+    """Every dll staged beside the shell (the app-local VC++ runtime set).
+
+    Mirrors install.bat, which copies every non-Winmm dll of bin64/windows into
+    <game>/bin64. The shell's imports (MSVCP140 / VCRUNTIME140 / VCRUNTIME140_1)
+    resolve there at process init, and Injector.dll / the plugins reach the same
+    copy through LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, so the machine-wide
+    redistributable no longer decides whether the game starts.
+    """
+    shell_dir = source / SHELL_REL.parent
+    if not shell_dir.is_dir():
+        return []
+    found = [
+        path
+        for path in shell_dir.glob("*.dll")
+        if path.is_file() and path.name.lower() != SHELL_REL.name.lower()
+    ]
+    return sorted(found, key=lambda p: p.name.lower())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workshop-item", default=WORKSHOP_ITEM,
                         help="Workshop item id (default: %s)" % WORKSHOP_ITEM)
     parser.add_argument("--no-shell", action="store_true",
-                        help="do not copy bin64/windows/Winmm.dll into <game>/bin64")
+                        help="do not copy the shell or its app-local VC++ runtime into <game>/bin64")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, copy nothing")
     parser.add_argument("--quiet", action="store_true", help="only print warnings and errors")
     args = parser.parse_args(argv)
@@ -313,8 +393,16 @@ def main(argv: list[str] | None = None) -> int:
             "" if result["packaged"] else " (source tree, no twins)",
         )
     )
+    if result["pruned"]:
+        log("deploy: pruned  %s (not shipped by this platform's build)"
+            % ", ".join(result["pruned"]))
     if result["shell"]:
         log("deploy: shell   %s" % result["shell"])
+        if result["runtime"]:
+            log(
+                "deploy: runtime %d dll(s) -> %s"
+                % (len(result["runtime"]), result["shell"].parent)
+            )
     elif not args.no_shell and sys.platform.startswith("win"):
         log("deploy: shell   skipped (no bin64/windows/Winmm.dll or no game bin64)")
 

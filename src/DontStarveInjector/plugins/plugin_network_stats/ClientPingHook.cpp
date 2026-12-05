@@ -273,7 +273,7 @@ bool install() {
     // decode all live in NetStatsSignatures.cpp; the manager answers with either a
     // resolved address (the verifier already ran) or a status.
     ds::sig::ResolveReport anchor_report{};
-    if (!ds::sig::host_resolve("network.stats.update_net_stats", &anchor_report) ||
+    if (!ds::sig::host_resolve_hook("network.stats.update_net_stats", &anchor_report) ||
         anchor_report.target_va == 0) {
         std::fprintf(stderr, "[net.stats] anchor miss (%s) — disabled\n", anchor_report.detail);
         spdlog::error("[net.stats] anchor miss ({}) — disabled", anchor_report.detail);

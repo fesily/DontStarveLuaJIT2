@@ -30,7 +30,7 @@ elseif (APPLE)
 endif ()
 include(cmake/GameDir.cmake OPTIONAL)
 enable_testing()
-set(FRIDA_GUM_VERSION "17.17.0")
+set(FRIDA_GUM_VERSION "17.30.0")
 set(VCPKG_INSTALL_OPTION "${VCPKG_INSTALL_OPTION} --x-abi-tools-use-exact-versions")
 
 file(REAL_PATH ${GAME_DIR} GAME_DIR)
@@ -131,8 +131,8 @@ luajit_register_variant(
     TARGET luajit-5.1
     EXECUTABLE luajit
     INCLUDE_DIR
-        ${CMAKE_CURRENT_SOURCE_DIR}/luajit/src
-        ${CMAKE_CURRENT_BINARY_DIR}/luajit/variants/default
+        ${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/src
+        ${CMAKE_CURRENT_BINARY_DIR}/3rd/luajit/variants/default
     OUTPUT_NAME lua51DS
 )
 
@@ -141,14 +141,14 @@ luajit_register_variant(
     TARGET luajit-5.1-gengc
     EXECUTABLE luajit-gengc
     INCLUDE_DIR
-        ${CMAKE_CURRENT_SOURCE_DIR}/luajit/src
-        ${CMAKE_CURRENT_BINARY_DIR}/luajit/variants/arenagc
+        ${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/src
+        ${CMAKE_CURRENT_BINARY_DIR}/3rd/luajit/variants/arenagc
     OUTPUT_NAME lua51DS_gengc
 )
 
 # Derive compatibility variables from the registry so downstream consumers
 # no longer depend on raw target-name literals.  These are available from
-# this point onward — before add_subdirectory(luajit) — because the
+# this point onward — before add_subdirectory("3rd/luajit") — because the
 # descriptor is just metadata.
 luajit_get_variant_property(LUAJIT_INCLUDE_DIR default INCLUDE_DIR)
 luajit_get_variant_property(LUAJIT_LIBRARIES  default TARGET)
@@ -172,7 +172,39 @@ add_custom_command(OUTPUT ${Lua51_output_dir}/lua51.dll ${Lua51_output_dir}/lua5
 
 add_custom_target(build_lua51 DEPENDS ${Lua51_output_dir}/lua51${CMAKE_SHARED_LIBRARY_SUFFIX})
 
-add_subdirectory("luajit")
+option(DS_PUC_ONLY "Build the DST host without LuaJIT runtime targets" OFF)
+if (NOT DS_PUC_ONLY)
+    # The LuaJIT subproject uses TARGET_MOD_DIR for its Lua support files.
+    set(TARGET_MOD_DIR "plugins/plugin_core_vm")
+    add_subdirectory("3rd/luajit")
+    set(TARGET_MOD_DIR "${CMAKE_INSTALL_PREFIX}")
+    # CMake 3.28 added access to test properties across directory scopes.
+    # The offline preset excludes game_required so older CMake also runs these.
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        function(ds_label_luajit_tests directory)
+            get_property(tests DIRECTORY "${directory}" PROPERTY TESTS)
+            foreach(test IN LISTS tests)
+                set_property(TEST "${test}" DIRECTORY "${directory}" APPEND PROPERTY LABELS offline offline_vm)
+            endforeach()
+            get_property(subdirs DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+            foreach(subdir IN LISTS subdirs)
+                ds_label_luajit_tests("${subdir}")
+            endforeach()
+        endfunction()
+        ds_label_luajit_tests("3rd/luajit")
+    endif()
+else ()
+    # The bridge still compiles the dynamic Lua API declarations in PUC-only builds.
+    # Generate that header without creating any LuaJIT library or executable targets.
+    set(_ds_jit_source "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/src")
+    set(_ds_jit_headers "${CMAKE_CURRENT_BINARY_DIR}/puc-only-headers")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_ds_jit_source}/luajit_rolling.h")
+    file(READ "${_ds_jit_source}/luajit_rolling.h" _ds_jit_header)
+    string(REGEX REPLACE "#error[^\n]*\n" "" _ds_jit_header "${_ds_jit_header}")
+    file(GENERATE OUTPUT "${_ds_jit_headers}/luajit.h" CONTENT "${_ds_jit_header}")
+    set(LUAJIT_INCLUDE_DIR "${_ds_jit_source};${_ds_jit_headers}")
+endif ()
 
 # Host tool for codegen: default-variant CLI.
 # luajit-arenagc currently AVs on tools/modinfo2cpp.lua (Windows c0000005 /
@@ -180,15 +212,18 @@ add_subdirectory("luajit")
 # script successfully. Do not prefer arenagc as a build-time interpreter.
 set(LUAJIT_HOST_EXECUTABLE_TARGET ${LUAJIT_EXECUTABLE_TARGET})
 
-file(GLOB DS_PLUGIN_MODINFO_LUA
+# Source manifests of the built-in packages (external/workshop packages are never
+# part of this glob). CONFIGURE_DEPENDS: adding or removing a manifest re-runs the
+# configure step so the bake + the reserved identity list stay in sync.
+file(GLOB DS_PLUGIN_MODINFO_LUA CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_*/modinfo.lua")
 
 add_custom_command(OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/src/modinfo.hpp
-        COMMAND $<TARGET_FILE:${LUAJIT_HOST_EXECUTABLE_TARGET}>
+        COMMAND $<TARGET_FILE:lua>
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/bake_plugin_options.lua" --write
-        COMMAND $<TARGET_FILE:${LUAJIT_HOST_EXECUTABLE_TARGET}>
+        COMMAND $<TARGET_FILE:lua>
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/modinfo2cpp.lua"
-        DEPENDS ${LUAJIT_HOST_EXECUTABLE_TARGET}
+        DEPENDS lua
             ${CMAKE_CURRENT_SOURCE_DIR}/Mod/modinfo.lua
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/modinfo2cpp.lua
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/bake_plugin_options.lua
@@ -220,30 +255,32 @@ endif()
 # Post-add_subdirectory assertions: verify the registered target and
 # executable names actually exist.  This catches descriptor/target drift
 # early instead of letting downstream consumers fail with obscure errors.
-if(NOT TARGET luajit-5.1)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit-5.1)
     message(FATAL_ERROR
         "LuaJIT variant 'default': registered TARGET 'luajit-5.1' "
-        "does not exist after add_subdirectory(luajit)")
+        "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
-if(NOT TARGET luajit)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit)
     message(FATAL_ERROR
         "LuaJIT variant 'default': registered EXECUTABLE 'luajit' "
-        "does not exist after add_subdirectory(luajit)")
+        "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
-if(NOT TARGET luajit-5.1-gengc)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit-5.1-gengc)
     message(FATAL_ERROR
         "LuaJIT variant 'gengc': registered TARGET 'luajit-5.1-gengc' "
-        "does not exist after add_subdirectory(luajit)")
+        "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
-if(NOT TARGET luajit-gengc)
+if(NOT DS_PUC_ONLY AND NOT TARGET luajit-gengc)
     message(FATAL_ERROR
         "LuaJIT variant 'gengc': registered EXECUTABLE 'luajit-gengc' "
-        "does not exist after add_subdirectory(luajit)")
+        "does not exist after add_subdirectory(\"3rd/luajit\")")
 endif()
 
 # Generate the variant contract file consumed by the characterization test
 # (tests/luajit_variant_registry_test.cmake).
-luajit_generate_variant_contract(${CMAKE_BINARY_DIR}/luajit_variant_contract.txt)
+if (NOT DS_PUC_ONLY)
+    luajit_generate_variant_contract(${CMAKE_BINARY_DIR}/luajit_variant_contract.txt)
+endif ()
 
 if (CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(LUA_LIBRARIES_PREFIX_PATH ${CMAKE_CURRENT_SOURCE_DIR}/src/x64)
@@ -438,7 +475,9 @@ set(DONTSTARVEINJECTOR_UTIL_DIR ${DONTSTARVEINJECTOR_ROOT}/util)
 # One static library owns the switchable handler for the whole process.
 add_subdirectory("3rd/fast_assert")
 
-add_subdirectory("src/lua51original")
+add_subdirectory("3rd/lua51original")
+
+find_package(nlohmann_json CONFIG REQUIRED)
 
 add_subdirectory("src/FunctionRelocation")
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
@@ -459,7 +498,7 @@ add_subdirectory("src/DontStarveInjector")
 # at runtime / via tools/Creater signature_updater (CI may pre-generate later).
 set(DS_CORE_VM_DEPS_DEST "deps")  # under DS_MOD_ROOT_ABS
 if (TARGET liblua)
-    # lua51Original already installed by src/lua51original; ensure dest matches.
+    # lua51Original already installed by 3rd/lua51original; ensure dest matches.
 endif()
 # LuaJIT variants (lua51DS / gengc) — install runtime artifacts into Mod/deps.
 if (TARGET libluajit OR TARGET luajit)
@@ -508,6 +547,10 @@ endforeach()
 # Iterating Debug after RelWithDebInfo previously overwrote release lua51DS.dll
 # with a Debug-CRT binary (ucrtbased) → LoadLibrary 0x7E under normal game launch.
 if (WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/lua51")
+    set(_ds_install_vm_names lua51Original.dll)
+    if (NOT DS_PUC_ONLY)
+        list(APPEND _ds_install_vm_names lua51DS.dll lua51DS_gengc.dll)
+    endif ()
     install(CODE "
       set(_ds_deps \"\${CMAKE_INSTALL_PREFIX}/deps\")
       file(MAKE_DIRECTORY \"\${_ds_deps}\")
@@ -540,11 +583,11 @@ if (WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/lua51")
         message(FATAL_ERROR \"ds_mod_deps: lua51.dll not found under src/lua51/{debug,release} or Mod/deps. Build it first (target build_lua51 / src/lua51/build_lua51.bat).\")
       endif()
       # LuaJIT / original VMs for the active config only (no cross-config overwrite).
-      foreach(_name IN ITEMS lua51DS.dll lua51DS_gengc.dll lua51Original.dll)
+      foreach(_name IN ITEMS ${_ds_install_vm_names})
         set(_ds_picked \"\")
         foreach(_root IN ITEMS
-            \"${CMAKE_BINARY_DIR}/luajit/\${_ds_cfg}\"
-            \"${CMAKE_BINARY_DIR}/src/lua51original/\${_ds_cfg}\")
+            \"${CMAKE_BINARY_DIR}/3rd/luajit/\${_ds_cfg}\"
+            \"${CMAKE_BINARY_DIR}/3rd/lua51original/\${_ds_cfg}\")
           if(EXISTS \"\${_root}/\${_name}\")
             set(_ds_picked \"\${_root}/\${_name}\")
             break()

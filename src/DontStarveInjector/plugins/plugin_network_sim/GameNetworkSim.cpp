@@ -25,6 +25,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <random>
@@ -135,7 +137,7 @@ static NetSimStats                       g_stats_cache{};
 static SendBitStream_t         original_SendBitStream   = nullptr;
 static ReliabilityLayerDtor_t  original_ReliabilityLayerDtor = nullptr;
 
-void GameNetworkSimInstallHook(GumInterceptor* interceptor);
+bool GameNetworkSimInstallHook(GumInterceptor* interceptor);
 
 // ---------------------------------------------------------------------------
 // Utility: monotonic millisecond timestamp
@@ -303,7 +305,9 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_net_sim_enable(bool enable) {
             return;
         }
 
-        GameNetworkSimInstallHook(interceptor);
+        if (!GameNetworkSimInstallHook(interceptor)) {
+            return;
+        }
         g_hooks_installed = true;
     }
 
@@ -375,7 +379,7 @@ DONTSTARVEINJECTOR_GAME_API const NetSimStats* DS_LUAJIT_net_sim_get_stats() {
 // Hook installation
 // ---------------------------------------------------------------------------
 
-void GameNetworkSimInstallHook(GumInterceptor* interceptor) {
+bool GameNetworkSimInstallHook(GumInterceptor* interceptor) {
     // ------------------------------------------------------------------
     // SendBitStream hook
     // Win x64 address: 0x14040a820 (confirmed via Ghidra)
@@ -387,23 +391,7 @@ void GameNetworkSimInstallHook(GumInterceptor* interceptor) {
     //   41 8B 39               (MOV EDI, [R9] = numberOfBitsUsed)
     // ------------------------------------------------------------------
     ds::sig::ResolveReport send{};
-    const bool has_send = ds::sig::host_resolve("network.sim.send_bitstream", &send) && send.target_va != 0;
-
-    if (has_send) {
-        auto r = ds::gum::replace(
-            interceptor,
-            reinterpret_cast<void*>(send.target_va),
-            reinterpret_cast<void*>(&hooked_SendBitStream),
-            reinterpret_cast<void**>(&original_SendBitStream));
-        if (r == GUM_REPLACE_OK) {
-            spdlog::info("[NetSim] hooked SendBitStream at {:x}", send.target_va);
-        } else {
-            spdlog::error("[NetSim] failed to hook SendBitStream: {}",
-                          static_cast<int>(r));
-        }
-    } else {
-        spdlog::warn("[NetSim] SendBitStream signature not found — net-sim disabled");
-    }
+    const bool has_send = ds::sig::host_resolve_hook("network.sim.send_bitstream", &send);
 
     // ------------------------------------------------------------------
     // ~ReliabilityLayer destructor hook (MH7)
@@ -429,28 +417,30 @@ void GameNetworkSimInstallHook(GumInterceptor* interceptor) {
     //   48 89 41 08            MOV [RCX+8], RAX
     // ------------------------------------------------------------------
     ds::sig::ResolveReport dtor{};
-    const bool has_dtor = ds::sig::host_resolve("network.sim.reliability_dtor", &dtor) && dtor.target_va != 0;
-
-    if (has_dtor) {
-        auto r = ds::gum::replace(
-            interceptor,
-            reinterpret_cast<void*>(dtor.target_va),
-            reinterpret_cast<void*>(&hooked_ReliabilityLayerDtor),
-            reinterpret_cast<void**>(&original_ReliabilityLayerDtor));
-        if (r == GUM_REPLACE_OK) {
-            spdlog::info("[NetSim] hooked ~ReliabilityLayer at {:x}", dtor.target_va);
-        } else {
-            spdlog::error("[NetSim] failed to hook ~ReliabilityLayer: {}",
-                          static_cast<int>(r));
-        }
-    } else {
-        // Non-fatal: without dtor hook, destroyed connections may briefly
-        // appear alive in g_alive_instances. The flush_packet null-dereference
-        // risk is low because packets are short-lived, but we warn.
-        spdlog::warn("[NetSim] ~ReliabilityLayer signature not found — "
-                     "connection lifecycle tracking disabled (packets may be "
-                     "sent to stale connections after disconnect)");
+    const bool has_dtor = ds::sig::host_resolve_hook("network.sim.reliability_dtor", &dtor);
+    if (!has_send || !has_dtor) {
+        spdlog::error("[NetSim] required signature hits: send={}, dtor={}",
+                      send.raw_hit_count, dtor.raw_hit_count);
+        return false;
     }
+    const auto send_result = ds::gum::replace(
+        interceptor, reinterpret_cast<void *>(send.target_va),
+        reinterpret_cast<void *>(&hooked_SendBitStream),
+        reinterpret_cast<void **>(&original_SendBitStream));
+    if (send_result != GUM_REPLACE_OK) {
+        spdlog::error("[NetSim] failed to hook SendBitStream: {}", static_cast<int>(send_result));
+        return false;
+    }
+    const auto dtor_result = ds::gum::replace(
+        interceptor, reinterpret_cast<void *>(dtor.target_va),
+        reinterpret_cast<void *>(&hooked_ReliabilityLayerDtor),
+        reinterpret_cast<void **>(&original_ReliabilityLayerDtor));
+    if (dtor_result != GUM_REPLACE_OK) {
+        std::fprintf(stderr, "[NetSim] fatal: destructor hook failed after SendBitStream: %d\n",
+                     static_cast<int>(dtor_result));
+        std::exit(EXIT_FAILURE);
+    }
+    return true;
 }
 
 #endif // _WIN32

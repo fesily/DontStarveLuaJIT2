@@ -10,10 +10,11 @@
 #include "core/InjectorSignatures.hpp"
 #include "core/SignatureManager.hpp"
 #include "core/PluginHost.hpp"
+#include "core/PluginPackages.hpp"
+#include "core/PluginPath.hpp"
 #include "core/PluginConfigBridge.hpp"
 #include "config/ConfigSchema.hpp"
 #include "config/ResolvedConfig.hpp"
-#include "core/RegisterBuiltinPlugins.hpp"
 #include "core/DynamicPluginLoader.hpp"
 #include "core/CoreVmBootstrap.hpp"
 #include "core/LuaPucDumpService.hpp"
@@ -189,6 +190,16 @@ namespace {
         if (!line.empty()) spdlog::info("[mimalloc] {}", line);
     }
 
+    ds::plugin::PluginHost &plugin_host() {
+        static ds::plugin::PluginHost host;
+        return host;
+    }
+
+    ds::plugin::DynamicPluginLoader &plugin_loader() {
+        static ds::plugin::DynamicPluginLoader loader;
+        return loader;
+    }
+
     // DS_ALLOC_SHIM_STATS: own/foreign counters plus the allocator's own stats.
     // mi_option_show_stats is never used: it would LoadLibrary("psapi.dll") during
     // DLL_PROCESS_DETACH.
@@ -235,7 +246,9 @@ static bool server_is_master() {
     return std::string_view{get_cmd()}.contains("DST_Master");
 }
 
-static bool check_crash() {
+static std::filesystem::path armed_crash_path;
+
+static bool check_crash(const std::filesystem::path &state_dir) {
     if (!getenv("SteamClientLaunch")) {
         return true;
     }
@@ -247,7 +260,23 @@ static bool check_crash() {
 #endif// !NDEBUG
     // Requires the Steam account id: the sentinel lives next to the mod's files
     // in the save dir, so check_crash must run after sdk::steam::Initialize.
-    return ds::unsafedata::allow_inject(ds::unsafedata::sentinel_path());
+    auto path = ds::unsafedata::sentinel_path(state_dir);
+    if (!ds::unsafedata::allow_inject(path)) {
+        return false;
+    }
+    armed_crash_path = std::move(path);
+    return true;
+}
+
+DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_complete_startup() {
+    if (armed_crash_path.empty()) {
+        return;
+    }
+    if (const auto ec = ds::unsafedata::clear_armed_sentinel(armed_crash_path)) {
+        spdlog::error("cannot clear startup crash marker {}: {}", armed_crash_path, ec.message());
+        return;
+    }
+    armed_crash_path.clear();
 }
 
 void DisableScriptZip() {
@@ -344,14 +373,18 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
     // Runtime state is shared with the mod through <save dir>/unsafedata (DST io
     // sandbox root). Create it so the mod's first relative write can land, even
     // when the crash guard below is compiled out.
-    if (const auto state_dir = ds::unsafedata::dir(); !state_dir.empty()) {
+    const auto state_dir = isClient ? ds::unsafedata::client_dir(ictx->steam_account_id)
+                                    : std::filesystem::path{};
+    if (!state_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(state_dir, ec);
-        spdlog::info("unsafedata dir: {}", state_dir);
+        if (ec) {
+            spdlog::warn("cannot create client unsafedata dir {}: {}", state_dir, ec.message());
+        }
     }
 
-    if (!check_crash()) {
-        spdlog::error("skip inject, find crash content");
+    if (!check_crash(state_dir)) {
+        spdlog::error("skip inject: waiting for confirmation to retry after a failed startup");
         return;
     }
 
@@ -372,17 +405,92 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
     }
     LoadGameModConfig();
 
-    // PluginHost: static RegisterBuiltinPlugins (empty extension point) then
-    // DynamicPluginLoader (network.rpc / render.vbpool / render.angle / core.vm / …).
-    // OB-S2/S4: load modules (schema register) BEFORE full cascade resolve so
-    // save/env can apply VM + business keys registered in module_init.
+    // Discover deployed packages and assemble their option schema before mapping modules.
+    static const ds::plugin::PluginPackageScan g_package_scan =
+        ds::plugin::scan_builtin_plugin_packages();
+    std::vector<const ds::plugin::PluginPackage *> accepted_packages;
+    const auto option_schema = [&] {
+        using namespace ds::plugin;
+        const ConfigSchemaRegistry preset = BuildCascadeSchema();
+        ConfigSchemaRegistry schema = preset;
+        for (const auto &line : g_package_scan.rejected) {
+            spdlog::warn("plugin package rejected: {}", line);
+            std::fprintf(stderr, "[plugin-package] rejected: %s\n", line.c_str());
+        }
+        for (const auto &line : g_package_scan.no_face) {
+            std::fprintf(stderr, "[plugin-package] no_face: %s\n", line.c_str());
+        }
+        for (const auto &package : g_package_scan.packages) {
+            std::string conflict;
+            if (!register_package_options(schema, preset, package.info, &conflict)) {
+                spdlog::warn("plugin package '{}' option schema rejected: {}", package.stem,
+                             conflict);
+                std::fprintf(stderr, "[plugin-package] %s schema rejected: %s\n",
+                             package.stem.c_str(), conflict.c_str());
+            } else {
+                accepted_packages.push_back(&package);
+            }
+        }
+        return schema;
+    }();
+
+    // CF-S4: the cascade resolves against the complete schema (preset + packages).
+    ds::config::refresh_cascade_for_plugins(option_schema);
+    for (auto *e : option_schema.all()) {
+        const char *type_name = "None";
+        switch (e->type) {
+        case ds::plugin::ConfigValueType::Bool:
+            type_name = "Bool";
+            break;
+        case ds::plugin::ConfigValueType::String:
+            type_name = "String";
+            break;
+        case ds::plugin::ConfigValueType::Number:
+            type_name = "Number";
+            break;
+        case ds::plugin::ConfigValueType::None:
+        default:
+            break;
+        }
+        spdlog::info("option schema: {} type={}", e->key, type_name);
+        // Default Injector log level is err; mirror to stderr so L-G/server capture sees keys.
+        std::fprintf(stderr, "option schema: %s type=%s\n", e->key.c_str(), type_name);
+    }
+
+    // Deployed Native packages use this installation's resolved mod configuration.
     {
         using namespace ds::plugin;
-        static PluginHost g_plugin_host;
-        // L0 base schema must exist even with zero plugins (C-S6 / OB-S2).
-        // Business keys come only from plugins (OB-S4).
-        RegisterCoreOptionSchema(g_plugin_host.option_schema());
-        RegisterBuiltinPlugins(g_plugin_host);
+        auto &host = plugin_host();
+        auto &loader = plugin_loader();
+        loader.prepare_startup();
+        host.set_provider_sink([](const ds::sig::ProviderV1 *provider) {
+            std::string detail;
+            if (!ds::sig::add_provider(provider, &detail)) {
+                spdlog::warn("signature provider rejected: {}", detail);
+                std::fprintf(stderr, "[signature] provider rejected: %s\n", detail.c_str());
+            }
+        });
+
+        ConfigView plugin_cfg;
+        if (auto *rc = ds::config::current()) {
+            plugin_cfg = BuildConfigView(option_schema, rc->view);
+        }
+        for (const auto *candidate : accepted_packages) {
+            const auto &package = *candidate;
+            PluginPackageSpec spec;
+            spec.info = package.info;
+            spec.root = package.root;
+            spec.stem = package.stem;
+            spec.module = package.module;
+            spec.lua_entry = package.lua_entry;
+            spec.config = plugin_cfg;
+            if (!host.register_package(std::move(spec))) {
+                spdlog::warn("plugin package not registered: {}", package.stem);
+                std::fprintf(stderr, "[plugin-package] not registered: %s\n",
+                             package.stem.c_str());
+            }
+        }
+
         // The VM's lj_ds_puc_dump slot is filled by core.vm (jit/jit_gen) from this
         // service, so it must be published before any plugin module is initialized:
         // a missing service is a hard failure for the mod dump path, not a silent
@@ -390,75 +498,20 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         if (!register_service("ds_lua_puc51_dump", &ds::puc51::Dump)) {
             spdlog::error("cannot register service ds_lua_puc51_dump (PUC 5.1 mod string.dump unavailable)");
         }
-        {
-            static DynamicPluginLoader g_dyn_loader;
-            auto report = g_dyn_loader.load_all(g_plugin_host, isClient);
-            for (auto &p : report.loaded_modules) {
-                spdlog::info("dynamic plugin module loaded: {}", p);
-            }
-            for (auto &s : report.skipped) {
-                spdlog::warn("dynamic plugin module skipped: {}", s);
-            }
-            // Providers published by modules whose init succeeded become the
-            // Manager's registry. Registration order here is load order, so a
-            // duplicate name is rejected deterministically instead of racing.
-            for (size_t i = 0; i < g_plugin_host.signature_provider_count(); ++i) {
-                std::string provider_detail;
-                if (!ds::sig::add_provider(g_plugin_host.signature_provider(i), &provider_detail)) {
-                    spdlog::warn("signature provider rejected: {}", provider_detail);
-                    std::fprintf(stderr, "[signature] provider rejected: %s\n", provider_detail.c_str());
-                }
-            }
-            for (auto *e : g_plugin_host.option_schema().all()) {
-                const char *type_name = "None";
-                switch (e->type) {
-                case ConfigValueType::Bool:
-                    type_name = "Bool";
-                    break;
-                case ConfigValueType::String:
-                    type_name = "String";
-                    break;
-                case ConfigValueType::Number:
-                    type_name = "Number";
-                    break;
-                case ConfigValueType::None:
-                default:
-                    break;
-                }
-                spdlog::info("option schema: {} type={}", e->key, type_name);
-                // Default Injector log level is err; mirror to stderr so L-G/server capture sees keys.
-                std::fprintf(stderr, "option schema: %s type=%s\n", e->key.c_str(), type_name);
-            }
-        }
 
-        // Merge late keys (VM from core.vm, business from plugins) and re-resolve.
-        ds::config::refresh_cascade_after_plugins(g_plugin_host.option_schema());
+        void *core_vm_handle = nullptr;
+        (void)host.activate_native(isClient, [&](const PluginPackageSpec &spec, std::string &error) {
+            return loader.load_module_path(host, spec, &error,
+                spec.info.plugin_id == "core.vm" ? &core_vm_handle : nullptr);
+        });
 
-        // core.vm is required: force-load plugin_core_vm and run signature/replace.
-        // Missing module/export aborts inject. Soft skip only for intentional VM disable
-        // (server DisableJITWhenServer / DS_LUAJIT_FORCE_DISABLE_VM) or soft miss.
-        {
-            ds::core_vm::BootstrapArgs args{};
-            args.is_client = isClient;
-            args.lua_module_base = 0;
-            args.main_path = nullptr;
-            if (!ds::core_vm::ForceRunSignatureAndReplace(args)) {
-                spdlog::warn("core.vm signature/replace soft-skipped — continuing inject");
-                std::fprintf(stderr, "[core.vm] signature/replace soft-skipped — continuing inject\n");
-            }
-        }
-
-        // CF-S4: PluginHost gates from cascade ResolvedConfig.view SSOT.
-        ConfigView plugin_cfg;
-        if (auto *rc = ds::config::current()) {
-            plugin_cfg = BuildConfigView(g_plugin_host.option_schema(), rc->view);
-        }
-        PluginContext gate_ctx;
-        gate_ctx.injector = InjectorCtx::instance();
-        gate_ctx.is_client = isClient;
-        gate_ctx.config = &plugin_cfg;
-        (void) g_plugin_host.resolve(plugin_cfg, gate_ctx);
-        (void) g_plugin_host.load_phase(PluginPhase::EarlyNative);
+        const auto run_fn = host.status("core.vm") == PluginStatus::Loaded
+            ? ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle)
+            : nullptr;
+        ds::core_vm::BootstrapArgs args{};
+        args.is_client = isClient;
+        args.plugin_host = &host;
+        (void)ds::core_vm::ForceRunSignatureAndReplace(args, run_fn);
     }
 
 #ifndef _WIN32

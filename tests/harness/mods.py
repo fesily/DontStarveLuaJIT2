@@ -7,22 +7,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from harness.resources import temporary_path
+
 _COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 
 @contextmanager
-def injected_mod(game_dir: Path, src: Path, folder_name: str) -> Iterator[Path]:
-    """Copy ``src`` to ``game_dir/mods/<folder_name>``; remove it on exit.
-
-    Only that folder is touched: other mods under ``mods/`` stay untouched.
-    A stale folder left by a previous crashed run is removed first.
-    """
+def injected_mod(
+    game_dir: Path, src: Path, folder_name: str, *, files: tuple[str, ...] | None = None,
+) -> Iterator[Path]:
+    """Copy a fixture to ``game_dir/mods/<folder>`` and restore it on exit."""
     dest = game_dir / "mods" / folder_name
-    if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dest, ignore=_COPY_IGNORE)
-    try:
+    with temporary_path(dest):
+        if files is None:
+            shutil.copytree(src, dest, ignore=_COPY_IGNORE)
+        else:
+            dest.mkdir()
+            for name in files:
+                shutil.copy2(src / name, dest / name)
         yield dest
-    finally:
-        shutil.rmtree(dest, ignore_errors=True)

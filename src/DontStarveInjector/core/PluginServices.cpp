@@ -43,6 +43,14 @@ bool register_service(std::string_view name, const GiType *types, size_t ntypes,
     return true;
 }
 
+bool unregister_service(std::string_view name) {
+    if (name.empty()) {
+        return false;
+    }
+    std::lock_guard lock(g_mu);
+    return g_services.erase(std::string(name)) != 0;
+}
+
 void *lookup_service(std::string_view name) {
     if (name.empty()) {
         return nullptr;

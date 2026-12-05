@@ -1,3 +1,4 @@
+-- External pack fixture: one mod directory == one plugin.
 name = "Example External Pack"
 description = "Fixture only — not for production."
 author = "DontStarveLuaJit2"
@@ -9,6 +10,3 @@ dst_compatible = true
 client_only_mod = false
 server_only_mod = false
 all_clients_require_mod = false
-
-luajit_plugin_pack = true
-plugin_id = "example.external"

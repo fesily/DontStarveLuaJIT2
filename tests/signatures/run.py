@@ -217,22 +217,27 @@ def require_fresh(tool: Path) -> int:
     The update runs against a seeded scratch directory, never the live `Mod/`: a
     concurrent test must not be able to turn this gate into a false stale verdict,
     and a failing gate should not leave the worktree half-written.
+
+    The witness is a byte snapshot of the tracked DBs taken *before* the tool runs,
+    not `git status`: a freshly regenerated but not yet committed DB is exactly the
+    state this gate has to validate, and a mid-run rewrite still shows up as a
+    mismatch against the snapshot.
     """
     scratch = Path(tempfile.mkdtemp(prefix="ds-signatures-fresh-"))
+    original = {relative: (ROOT / relative).read_bytes() for relative in TRACKED_DBS}
     try:
         for relative in TRACKED_DBS:
             shutil.copy2(ROOT / relative, scratch / Path(relative).name)
         run_tool(tool, "update", scratch)
-        moved = subprocess.run(["git", "status", "--porcelain", "--", *TRACKED_DBS],
-                               cwd=str(ROOT), capture_output=True, text=True)
-        if moved.returncode != 0:
-            return fail(f"git status failed: {(moved.stderr or '').strip()}")
-        if moved.stdout.strip():
-            print(moved.stdout, file=sys.stderr)
+        rewritten = [relative for relative in TRACKED_DBS
+                     if (ROOT / relative).read_bytes() != original[relative]]
+        if rewritten:
+            for relative in rewritten:
+                print(f"rewritten: {relative}", file=sys.stderr)
             return fail("Mod/signatures_*.json changed while the gate ran; "
                         "another process rewrote them, re-run the suite")
         stale = [relative for relative in TRACKED_DBS
-                 if (scratch / Path(relative).name).read_bytes() != (ROOT / relative).read_bytes()]
+                 if (scratch / Path(relative).name).read_bytes() != original[relative]]
         if stale:
             for relative in stale:
                 print(f"stale: {relative}", file=sys.stderr)

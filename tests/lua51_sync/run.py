@@ -8,6 +8,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SELF_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SELF_DIR.parent))
+
+from harness.lua_executor import LuaResult, StandaloneLuaExecutor
+
+
 DEFAULT_BUILD_DIR = ROOT / "builds" / "ninja-multi-vcpkg"
 REQUESTED_BUILD_CONFIG = os.environ.get("LUA51_SYNC_CONFIG") or os.environ.get("CTEST_CONFIGURATION_TYPE")
 CONFIG_FALLBACKS = ("Debug", "RelWithDebInfo", "Release", "MinSizeRel")
@@ -41,8 +46,8 @@ def default_runtime_path(*parts: str) -> Path:
     return build_dir.joinpath(*parts[:-1], build_configs()[0], parts[-1])
 
 
-DEFAULT_LUA51 = default_runtime_path("src", "lua51original", "lua.exe")
-DEFAULT_LUAJIT = default_runtime_path("luajit", "luajit.exe")
+DEFAULT_LUA51 = default_runtime_path("3rd", "lua51original", "lua.exe")
+DEFAULT_LUAJIT = default_runtime_path("3rd", "luajit", "luajit.exe")
 DEFAULT_STRFMT_PUSHFSTRING_MODULE = default_runtime_path(
     "tests", "lua51_sync", "strfmt_pushfstring_module.dll"
 )
@@ -127,28 +132,28 @@ def lua_test_envs(
     return env, env
 
 
-def run_runtime(name: str, executable: Path, script: Path, env: dict[str, str] | None) -> subprocess.CompletedProcess[str] | None:
+def run_runtime(name: str, executable: Path, script: Path, env: dict[str, str] | None) -> LuaResult | None:
     if not executable.exists():
         print(f"missing runtime for {name}: {executable}", file=sys.stderr)
         return None
-    result = run_command([str(executable), str(script)], env=env)
+    result = StandaloneLuaExecutor(executable).run(script, env=env)
     if result.returncode != 0:
-        print_output(result)
+        print_runtime_output(result)
         print(f"{name} failed: {script.name}", file=sys.stderr)
         return None
     return result
 
 
 def outputs_match(
-    left: subprocess.CompletedProcess[str], right: subprocess.CompletedProcess[str]
+    left: LuaResult, right: LuaResult
 ) -> bool:
     return left.stdout == right.stdout and left.stderr == right.stderr
 
 
 def print_runtime_mismatch(
     script: Path,
-    lua51_result: subprocess.CompletedProcess[str],
-    luajit_result: subprocess.CompletedProcess[str],
+    lua51_result: LuaResult,
+    luajit_result: LuaResult,
 ) -> None:
     print("lua5.1 stdout:")
     if lua51_result.stdout:
@@ -166,7 +171,7 @@ def print_runtime_mismatch(
     print(f"runtime output mismatch: {script.name}", file=sys.stderr)
 
 
-def print_runtime_output(result: subprocess.CompletedProcess[str]) -> None:
+def print_runtime_output(result: LuaResult) -> None:
     if result.stdout:
         print(result.stdout, end="")
     if result.stderr:

@@ -1,0 +1,27 @@
+{
+  "id": "sim.lagcomp",
+  "native": {
+    "entry": "plugin_sim_lagcomp",
+    "enabled_by": "EnableLagCompensation",
+    "requires": ["ds_core_vm_get_game_lua_context"],
+    "provides": [
+      { "id": "DS_LUAJIT_entity_get_raw_ptr", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_lag_comp_init", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_lag_comp_update_snapshot", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_lag_comp_apply_all", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_lag_comp_restore_all", "expose_to_lua": true },
+      { "id": "DS_LUAJIT_lag_comp_clear_slot", "expose_to_lua": true }
+    ]
+  },
+  "lua": {
+    "entry": "modmain.lua",
+    "requires": [
+      "DS_LUAJIT_entity_get_raw_ptr",
+      "DS_LUAJIT_lag_comp_init",
+      "DS_LUAJIT_lag_comp_update_snapshot",
+      "DS_LUAJIT_lag_comp_apply_all",
+      "DS_LUAJIT_lag_comp_restore_all",
+      "DS_LUAJIT_lag_comp_clear_slot"
+    ]
+  }
+}

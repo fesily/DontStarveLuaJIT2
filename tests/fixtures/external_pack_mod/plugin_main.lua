@@ -1,0 +1,3 @@
+local ctx = ...
+GLOBAL.assert(ctx.mod_env == env)
+print("[example.external] plugin_main loaded", ctx.injector, ctx.game_lua_injector)

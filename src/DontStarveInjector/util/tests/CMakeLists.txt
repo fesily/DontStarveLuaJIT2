@@ -14,3 +14,4 @@ target_compile_definitions(test_util PRIVATE
 )
 
 add_test(NAME test_all COMMAND test_util --duration=true)
+set_tests_properties(test_all PROPERTIES LABELS "offline;offline_native")

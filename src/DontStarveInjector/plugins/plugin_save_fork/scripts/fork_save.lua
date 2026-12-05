@@ -1,18 +1,10 @@
--- The state hand-off clears GLOBAL.GameInjector; the package env carries the owning mod's
--- table, so prefer it and keep the GLOBAL read only for pre-hand-off hosts.
-local GameInjector = GameInjector
-if type(GameInjector) ~= "table" then
-    GameInjector = _G.GameInjector
-end
-if not GameInjector or not GameInjector.DS_LUAJIT_fork_save then
-    return
-end
-
-local fork_save = GameInjector.DS_LUAJIT_fork_save
-local fork_save_exit = GameInjector.DS_LUAJIT_fork_save_exit
-local fork_save_cleanup = GameInjector.DS_LUAJIT_fork_save_cleanup
-local fork_save_wait = GameInjector.DS_LUAJIT_fork_save_wait
-local fork_save_poll = GameInjector.DS_LUAJIT_fork_save_poll
+local ctx = ...
+local services = ctx.services
+local fork_save = services:get("DS_LUAJIT_fork_save")
+local fork_save_exit = services:get("DS_LUAJIT_fork_save_exit")
+local fork_save_cleanup = services:get("DS_LUAJIT_fork_save_cleanup")
+local fork_save_wait = services:get("DS_LUAJIT_fork_save_wait")
+local fork_save_poll = services:get("DS_LUAJIT_fork_save_poll")
 
 local old_SaveGame = _G.SaveGame
 if type(old_SaveGame) ~= "function" then

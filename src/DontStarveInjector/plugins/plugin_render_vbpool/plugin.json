@@ -1,0 +1,9 @@
+{
+  "id": "render.vbpool",
+  "native": {
+    "entry": "plugin_render_vbpool",
+    "enabled_by": "EnableVBPool",
+    "requires": ["DS_LUAJIT_get_render_backend_name"],
+    "provides": [{ "id": "DS_LUAJIT_set_vbpool_enabled", "expose_to_lua": true }]
+  }
+}

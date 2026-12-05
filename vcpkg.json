@@ -42,6 +42,10 @@
       "name": "mimalloc"
     },
     {
+      "name": "mimalloc-override",
+      "platform": "!windows"
+    },
+    {
       "name": "sol2"
     },
     {
@@ -57,7 +61,8 @@
       "name": "slikenet"
     },
     {
-      "name": "libdwarf"
+      "name": "libdwarf",
+      "platform": "linux"
     }
   ]
 }

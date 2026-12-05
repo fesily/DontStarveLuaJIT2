@@ -14,7 +14,6 @@ local function run_case(name, fork_result, opts)
     opts = opts or {}
     local old_print = print
     local old_save_game = _G.SaveGame
-    local old_game_injector = _G.GameInjector
     local old_the_world = _G.TheWorld
     local old_the_net = _G.TheNet
     local old_shard_index = _G.ShardGameIndex
@@ -44,7 +43,6 @@ local function run_case(name, fork_result, opts)
     local function restore_globals()
         print = old_print
         _G.SaveGame = old_save_game
-        _G.GameInjector = old_game_injector
         _G.TheWorld = old_the_world
         _G.TheNet = old_the_net
         _G.ShardGameIndex = old_shard_index
@@ -133,7 +131,9 @@ local function run_case(name, fork_result, opts)
     }
 
     local poll_index = 0
-    _G.GameInjector = {
+    -- The plugin Lua face receives its native face through ctx.services (the
+    -- one-plan contract), not through GLOBAL.GameInjector.
+    local native_services = {
         DS_LUAJIT_fork_save = function()
             return fork_result
         end,
@@ -157,6 +157,13 @@ local function run_case(name, fork_result, opts)
             return opts.poll_status or "idle"
         end,
     }
+    local ctx = {
+        services = {
+            get = function(_, key)
+                return native_services[key]
+            end,
+        },
+    }
 
     _G.SaveGame = function(isshutdown, callback, ...)
         events.save_count = events.save_count + 1
@@ -179,12 +186,16 @@ local function run_case(name, fork_result, opts)
         return "default-save", isshutdown
     end
     package.loaded["scripts.fork_save"] = nil
-    local chunk, load_err = loadfile("Mod/plugins/plugin_save_fork/scripts/fork_save.lua")
+    -- Source of truth, not Mod/plugins: that tree is install output (gitignored)
+    -- and can be stale or absent before the first `cmake --install`.
+    local fork_save_path = (os.getenv("REPO_ROOT") or ".") ..
+        "/src/DontStarveInjector/plugins/plugin_save_fork/scripts/fork_save.lua"
+    local chunk, load_err = loadfile(fork_save_path)
     if not chunk then
         restore_globals()
         error(load_err)
     end
-    chunk()
+    chunk(ctx)
 
     local callback_args = nil
     local function callback(...)

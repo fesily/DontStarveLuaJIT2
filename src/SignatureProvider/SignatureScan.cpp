@@ -374,6 +374,25 @@ bool scan_entry_impl(const EntryDef &def, const ContextView &ctx, ResolveReport 
         out.target_va = target;
         out.target_rva = target - ctx.module_base;
         copy_text(out.pattern, sizeof(out.pattern), hit->pattern);
+        // The cache derives its target from raw_hit_rvas[0] and requires the
+        // verifier to accept it, so record the verified candidate first. For
+        // FilteredLowest the selected hit need not be the lowest one.
+        if (out.hit_count != 0) {
+            const auto selected_rva = hit->address - ctx.module_base;
+            uint32_t slot = out.hit_count - 1;
+            for (uint32_t i = 0; i < out.hit_count; ++i) {
+                if (out.raw_hit_rvas[i] == selected_rva) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot != 0) {
+                std::memmove(&out.raw_hit_rvas[1], &out.raw_hit_rvas[0], slot * sizeof(out.raw_hit_rvas[0]));
+                std::memmove(&out.target_rvas[1], &out.target_rvas[0], slot * sizeof(out.target_rvas[0]));
+            }
+            out.raw_hit_rvas[0] = selected_rva;
+            out.target_rvas[0] = out.target_rva;
+        }
         return true;
     }
 

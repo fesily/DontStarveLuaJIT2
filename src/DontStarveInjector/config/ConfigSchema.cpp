@@ -54,6 +54,10 @@ bool ConfigSchemaRegistry::add(OptionSchemaEntry e) {
     return entry_equal(it->second, e);
 }
 
+bool ConfigSchemaRegistry::remove(std::string_view key) {
+    return entries_.erase(std::string(key)) != 0;
+}
+
 const OptionSchemaEntry *ConfigSchemaRegistry::find(std::string_view key) const {
     auto it = entries_.find(std::string(key));
     if (it == entries_.end()) {
@@ -207,10 +211,35 @@ void RegisterCoreVmOptionSchema(ConfigSchemaRegistry &r) {
     }
 }
 
+namespace {
+
+// AngleBackend is a widget option in Mod/modinfo.lua (codegen:
+// ModConfigurationOptions::AngleBackend), not a package row: the render.angle package
+// declares no configuration_options. The cascade owns it with the string values the
+// UI offers and the mask business keys always had.
+void RegisterModUiOptionSchema(ConfigSchemaRegistry &r) {
+    constexpr auto kLegacySources =
+        static_cast<::ds::config::ConfigSourceMask>(::ds::config::ConfigSource::ModinfoDefault) |
+        static_cast<::ds::config::ConfigSourceMask>(::ds::config::ConfigSource::SaveFile) |
+        static_cast<::ds::config::ConfigSourceMask>(::ds::config::ConfigSource::EnvOrCmd);
+    OptionSchemaEntry e;
+    e.key = std::string{"AngleBackend"};
+    e.type = ConfigValueType::String;
+    e.default_value = ConfigValue::string(std::string(ModConfigurationOptions::AngleBackend.default_value));
+    for (const auto value : ModConfigurationOptions::AngleBackend.options) {
+        e.allowed.emplace_back(value);
+    }
+    e.allowed_sources = kLegacySources;
+    (void) r.add(std::move(e));
+}
+
+} // namespace
+
 ConfigSchemaRegistry BuildCascadeSchema() {
     ConfigSchemaRegistry r;
     RegisterCoreOptionSchema(r);
     RegisterCoreVmOptionSchema(r);
+    RegisterModUiOptionSchema(r);
     return r;
 }
 

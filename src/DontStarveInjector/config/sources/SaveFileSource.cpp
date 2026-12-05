@@ -23,7 +23,7 @@ ConfigPartial SaveFileSource::read(CascadeContext &ctx) const {
         return partial;
     }
 
-    auto identity = path::build_mod_identity();
+    auto identity = path::build_mod_identity(ctx.modmain_path);
     if (ctx.aliases.empty()) {
         ctx.aliases = identity.aliases;
     }
@@ -34,8 +34,11 @@ ConfigPartial SaveFileSource::read(CascadeContext &ctx) const {
         ctx.modid = identity.modid;
     }
 
-    const auto ownid = std::to_string(ctx.steam_account_id);
-    auto mod_config_data = path::GetModConfigDataDir(ownid);
+    const auto client_save = path::GetClientSaveDirForAccount(ctx.steam_account_id);
+    if (client_save.empty()) {
+        return partial;
+    }
+    const auto mod_config_data = client_save / "mod_config_data";
     auto canonical_save_path =
         mod_config_data / path::GetModConfigDataFileName(identity.canonical_modname);
     spdlog::info("resolved client mod config data dir to {}", mod_config_data);

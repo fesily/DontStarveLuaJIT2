@@ -38,6 +38,14 @@ endif()
 
 get_filename_component(FRIDA_GUM_LIBRARY_DIR "${FRIDA_GUM_LIBRARIES}" DIRECTORY)
 
+if (WIN32)
+    # The amalgamated header carries `#pragma comment(lib, "frida-gum.lib")`, so a
+    # TU that includes frida-gum.h pulls the import lib in by name. Targets that do
+    # not link Frida::Gum (plugin_dummy reaches the header transitively) would
+    # otherwise fail with LNK1104 because no directory holds that name.
+    link_directories("${FRIDA_GUM_LIBRARY_DIR}")
+endif()
+
 if (NOT TARGET Frida::Gum)
     if (WIN32)
         # PE: full-path IMPORTED is fine; GET_RUNTIME_DEPENDENCIES handles it.

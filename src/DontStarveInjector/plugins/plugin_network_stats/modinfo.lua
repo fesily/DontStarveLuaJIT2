@@ -19,14 +19,6 @@ all_clients_require_mod = false
 -- Optional engine
 priority = 42
 
--- Private Host fields (additive; Host invokes `when` later with real ctx)
-plugin_id = "network.stats"
-phases = "AfterModMain"   -- Lua face only; native face remains EarlyNative in C++ projection
-depends = {}
-soft_depends = {}
-conflicts = {}
-support_reload = false
-
 configuration_options = {
     {
         name = "EnableClientPing",
