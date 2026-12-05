@@ -166,13 +166,72 @@ referenceIndex = -1                       @0x188
  39,40      0（vtable 结束）
 ```
 
-- 上游声明 8（基类）+ 37（自有）= **45 槽**；实测 **39 槽** ⇒ 至少 6 个上游自有虚函数没有对应槽位，
-  同时多了 1 个新的。**精确的删除集合需要再做一次 LCS 对齐**，本轮没做——已列入待办。
-- slot 23 的 `OnUserReplicaPostSerializeTick` 与 arm64/i386 两侧一致，三平台互证。
+- 上游声明 2（dtor）+ 6（基类方法）+ 37（自有）= **45 槽**；实测 **39 槽** ⇒ 净 −6 = **删 7 增 1**。
+  具体是哪 7 个见下一小节。
+- ⚠️ **Mach-O 侧的名字不可全信**：这个 vtable 没有 `_ZTV` 符号（PTR 未命名），且部分槽落在 DST 代码簇，
+  Ghidra 会把 ICF 折叠后的地址标成邻近的 DST 函数（例如 slot 25 被标成 `cNetworkClientObject2::Deserialize`）。
+  **槽数可信，逐槽名字要以 ELF 侧为准。**已实测到一例：x64 slot 21 被 Ghidra 标成
+  `OnUserReplicaPreSerializeTick_44390`，而同一函数的分析注释里写着
+  `folded copy … alias: RakNet::Replica3::OnUserReplicaPostSerializeTick`——ICF 把两个同体函数折叠后，
+  符号名指向了 DST 那一份。所以"x64 有 PreSerializeTick、Android 没有"这类结论**不能只看名字下**，
+  必须回到具名 `_ZTV` 的一侧（下一小节）。
 - ⚠️ **纠正一个曾经的误判**：`QueryConstruction_ClientConstruction` / `_ServerConstruction` / `_PeerToPeer`、
   `QuerySerialization_*Serializable`、`QueryActionOnPopConnection_{Client,Server,PeerToPeer}` 这一整套
   **上游 4.081 本来就有**（`Source/ReplicaManager3.h` 内 18 处命中），不是 Klei 加的。
   Klei 在 `Replica3` 上真正新增的虚函数只有 `OnUserReplicaPostSerializeTick` 一个。
+
+#### Replica3 到底删了哪 7 个：以 Android `_ZTVN6RakNet7Replica3E` 为准
+
+Android 侧的 vtable 是**有符号的**（ctor `RakNet::Replica3::Replica3` @`0x00a59130` 存的是具名
+`PTR__Replica3_00fd4b38`），所以逐槽名字可信。它同样是 **39 槽**、同样 10 个 `__cxa_pure_virtual`——
+与 x64 macOS 结构一致，但名字对得上上游，可以据此定删除集。
+
+纯虚数量给了硬约束：上游 12 个纯虚，DST 只剩 10 个纯虚槽 ⇒ **必有 2 个纯虚被删**；
+上游 25 个非纯虚，DST 只剩 20 个可对上的具名槽 ⇒ **必删 5 个非纯虚**。合计 7。
+
+| # | 被删的上游虚函数 | 上游纯度 | 判定依据 |
+|---|---|---|---|
+| 1 | `PostSerializeConstruction` | 有默认实现 | 四个名字在**全部 5 个构建**里函数数为 0；中段恰好缺 4 槽 |
+| 2 | `PostDeserializeConstruction` | 有默认实现 | 同上 |
+| 3 | `PostSerializeConstructionExisting` | 有默认实现 | 同上 |
+| 4 | `PostDeserializeConstructionExisting` | 有默认实现 | 同上 |
+| 5 | `OnUserReplicaPreSerializeTick` | 有默认实现 | Android vtable 里没有；**PC/macOS 有**（slot 21）⇒ 平台分叉 |
+| 6-7 | `SerializeDestruction`、`DeserializeDestruction`、`QueryActionOnPopConnection` 三者中的**两个** | 均为纯虚 | 位置强制：上游这三项连续，DST 在 `DeserializeConstructionExisting`(16) 与 `OnPoppedConnection`(18) 之间只剩 1 槽。**三者都显示为 `__cxa_pure_virtual`，从 vtable 本身无法区分谁留谁走** |
+
+对齐后 Android 完整槽序（`_ZTVN6RakNet7Replica3E` @`0xfd4b38`）：
+
+```
+ 0,1   ~Replica3 D2/D0                       0x00a591c8 / 0x00a592d8
+ 2..7  NetworkIDObject 六项                   与上游同名同序，未改
+ 8     PURE          WriteAllocationID
+ 9     PURE          QueryConstruction
+10     QueryDestruction                      0x0093ba88
+11     PURE          QueryRemoteConstruction
+12     QueryRelayDestruction                 0x0093ba90
+13     PURE          SerializeConstruction
+14     PURE          DeserializeConstruction
+15     SerializeConstructionExisting         0x007d7edc
+16     DeserializeConstructionExisting       0x007d7ee0
+17     PURE          ← SerializeDestruction / DeserializeDestruction / QueryActionOnPopConnection 三选一
+18     OnPoppedConnection                    0x0093ba98
+19,20  PURE          DeallocReplica / QuerySerialization / Serialize 中的两个
+21     ★OnUserReplicaPostSerializeTick       0x00983dec   （Klei 新增，插在这里）
+22     PURE          上述三者中剩下的一个
+23     OnSerializeTransmission               0x007d7ee8   （保留！x64 侧曾误判为已删）
+24     PURE          Deserialize
+25     PreDestruction                        0x007d7eec
+26..37 Query{Construction,RemoteConstruction}_{Client,Server,PeerToPeer}
+       + QuerySerialization_{Client,Server,PeerToPeer}Serializable
+       + QueryActionOnPopConnection_{Client,Server,PeerToPeer}   ← 12 项与上游 25..36 完全一致
+38     BroadcastDestruction                  0x00a592dc   （保留！紧跟 D0 dtor，RakNet 代码段）
+```
+
+注意 15/16、23、25 这几个 RakNet 默认实现落在 `0x007d7edc..0x007d7ef4` 这 24 字节里——都是空体
+`{}`，被链接器排在一起，这是"它们是上游默认实现而非 DST 覆盖"的旁证。
+
+**残留未知**：第 6-7 项到底是哪两个。唯一的破法是看调用点——反编译 Android 上
+`Connection_RM3` 的销毁发送路径，数它用到的 `(replica + N*8)` 偏移，就能定出 slot 17 的真实身份。
+本轮没做。
 
 #### Klei RM3 补丁函数的符号存在性矩阵
 
@@ -370,7 +429,7 @@ EOS 是 2018 年后的技术，却住在基线 4.081 的库里。
 | 全部返回类型 | 反编译对应函数看返回值寄存器/是否无返回；`GetVPort`、`IsEOSSocket` 这类是平凡函数，成本很低 |
 | 全部函数体 | 逐个反编译；`ReplicaManager3::Update` 的重写已在 r1 报告里描述过一半 |
 | `RakPeerSocket` 与 `RakNetSocket2` 的真实关系 | 读 `RakPeerSocket` ctor 的 vtable store 与首个基类 ctor 调用 |
-| `Replica3` 虚表的精确删除集合 | x64 实测 39 槽已具名（§1.5），但"哪 6~7 个上游自有虚函数被删"需要把实测序列与上游声明序做一次 LCS 对齐；slot 33 的同名 thunk 也要单独定身份 |
+| `Replica3` 删除集中"三选二"那一项 | §1.5 已定出 7 个里的 5 个 + 一个三元组；确定 slot 17 身份要反编译 Android `Connection_RM3` 的销毁发送路径，数 `(replica + N*8)` 偏移 |
 | MSVC vftable 的绝对索引 | Windows 侧只核到"`SerializeMessageHeader` 紧邻 `GetConstructedReplicas`、到 `SendSerialize` 距离 10 槽"这一不变量；MSVC 的 vftable 前导布局与 Itanium 不同，要对绝对槽号得先确定 dtor/RTTI 前置项排布 |
 | `Connection_RM3` 尾成员语义 | i386 上 +4 B、arm64/x64 上表现为一个 u64；仍无名无用途 |
 | `ReplicaManager3` 的 arm64/x64 布局 | `types_android_2.3.1.hpp` 里那份重建自相矛盾（`pluginBase[16]` 对上 `PluginInterface2` 实为 24 B），不能直接用；需从 RM3 ctor 重新量 |
