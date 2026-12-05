@@ -31,8 +31,14 @@ Android NDK 的 `std::__ndk1::basic_string<char, …>` 即 `std::string`，下�
 
 ## 1. 影响 ABI / vtable / 布局的结构差异
 
-这一节价值最高，也**不是**从符号表来的——来自本仓已有的逐字段核对
-`docs/superpowers/type-recovery/raknet-review-r1-replica3.md`（对照对象正是 4.081 这棵树）。
+这一节价值最高，也**不是**从符号表来的。两个独立来源：
+
+1. `docs/superpowers/type-recovery/raknet-review-r1..r5.md`（2026-08-08）——逐字段核对，但对象是
+   **i386 32 位 macOS 构建** `dontstarve_steam`（Clang，`uint64_t` 4B 对齐）。
+2. `3rd/dst/game_decompiler/types_android_2.3.1.hpp`（2026-12-04）——**arm64** 恢复库，带 ctor store 偏移、
+   `_ZTV` / `_ZTI` 地址与 mangled 名。
+
+两份对"哪些成员被加过"结论一致；**绝对字节数不可互相照搬**，见 §1.2。
 
 | 项 | 上游 4.081 | DST 二进制 | 性质 |
 |---|---|---|---|
@@ -57,6 +63,46 @@ macOS 侧逐字节复核过：偏移 5753178 处是
 **PC/macOS 那份 vendor 基线早于 Android**，Android 与 4.081 在这一槽上完全一致。
 两边都把 `ID_USER_PACKET_ENUM` 换成了 Klei 自己的 `ID_PACKET_ENUM_SIZE`，再往里追加
 约 35 个 `ID_DST_*` 与约 22 个 `ID_SHD_*`。
+
+### 1.2 ABI 限定：上表的字节数是 i386 的
+
+r1..r5 全部量在 32 位 Clang i386 上（`__darwin_size_t`=4，`uint64_t` 只 4B 对齐）。同一批类型在 arm64 上
+按 `types_android_2.3.1.hpp` 实测如下 —— **字段集合完全相同，只是对齐/指针宽度不同**，
+所以"某类型没被魔改"这个定性结论可迁移，具体尺寸不可：
+
+| 类型 | i386（r1/r4/r5） | arm64（2.3.1 恢复库） | 差异来源 |
+|---|---|---|---|
+| `RakNetGUID` | 12 | 16（`qwG`@0 + `wSystemIndex`@8 + pad6） | u64 对齐 4→8；MSVC x64 也会是 16 |
+| `NetworkIDObject` | 24 | 40（vptr + 4×8） | 同上 |
+| `SystemAddress` | 20 | 24（addr16 + debugPort2 + systemIndex2 + pad4） | 结构相同，仅补齐 |
+| `BitStream` | 276 | 288 | 同上 |
+| `LastSerializationResultBS` | 280 | 296（= BitStream 288 + indicesToSend，由 `Replica3` 里 0x50→0x178 的跨度反推） | 同上 |
+| `Replica3` | 344 = 0x158 | ≈400 = 0x190（派生类字段一律放在 0x190） | 同上 |
+| `PRO` | 16 | 16 | 无（唯一跨 ABI 不变的） |
+
+⇒ **别把 344/672/1116 当通用值写进 hook 或 struct 定义。**换目标架构必须重新量。
+
+### 1.3 虚表：哪些真被改了（arm64 侧已逐个核过槽序）
+
+用 `types_android_2.3.1.hpp` 记录的虚函数顺序对比本树 `Source/*.h` 的声明序：
+
+| 类 | 结论 | 证据 |
+|---|---|---|
+| `PluginInterface2` | **未改** | 上游 17 项（dtor + 16）与恢复库槽序逐项同名同序：`~PI2, OnAttach, OnDetach, Update, OnReceive, OnRakPeerStartup, OnRakPeerShutdown, OnClosedConnection, OnNewConnection, OnFailedConnectionAttempt, UsesReliabilityLayer, OnDirectSocketSend, OnDirectSocketReceive, OnReliabilityLayerNotification, OnInternalPacket, OnAck, OnPushBackPacket`；`_ZTVN6RakNet16PluginInterface2E @0xed9cf0` |
+| `NetworkIDObject` | **未改** | 上游 7 项与恢复库逐项同名同序；`_ZTVN6RakNet15NetworkIDObjectE @0xed95d0` |
+| `RPC4` | **未改**（i386 侧） | r3：18 槽 = 17 虚函数 + D1/D0 双槽 + 2 个 0 终止，`_ZTV` @0x45b568 |
+| `Connection_RM3` | **插了一个虚函数** | 上游槽 3 之后插入 `SerializeMessageHeader(BitStream&, unsigned char, unsigned char) const`（`_ZNK6RakNet14Connection_RM322SerializeMessageHeaderERNS_9BitStreamEhh @0xa57248`），**其后每个虚函数整体后移一位**：`SerializeOnDownloadStarted` 从上游槽 4 变槽 5，依此类推。上游根本没有这个方法名 |
+| `Replica3` | **加了新虚函数**，完整槽序仅 i386 侧量过 | `_ZN6RakNet8Replica330OnUserReplicaPostSerializeTickEv` 在 `types_android_2.2.1.hpp:1679`(@0x896d10) 与 2.3.1 里都在，且 DST 侧 `cNetworkComponent`(@0x7e628c)、`cNetworkClientObject2`(@0x93b3a0) 各自 override ⇒ 端到端接上了。但 2.3.1 恢复库把 `Replica3` 当纯数据 struct 建模，**没有枚举它的虚表**；40 槽 vs 45 槽、`OnPoppedConnection` 移位这些只在 r1 的 i386 构建上有据 |
+
+注意 `Connection_RM3` 那条与 r1 冲突：r1（更旧的 i386 构建）写的是"虚表 16 槽 = 原版数量 ✓，无新增虚函数"。
+合理解释是 `SerializeMessageHeader` 属于后续版本才加的补丁，与 §1.1 的平台分叉同源。
+按现有证据取**新版本为准**。
+
+### 1.4 一段丢失的历史
+
+`raknet-review.md` 记着 2026-08-10 曾把那三处魔改回写进当时的 `3rd/RakNet/Source/ReplicaManager3.h/.cpp`
+（`UNKNOWN_0x29C` / `UNKNOWN_0x1C/24/2C/34` 等命名）。那份工作副本从未入库（`.gitignore` 一直排除 `3rd/RakNet/`），
+现在磁盘上也不存在了。本树是重新 vendor 的**纯上游**，所以那些回写没有留下来——要复现得照本节重做。
 
 ## 2. Socket 后端接缝（Klei 自有，上游完全没有）
 
