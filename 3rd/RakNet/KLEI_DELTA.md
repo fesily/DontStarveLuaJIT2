@@ -285,8 +285,63 @@ index 49 那格恰好等于 `__cxa_pure_virtual`，无法判定是 Klei 留下�
 有两个 vptr（`+0` 走 `cEntityComponent`，`+0x20` 走 `Replica3`）。拿 `Replica3*` 去 hook 服务端实体组件时，
 指针本身带 `+0x20` 偏移，且它的次基表里全是 `+0x20` 调整的 non-virtual thunk —— 按"同一函数地址"去匹配会漏。
 
-尚未测：这些尾巴函数的**调用点**（谁在什么时机调 `IsRetired`/`NotifyReplicaOfMessageDeliveryStatus`）。
-本轮可用的 MCP 工具里没有 xref 查询，只能等通道恢复或用二进制静态扫。
+#### 尾巴虚函数的调用点：xref 通道绕不过去，改用 .text 字节扫槽位派发
+
+先说 xref 为什么没用。`load_tool_group("xref")` 之后 `get_xrefs_to` 对十个尾巴地址逐个查（Android），
+**CALL 类型引用数为 0**，每个地址只有三类引用：
+
+| 引用类型 | 例子 | 含义 |
+|---|---|---|
+| `DATA` ×2 | `0x00fc9870…`、`0x0063b400…` | vtable 槽本身 + 另一张同指针表 |
+| `INDIRECTION` ×1 | `0x005d6f14…` | 又一张指针表（非代码） |
+| `EXTERNAL` | Entry Point | 导入面伪影 |
+
+也就是说这些函数**只被虚派发**，静态上没有任何直接 `bl`。所以只能反过来找**派发点**。
+
+可行的通道（本轮验证有效）：把 `.text` 整段读下来，本地按 AArch64 编码配对
+`LDR xt,[xn,#off]` + `BLR xt`：
+
+```
+LDR (imm, 64-bit):  word & 0xFFC00000 == 0xF9400000 , off = ((word>>10)&0xFFF)*8
+BLR:                word & 0xFFFFFC1F == 0xD63F0000 , Rn = (word>>5)&0x1F
+再加约束：off ∈ {8*slot}（slot 8..48）、该基址寄存器最近一次是 `ldr xb,[xa,#0]`（取 vptr）、
+          两条指令间距 ≤10
+```
+
+`.text` = `0x00706000..0x00f8a6eb`（8.93 MB），分 9 段各 1 MB 读完。结果：
+
+| 项 | 数 |
+|---|---|
+| slot 8..38（RakNet 契约）派发点 | 3959 |
+| slot 39..48（DST 尾巴）派发点 | **115**，落在 **83** 个不同函数里 |
+| 每槽分布 | 39:11 / 40:16 / 41:16 / 42:24 / 43:6 / 44:10 / 45:12 / 46:4 / 47:14 / 48:2 |
+
+**这个通道有假阳性，而且不少。** `0x138..0x180` 在别的类里就是普通字段偏移：反编译
+`FUN_00bc13a0`（看起来 6 次调 `SerializeDestruction`）结果是 freetype —— 里面写着 `FT_MulDiv`；
+`RAND_DRBG_*`/`EC_KEY_*`/`CRYPTO_gcm128_*`/`FT_Get_*`/Bullet 的 `stepSimulation` 全是撞上的。
+压噪声要叠三重过滤：**共派发**（同函数还派发 canonical 槽）、**地址聚簇**（`cNetwork*` 具名函数聚在
+`0x7d5fe4..0x7d915c` 与 `0x93a38c..0x996c3c`）、**反编译看限定类型**。
+
+三重过滤后**已证实**的调用点（括号内是反编译里看到的实参个数与出现的类型名）：
+
+| 槽 | 调用者 | 站点 | 证据 |
+|---|---|---|---|
+| 41 `GetName()` | `cNetworkManager::GetClientName` | `0x7d7f64` | `(**(code**)(*plVar2 + 0x148))()`，函数里出现 `cNetworkComponent` |
+| 41 | `NotifyNetworkClientRemoved` | `0x94dc4c`(+0x148) | 出现 `cNetworkClientObject2` / `cNetworkRPCManager` |
+| 39 `StopTracking(guid)` | `UpdateDisconnectNotificationQueue` | `0x94afa4`(+0x138) | 出现 `cNetworkManager` |
+| 39 + 40 | `CloseConnection` | `0xa2ddbc`：`+0x138`、`+0x140` | 同一函数里两个槽都派发了；出现 `RakPeer` |
+| 40 `IsRetired()` | `QueryReplicaList` | `0x97f81c`(+0x140) | 出现 `Replica3` / `cNetworkReplicaManager` / `cNetworkConnection` —— 列举 replica 时过滤已退役的 |
+| 42 `SerializeDestruction(bs,conn)` | `PushNotificationToProducer` | `0xa2e35c`(+0x150) | `(**(code**)(*(long*)this + 0x150))(this,&local_b0)`；出现 `RakPeer` / `Packet` |
+| 45 `DesConstructionRequestAccepted` | `DebugPrintNetwork` | `0x94e780`：`**(this+0x240) + 0x168` | 出现 `ReplicaManager3` / `cNetworkManager` |
+
+语义上一眼说得通：**连接拆除**路径同时用 `IsRetired` + `StopTracking`（`CloseConnection` 三兄弟都在），
+**列举/展示**路径用 `IsRetired` 与 `GetName`，**发送销毁**走 `SerializeDestruction`。
+
+未证实：slot 43 `DeserializeDestruction`（唯一候选 `FUN_00c1cab0` 的 `+0x158` 调用形如 3 实参，
+与本函数 2 参数签名不符，且该函数无 Replica 相关类型）、slot 44/46/47/48。
+`NotifyReplicaOfMessageDeliveryStatus` 全局只有 2 个候选点（`~RakPeer` @`0xa29c84`、`FUN_00ea7658`），
+量级上像是几乎不走的路径。要把这四个钉死，得对候选函数逐个做"实参个数 + 对象来源"核对，
+或者干脆上动态（专用服务器 harness 下断在派发点）。
 
 对齐后 Android 完整槽序（`_ZTVN6RakNet7Replica3E` @`0xfd4b38`）：
 
