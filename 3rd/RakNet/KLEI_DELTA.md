@@ -221,11 +221,72 @@ Android 侧的 vtable 是**有符号的**（ctor `RakNet::Replica3::Replica3` @`
 上游 12 个纯虚减去被删的 `SerializeDestruction` / `DeserializeDestruction` 正好等于这 10 个，
 一个不多一个不少 —— 删除集至此完全确定，不再是推断。
 
-附带发现：DST 在具体 replica 类尾部**追加了一批上游没有的虚函数**
-（`StopTracking`、`IsRetired`、`GetName`、`SerializeConstructionRequestAccepted`、
-`DeserializeConstructionRequestAccepted`、`SerializeConstructionRequestRejected`、
-`DeserializeConstructionRequestRejected`、`NotifyReplicaOfMessageDeliveryStatus`；
-`rg` 在 `ReplicaManager3.h` 里全部 0 命中）。这些挂在派生类上，不在 RakNet 命名空间的契约里。
+#### DST 自己的 replica 类树：尾巴上的私有虚函数（hook 前必读）
+
+上面那批"上游没有的名字"不是散落在某个类上，而是构成一条**DST 私有的继承链**，从 `Replica3` 接出去。
+证据来自 ctor 的基类调用 + RTTI + 三个类的 vtable 实测：
+
+```mermaid
+classDiagram
+  NetworkIDObject <|-- Replica3
+  Replica3 <|-- cNetworkReplica
+  cNetworkReplica <|-- cNetworkTileRegion
+  cNetworkReplica <|-- cNetworkClientObject2
+  cEntityComponent <|-- cNetworkComponent
+  cNetworkReplica <|-- cNetworkComponent
+```
+
+边上的语义（图里画不下）：`Replica3` 39 槽 / `sizeof 0x190`；`cNetworkReplica` 加 39..41 三个虚函数、
+无自有字段（`sizeof` 仍 `0x190`）；`cNetworkClientObject2` 一路加到 48（共 49 槽），自有字段从 `0x190` 起；
+`cNetworkTileRegion` 只加 `ConstructionRequest*` + `Notify`，没有 SD/DD；
+`cNetworkComponent` 是多继承，`cNetworkReplica` 子对象在 `+0x20`。
+
+关键实测：
+
+| 事实 | 证据 |
+|---|---|
+| `cNetworkClientObject2` **直接**沿 `cNetworkReplica`→`Replica3` 单继承 | ctor `0x0093a38c` 里 `RakNet::Replica3::Replica3((Replica3*)this)`；`cNetworkReplica` 无自有字段、ctor 被内联掉，所以看到的是 Replica3 的 ctor |
+| `sizeof(cNetworkReplica) == sizeof(Replica3) == 0x190` | 派生类自有字段都从 `0x190` 开始（两个叶子都是），RTTI `_ZTI15cNetworkReplica` 的 base = `Replica3@0` |
+| **`cNetworkReplica` 只加 3 个虚函数**：39 `StopTracking`、40 `IsRetired`、41 `GetName` | `cNetworkComponent` 的**次基表**（存在 `this+0x20`，`PTR__cNetworkComponent_00fc40b8`）长度正好 42 槽，尾部三格是 `non-virtual thunk to cNetworkComponent::{StopTracking,IsRetired,GetName}` —— thunk 只因 `+0x20` 的 this 调整 |
+| 四个 `*ConstructionRequest*` **不在公共基类里**，是各具体类自己声明的 | `cNetworkClientObject2` 把 `SerializeDestruction`(42)/`DeserializeDestruction`(43) 插在 44..47 之前；若这四个由 `cNetworkReplica` 声明，它们必须固定占 42..45，位置会撞车。三个类各有独立实现地址（`cNetworkClientObject2` `0x93bacc..d8`、`cNetworkComponent` `0x7d7e50..74`、`cNetworkTileRegion` 另有一套） |
+| `cNetworkComponent` 把 `Replica3` 的全部 31 个自有虚函数都实现了（0 纯虚） | 其次基表 8..38 无一格等于 `__cxa_pure_virtual`(`0x11c9110`)，全指向 `0x7d7xxx` 区间；对比 `cNetworkClientObject2` 保留 10 个"基类纯虚 + 本类实现" |
+| slot 38 边界第三次被交叉确认 | 三个不同的表（`Replica3` 本体、`cNetworkClientObject2`、`cNetworkComponent` 次基表）在 index 38 上都落在**同一个地址** `0x00a592dc`（`BroadcastDestruction`，未被覆写） |
+
+`cNetworkClientObject2` 尾部逐槽（Android 2.3.1，签名取自反编译注释里的限定名）：
+
+| idx | 签名 | 地址 | 备注 |
+|---|---|---|---|
+| 39 | `void StopTracking(RakNetGUID const&)` | `0x0093baa8` | 空体 |
+| 40 | `unsigned char IsRetired()` | `0x0093baac` | |
+| 41 | `char* GetName() const` | `0x0093bab4` | |
+| 42 | `void SerializeDestruction(BitStream*, Connection_RM3*)` | `0x0093bac0` | 空体；**上游有、基类被删的那个** |
+| 43 | `unsigned char DeserializeDestruction(BitStream*, Connection_RM3*)` | `0x0093bac4` | 同上 |
+| 44 | `void SerializeConstructionRequestAccepted(BitStream*, Connection_RM3*)` | `0x0093bacc` | |
+| 45 | `… DeserializeConstructionRequestAccepted(...)` | `0x0093bad0` | |
+| 46 | `… SerializeConstructionRequestRejected(...)` | `0x0093bad4` | |
+| 47 | `… DeserializeConstructionRequestRejected(...)` | `0x0093bad8` | |
+| 48 | `void NotifyReplicaOfMessageDeliveryStatus(RakNetGUID, unsigned int, bool)` | `0x0093badc` | 空体；`cNetworkTileRegion` 也有，`cNetworkComponent` **没有** |
+
+⇒ **49 槽**（0..48）。原先记的 52 是把紧邻数据当成槽了：index 50 的值 `0x0005469b5` 是奇数，
+AArch64 指令地址不可能落在那儿；index 51 `0x000fc4208` 也查不到函数。这正是"首个零之后即表尾"这条
+启发式会踩的坑的反向版本 —— 这次是没零可依，只能靠**目标必须是合法代码地址**来截断。
+index 49 那格恰好等于 `__cxa_pure_virtual`，无法判定是 Klei 留下的未实现纯虚还是邻表首格；对 hook 无影响。
+
+**x64 r759671 的尾巴不完全一样**（同为 49 槽，但内容错位一格）：index 39 是一格空体桩、却带着
+`RakNet::Replica3::BroadcastDestruction` 的 mangled name，然后才是 `StopTracking`(40)、`IsRetired`(41)、
+`GetName`(42)、SD(43)、DD(44)、`ConstructionRequest*`(45..48)，而且**整个构建里没有
+`NotifyReplicaOfMessageDeliveryStatus` 这个符号**。所以：
+
+> **尾巴上的绝对下标是「构建 + 具体类」的函数，绝不能跨构建或跨类硬编码。**
+> 只有 0..38 是 RakNet 契约（本次已在 Android/x64 双 ABI 上证同），可以按偏移 hook；
+> ≥39 一律要先按当前构建重新对齐一次。
+
+另一个必须记住的形状差异：`cNetworkComponent` 是**多继承**，`cNetworkReplica` 子对象在 **+0x20**，
+有两个 vptr（`+0` 走 `cEntityComponent`，`+0x20` 走 `Replica3`）。拿 `Replica3*` 去 hook 服务端实体组件时，
+指针本身带 `+0x20` 偏移，且它的次基表里全是 `+0x20` 调整的 non-virtual thunk —— 按"同一函数地址"去匹配会漏。
+
+尚未测：这些尾巴函数的**调用点**（谁在什么时机调 `IsRetired`/`NotifyReplicaOfMessageDeliveryStatus`）。
+本轮可用的 MCP 工具里没有 xref 查询，只能等通道恢复或用二进制静态扫。
 
 对齐后 Android 完整槽序（`_ZTVN6RakNet7Replica3E` @`0xfd4b38`）：
 
