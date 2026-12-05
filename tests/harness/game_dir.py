@@ -1,7 +1,7 @@
 """Game install / binary discovery shared by harness tests.
 
-Lookup order is CLI path, then ``GAME_DIR``, then ``DST_GAME_DIR``, then the
-platform defaults used by ``tests/plugin_server/run_dedicated_sim_pause.py``.
+Lookup order is CLI path, the configured environment, then platform defaults.
+Client discovery prefers ``DST_GAME_DIR``; server discovery prefers ``GAME_DIR``.
 Env values that are empty or ``OFF`` (root CMakeLists disables GAME_DIR on CI)
 count as unset. No game is launched here.
 """
@@ -49,6 +49,7 @@ def _env_game_dir(name: str) -> Optional[Path]:
 def default_game_dirs() -> List[Path]:
     return [
         Path(r"C:\Program Files (x86)\Steam\steamapps\common\Don't Starve Together"),
+        Path(r"C:\Program Files\Steam\steamapps\common\Don't Starve Together"),
         Path.home() / ".steam/steam/steamapps/common/Don't Starve Together",
         Path("/root/server_dst"),
     ]
@@ -76,17 +77,21 @@ def find_client_exe(game_dir: Path) -> Optional[Path]:
     return None
 
 
-def resolve_game_dir(cli: Optional[Union[Path, str]] = None) -> Optional[Path]:
+def resolve_game_dir(
+    cli: Optional[Union[Path, str]] = None, *, client: bool = False,
+) -> Optional[Path]:
     if cli is not None:
         cli_path = Path(cli)
         if cli_path.is_dir():
             return cli_path
-    for name in ("GAME_DIR", "DST_GAME_DIR"):
+    env_names = ("DST_GAME_DIR", "GAME_DIR") if client else ("GAME_DIR", "DST_GAME_DIR")
+    for name in env_names:
         env_path = _env_game_dir(name)
         if env_path is not None and env_path.is_dir():
             return env_path
+    find_exe = find_client_exe if client else find_server_exe
     for default in default_game_dirs():
-        if default.is_dir() and find_server_exe(default) is not None:
+        if default.is_dir() and find_exe(default) is not None:
             return default
     return None
 

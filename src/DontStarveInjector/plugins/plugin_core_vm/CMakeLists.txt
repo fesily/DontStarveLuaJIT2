@@ -37,6 +37,14 @@ add_custom_command(OUTPUT ${PLUGIN_CORE_VM_DIR}/injector/PluginPackageLoader.c
 )
 add_custom_target(PluginPackageLoader DEPENDS ${PLUGIN_CORE_VM_DIR}/injector/PluginPackageLoader.c)
 
+set(LUA_SURFACE_SOURCE "${PROJECT_SOURCE_DIR}/Mod/scripts/luajit_surface.lua")
+set(LUA_SURFACE_EMBEDDED "${CMAKE_CURRENT_BINARY_DIR}/LuaJitSurface.inc")
+add_custom_command(OUTPUT "${LUA_SURFACE_EMBEDDED}"
+    COMMAND ${PYTHON_EXECUTABLE_NAME} "${PROJECT_SOURCE_DIR}/tools/lua2c.py"
+            "${LUA_SURFACE_SOURCE}" "${LUA_SURFACE_EMBEDDED}"
+    DEPENDS "${LUA_SURFACE_SOURCE}" "${PROJECT_SOURCE_DIR}/tools/lua2c.py"
+    VERBATIM)
+
 # --- I/O face (same MODULE, grouped under io/) ---
 set(PLUGIN_CORE_VM_IO_SOURCES
     io/gameio.cpp
@@ -87,10 +95,18 @@ if (MSVC)
     list(APPEND PLUGIN_CORE_VM_SOURCES GameLua.def)
 endif()
 
-ds_add_dynamic_plugin(plugin_core_vm ${PLUGIN_CORE_VM_SOURCES})
+ds_add_dynamic_plugin(plugin_core_vm ${PLUGIN_CORE_VM_SOURCES} "${LUA_SURFACE_EMBEDDED}")
+target_include_directories(plugin_core_vm PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(plugin_core_vm GameLuaInjectFramework PluginPackageLoader create_missfuncs)
 if (TARGET luajit-5.1)
     add_dependencies(plugin_core_vm luajit-5.1)
+    set(LUAJIT_SUPPORT_DIR "${PROJECT_BINARY_DIR}/3rd/luajit/variants/default")
+    add_custom_command(TARGET plugin_core_vm POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${LUAJIT_SUPPORT_DIR}/jit" "$<TARGET_FILE_DIR:plugin_core_vm>/scripts/jit"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${LUAJIT_SUPPORT_DIR}/vmdef.lua" "$<TARGET_FILE_DIR:plugin_core_vm>/scripts/jit/vmdef.lua"
+        VERBATIM)
 endif ()
 
 target_link_libraries(plugin_core_vm PRIVATE

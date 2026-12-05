@@ -33,25 +33,18 @@ from __future__ import annotations
 import os
 import signal
 import sys
-import tempfile
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
-from harness.game_dir import find_server_exe, resolve_game_dir  # noqa: E402
-from harness.inject_env import stage_inject_shell  # noqa: E402
-from harness.launch import DedicatedProc  # noqa: E402
+from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
 from harness.logs import tail  # noqa: E402
-from harness.mods import injected_mod  # noqa: E402
-from harness.skip import map_exit, skip_code  # noqa: E402
 
 MOD_SRC = Path(__file__).resolve().parent / "throw_abort"
 FOLDER_NAME = "ds_harness_throw_abort"
 CLUSTER = "DsHarnessThrow"
-SHARD = "Master"
 
 TOKEN_RAN = "[ds_harness] THROW_ABORT"
 NIL_INDEX_EVIDENCE = ("attempt to index local 't' (a nil value)",)
@@ -79,47 +72,14 @@ def _fmt_status(status: int | None) -> str:
 
 
 def main() -> int:
-    game_dir = resolve_game_dir()
-    exe = find_server_exe(game_dir) if game_dir is not None else None
-    if game_dir is None or exe is None:
-        return skip_code("DST dedicated binary not found")
-
-    print(f"[harness] game_dir={game_dir}")
-    print(f"[harness] server_exe={exe}")
-
-    if not stage_inject_shell(game_dir):
-        print("[harness] FAIL: injector shell/real module missing (game is present)")
-        return 1
-
     timeout = float(os.environ.get("DS_T_NIL", "90"))
-    persist_root = Path(tempfile.mkdtemp(prefix="ds_harness_"))
-    proc = DedicatedProc()
-    ok_ran = False
-    ok_nil = False
-    ok_abort = False
-    status = None
-    try:
-        write_offline_cluster(persist_root, CLUSTER, SHARD)
-        try:
-            with injected_mod(game_dir, MOD_SRC, FOLDER_NAME):
-                proc.start(
-                    game_dir,
-                    persist_root,
-                    CLUSTER,
-                    SHARD,
-                    force_mods=FOLDER_NAME,
-                )
-                ok_ran = proc.logs.wait_any([TOKEN_RAN], timeout) is not None
-                ok_nil = proc.logs.wait_any(NIL_INDEX_EVIDENCE, 15.0) is not None
-                ok_abort = proc.logs.wait_any(LOAD_ABORT_EVIDENCE, 30.0) is not None
-                status = proc.exit_code()
-        finally:
-            proc.stop()
-    finally:
-        try:
-            proc.stop()
-        finally:
-            remove_persist_tree(persist_root)
+    with dedicated_executor(CLUSTER) as executor:
+        executor.install_mod(MOD_SRC, FOLDER_NAME)
+        with executor.server(force_mods=FOLDER_NAME) as proc:
+            ok_ran = proc.logs.wait_any([TOKEN_RAN], timeout) is not None
+            ok_nil = proc.logs.wait_any(NIL_INDEX_EVIDENCE, 15.0) is not None
+            ok_abort = proc.logs.wait_any(LOAD_ABORT_EVIDENCE, 30.0) is not None
+            status = proc.exit_code()
 
     if ok_ran and ok_nil and ok_abort:
         print(f"[harness] PASS: {TOKEN_RAN} -> nil index -> mod load failure handled")
@@ -141,4 +101,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(map_exit(main()))
+    sys.exit(run_dedicated_case(main))

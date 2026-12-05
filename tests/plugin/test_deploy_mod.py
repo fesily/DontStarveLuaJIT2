@@ -225,6 +225,69 @@ class DeployTest(unittest.TestCase):
         self.assertIsNone(result["shell"])
 
 
+class ShellRuntimeTest(unittest.TestCase):
+    """The app-local VC++ runtime beside the shell goes into <game>/bin64 too."""
+
+    def _setup(self) -> tuple[Path, Path, Path]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        source = make_tree(
+            root / "Mod",
+            {
+                "bin64/windows/msvcp140.dll": "crt-msvcp",
+                "bin64/windows/vcruntime140.dll": "crt-vcr",
+                "bin64/windows/vcruntime140_1.dll": "crt-vcr1",
+            },
+        )
+        game = root / "steamapps" / "common" / "Don't Starve Together"
+        (game / "bin64").mkdir(parents=True)
+        return source, root / "target", game
+
+    def test_runtime_beside_shell_goes_to_game_bin64(self) -> None:
+        source, target, game = self._setup()
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual(
+            result["runtime"],
+            ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"],
+        )
+        expected = {
+            "msvcp140.dll": "crt-msvcp",
+            "vcruntime140.dll": "crt-vcr",
+            "vcruntime140_1.dll": "crt-vcr1",
+        }
+        for name, body in expected.items():
+            self.assertEqual((game / "bin64" / name).read_text(), body)
+        self.assertTrue((game / "bin64" / "Winmm.dll").is_file())
+
+    def test_no_shell_skips_runtime(self) -> None:
+        source, target, game = self._setup()
+
+        result = dm.deploy(source, target, game_dir=game, shell=False)
+
+        self.assertEqual(result["runtime"], [])
+        self.assertFalse((game / "bin64" / "msvcp140.dll").exists())
+
+    def test_every_dll_beside_shell_is_copied_like_install_bat(self) -> None:
+        source, target, game = self._setup()
+        (source / "bin64" / "windows" / "vccorlib140.dll").write_text("crt-extra")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertIn("vccorlib140.dll", result["runtime"])
+        self.assertEqual((game / "bin64" / "vccorlib140.dll").read_text(), "crt-extra")
+
+    def test_unrelated_dll_beside_shell_is_not_a_runtime(self) -> None:
+        source, target, game = self._setup()
+        (source / "bin64" / "windows" / "Winmm.pdb").write_text("sym")
+
+        result = dm.deploy(source, target, game_dir=game)
+
+        self.assertNotIn("Winmm.pdb", result["runtime"])
+
+
 class SkipRuleTest(unittest.TestCase):
     def test_runtime_and_link_artifacts_skipped(self) -> None:
         for rel in (

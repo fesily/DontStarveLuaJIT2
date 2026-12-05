@@ -62,7 +62,9 @@ using namespace ds::plugin;
 }
 
 // Dev branch patch lives with the VM path (was replace_game_branch_flag_to_dev in Injector).
-#ifdef _WIN32
+// Only Windows and Linux define core.vm.build_type. macOS has no such accessor,
+// so there the flag stays injector-side (modconfiguration_*_dev / modindex_dev).
+#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
 using GetBuildTypeFn = const char *(*)(void *self);
 GetBuildTypeFn original_get_build_type = nullptr;
 
@@ -70,14 +72,14 @@ const char *forced_get_build_type(void *self) {
     (void) self;
     return "dev";
 }
-
-#endif // _WIN32
+#endif
 
 void replace_game_branch_flag_to_dev(const std::string &mainPath) {
-#ifdef _WIN32
+    (void) mainPath;
     if (!InjectorConfig::instance()->AppVersionDevPatch) {
         return;
     }
+#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
 
     static bool patched = false;
     if (patched) {
@@ -87,7 +89,10 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
     // The definition (and its "release"-string filter) lives in
     // CoreVmSignatures.cpp; this call is the same one every other consumer uses.
     ds::sig::ResolveReport report{};
-    if (!ds::sig::host_resolve_hook("core.vm.build_type", &report)) {
+    // A FilteredLowest entry legitimately has many raw candidates (the Linux
+    // literal-getter cluster is ~190); its verifier is the uniqueness evidence,
+    // so only a failed resolve rejects the patch.
+    if (!ds::sig::host_resolve("core.vm.build_type", &report) || report.target_va == 0) {
         spdlog::error("failed to locate GetBuildType function by binary signature ({})", report.detail);
         return;
     }
@@ -107,9 +112,7 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
 
     patched = true;
     spdlog::info("patched GetBuildType at {} to force dev build type", reinterpret_cast<void *>(target));
-#else
-    (void) mainPath;
-#endif
+#endif // windows || linux
 }
 
 int start_core_vm(const ds_plugin_start_context_v1 *, void *, const char **detail) {

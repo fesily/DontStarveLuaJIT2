@@ -1,9 +1,7 @@
 """CTest skip/exit-code mapping shared by harness tests.
 
-Convention (same as L-C): a test that cannot run for environment reasons exits
-with code 2 and prints ``SKIP:``. ``map_exit`` turns that into 0 for bare CTest
-runs, or 1 when ``DS_REQUIRE_GAME`` / ``LG_REQUIRE_GAME`` / ``LC_REQUIRE_GAME``
-is ``1`` (game-enabled CI).
+An unavailable game environment is reported as exit code 77 to CTest,
+or as 1 when a require-game flag is set. Direct invocations default to 0.
 """
 
 from __future__ import annotations
@@ -13,6 +11,7 @@ import os
 REQUIRE_GAME_ENV = ("DS_REQUIRE_GAME", "LG_REQUIRE_GAME", "LC_REQUIRE_GAME")
 
 SKIP_EXIT = 2
+CTEST_SKIP_EXIT = 77
 
 
 def skip_code(reason: str) -> int:
@@ -25,8 +24,10 @@ def map_exit(code: int) -> int:
         return code
     if any(os.environ.get(name) == "1" for name in REQUIRE_GAME_ENV):
         return 1
+    if os.environ.get("DS_CTEST_REPORT_SKIP") == "1":
+        return CTEST_SKIP_EXIT
     print(
-        "[harness] ctest: skip mapped to exit 0 "
+        "[harness] skip mapped to exit 0 "
         "(set DS_REQUIRE_GAME=1, LG_REQUIRE_GAME=1 or LC_REQUIRE_GAME=1 to require game)"
     )
     return 0

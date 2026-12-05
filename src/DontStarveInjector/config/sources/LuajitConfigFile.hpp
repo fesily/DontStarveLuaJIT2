@@ -6,5 +6,5 @@
 struct luajit_config {
     std::string modmain_path;
     bool server_disable_luajit = false;
-    static std::optional<luajit_config> read_from_file(std::filesystem::path path = {});
+    static std::optional<luajit_config> read_from_file(const std::filesystem::path &path);
 };

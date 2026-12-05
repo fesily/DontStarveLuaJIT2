@@ -4,8 +4,8 @@ Automated dedicated-server proof for plugin architecture (§12.10).
 
 ## Contract
 
-1. Launch `dontstarve_dedicated_server_nullrenderer_x64` with inject  
-2. Load probe mod `plugin_lg_probe`  
+1. Launch `dontstarve_dedicated_server_nullrenderer_x64` with injection via `DedicatedExecutor`
+2. Load probe mod `plugin_lg_probe`
 3. Markers: `LG_MOD_LOADED` → `LG_INJECT_OK` / `LG_PLUGINS_OK` → `LG_WORLD_READY` → `LG_SIM_PAUSED`  
 4. Hold paused ≥ `LG_T_HOLD` (default 30s) → `LG_STABLE`  
 5. Graceful shutdown  
@@ -37,6 +37,8 @@ python tests/plugin_server/run_dedicated_sim_pause.py --scenario vm_disabled  # 
 | `vm_disabled` | `DS_LUAJIT_FORCE_DISABLE_VM=1` (same gate as `DisableJITWhenServer`) | no signature; plugins load; `LG_INJECT_MISSING` OK |
 
 `LG_SCENARIO` env overrides default scenario when CLI flag omitted.
+The `absent` and `vm_disabled` scenarios enable the probe via the shard's
+`modoverrides.lua` because the `core.vm` path handles `force_enable_mods`.
 
 ## Prerequisites
 
@@ -44,8 +46,9 @@ python tests/plugin_server/run_dedicated_sim_pause.py --scenario vm_disabled  # 
   — the harness resolves the mod-root module via `DS_LUAJIT_INJECTOR`
 - Pause API: probe uses `TheNet:SetServerPaused(true)` (pinned on first green run)
 
-The harness creates its own isolated cluster: an absolute temporary
-`-persistent_storage_root` plus `offline_server = true` (`tests/harness/cluster.py`).
+The executor stages and restores the inject shell and probe mod. It creates
+its own isolated cluster with a free UDP port, an absolute temporary
+`-persistent_storage_root`, and `offline_server = true`.
 No pre-created `LGPluginTest` and no Klei `cluster_token.txt` are needed, and the
 user's `~/.klei` tree is never touched. A relative `-persistent_storage_root`
 (e.g. `APP:Klei/`) makes the native config-write probe fail on Linux
@@ -53,4 +56,5 @@ user's `~/.klei` tree is never touched. A relative `-persistent_storage_root`
 
 ## CTest
 
-`plugin_dedicated_sim_pause` — without `DST_GAME_DIR` prints SKIP and exits 0 unless `LG_REQUIRE_GAME=1`.
+CTest marks `plugin_dedicated_sim_pause` skipped when the server binary cannot be found.
+Set `DS_REQUIRE_GAME=1` (or `LG_REQUIRE_GAME=1`) to treat that as a failure.

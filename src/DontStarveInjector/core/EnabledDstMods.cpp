@@ -126,7 +126,7 @@ bool engine_reports_dev_build() {
 #if defined(DS_PLUGIN_HOST_STATIC)
     return false;
 #else
-#  if defined(_WIN32)
+#  if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
     ds::sig::ResolveReport report{};
     if (!ds::sig::host_resolve("core.vm.build_type", &report) || report.target_va == 0) {
         return false;
@@ -136,6 +136,7 @@ bool engine_reports_dev_build() {
     const char *engine_value = getter(nullptr);
     return engine_value != nullptr && std::string_view{engine_value} == "dev";
 #  else
+    // macOS has no core.vm.build_type accessor; the flag is injector-side only.
     return false;
 #  endif
 #endif

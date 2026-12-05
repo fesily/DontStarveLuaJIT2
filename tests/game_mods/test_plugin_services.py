@@ -1,47 +1,70 @@
 """Boot DST and verify that Lua services cross engine-owned mod environments."""
-import contextlib
 import json
 from pathlib import Path
 import shutil
 import sys
-import tempfile
+from uuid import uuid4
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS_DIR))
 
-from harness.cluster import write_offline_cluster
-from harness.game_dir import find_server_exe, resolve_game_dir
-from harness.inject_env import stage_inject_shell
-from harness.launch import DedicatedProc
-from harness.mods import injected_mod
-from harness.skip import map_exit, skip_code
+from harness.executor import dedicated_executor, run_dedicated_case
 
 
 def main(injector, core_vm, vm, fixture):
-    game_dir = resolve_game_dir()
-    if game_dir is None or find_server_exe(game_dir) is None:
-        return skip_code("DST dedicated binary not found")
-    if not stage_inject_shell(game_dir):
-        return 1
-
-    installer = "ds_harness_luajit_puc"
+    installer = "workshop-3444078585"
+    probe_name = f"ds_storage_{uuid4().hex}.json"
     cases = [
-        ("a", {"requires": ["probe.value", "probe.native.mix"]}, f"""
+        ("a", {"requires": ["probe.value", "probe.native.mix", "io2"]}, f"""
 local ctx = ...
 GLOBAL.assert(ctx.mod_env == env and owner_ready == modname)
 GLOBAL.assert(ctx.has_luajit == {str(vm == 'luajit').lower()})
 GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameInjector") == nil)
 GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameLuaInjector") == nil)
-GLOBAL.assert(ctx.services:get("probe.value")() == "ds_harness_service_z")
+GLOBAL.assert(type(ctx.injector) == "table" and type(ctx.game_lua_injector) == "table")
+GLOBAL.assert(io == GLOBAL.io and GLOBAL.rawget(GLOBAL, "io2") == nil)
+local host_io = GLOBAL.assert(ctx.services:get("io2"))()
+GLOBAL.assert(host_io ~= io and type(host_io.open) == "function")
+local helper_file = GLOBAL.assert(host_io.open(MODROOT .. "helper.lua", "r"))
+GLOBAL.assert(helper_file:read("*a"):find("ds_surface_main", 1, true))
+GLOBAL.assert(helper_file:close())
+if not GLOBAL.rawget(GLOBAL, "WORLDGEN_MAIN") then
+    local file = assert(io.open("unsafedata/{probe_name}", "w"))
+    assert(file:write("save"))
+    assert(file:close())
+end
+local owner_name, injector, framework, shared_io = ctx.services:get("probe.value")()
+GLOBAL.assert(owner_name == "ds_harness_service_z")
+GLOBAL.assert(injector == ctx.injector and framework == ctx.game_lua_injector)
+GLOBAL.assert(shared_io == host_io)
+ds_surface_main = 1
+GLOBAL.ds_surface_explicit = 2
+local helper_env, update, declare = ctx.import("helper.lua")
+GLOBAL.assert(helper_env == GLOBAL.getfenv(1))
+GLOBAL.assert(GLOBAL.rawget(env, "ds_surface_main") == nil)
+update()
+GLOBAL.assert(GLOBAL.ds_surface_main == 3 and GLOBAL.ds_surface_explicit == 2)
+local ok, err = GLOBAL.pcall(declare)
+GLOBAL.assert(not ok and string.find(err, "ds_surface_callback", 1, true))
 local mix = ctx.services:get("probe.native.mix")
 GLOBAL.assert(mix("A", -64, 2.5, 10.25, true) == 12.75)
 GLOBAL.assert(mix("A", -64, 2.5, 10.25, false) == -1)
-print("[probe] plugin service available")
+print("[probe] plugin service available " ..
+    (GLOBAL.rawget(GLOBAL, "WORLDGEN_MAIN") and "worldgen" or "main"))
 """),
         ("z", {"provides": ["probe.value"]}, """
 local ctx = ...
 GLOBAL.assert(ctx.mod_env == env and owner_ready == modname)
-ctx.services:publish("probe.value", function() return owner_ready end)
+ctx.services:publish("probe.value", function()
+    return owner_ready, ctx.injector, ctx.game_lua_injector, ctx.services:get("io2")()
+end)
+"""),
+        ("jit", {"requires": ["vm.luajit"]}, """
+local ctx = ...
+GLOBAL.assert(ctx.has_luajit and jit == require("jit"))
+GLOBAL.assert(type(require("jit.vmdef").bcnames) == "string")
+GLOBAL.assert(GLOBAL.rawget(GLOBAL, "jit") == nil)
+print("[probe] private LuaJIT modules available")
 """),
         ("broken", {"provides": ["probe.broken"]}, """
 local ctx = ...
@@ -60,8 +83,8 @@ print("[probe] failed provider leaked")
         ("duplicate_b", {"provides": ["probe.duplicate"]},
          'print("[probe] duplicate entry ran")'),
     ]
-    with tempfile.TemporaryDirectory(prefix="dst_plugin_services_") as tmp, contextlib.ExitStack() as stack:
-        work = Path(tmp)
+    with dedicated_executor("DsHarnessPluginServices") as executor:
+        work = executor.work_dir
         core_vm = Path(core_vm).resolve()
         fixture = Path(fixture).resolve()
         plugin_root = work / "plugins"
@@ -77,7 +100,7 @@ print("[probe] failed provider leaked")
                 {"id": "probe.native.mix", "expose_to_lua": True},
             ]},
         }), encoding="ascii")
-        stack.enter_context(injected_mod(game_dir, TESTS_DIR.parent / "Mod", installer))
+        executor.install_mod(TESTS_DIR.parent / "Mod", installer)
         mods = [installer]
         for name, manifest, source in cases:
             folder = "ds_harness_service_" + name
@@ -90,42 +113,63 @@ print("[probe] failed provider leaked")
             )
             mod_entry = ('GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameInjector") == nil)\n'
                          'GLOBAL.assert(GLOBAL.rawget(GLOBAL, "GameLuaInjector") == nil)\n'
+                         'GLOBAL.assert(GLOBAL.rawget(GLOBAL, "io2") == nil)\n'
+                         'GLOBAL.assert(GLOBAL.package.loaded.io2 == nil)\n'
+                         'GLOBAL.assert(GLOBAL.rawget(env, "__ds_installer") == nil)\n'
                          "owner_ready = modname\n")
             for filename in ("modmain.lua", "modworldgenmain.lua"):
                 (path / filename).write_text(mod_entry, encoding="ascii")
             (path / "entry.lua").write_text(source, encoding="ascii")
+            if name == "a":
+                (path / "helper.lua").write_text("""
+GLOBAL.assert(ds_surface_main == 1 and ds_surface_explicit == 2)
+return GLOBAL.getfenv(1),
+    function() ds_surface_main = 3 end,
+    function() ds_surface_callback = 4 end
+""", encoding="ascii")
             (path / "plugin.json").write_text(json.dumps({
                 "id": "probe." + name, "lua": {"entry": "entry.lua", **manifest},
             }), encoding="ascii")
-            stack.enter_context(injected_mod(game_dir, path, folder))
+            executor.install_mod(path, folder)
             mods.append(folder)
 
-        persist = work / "persist"
-        cluster = "DsHarnessPluginServices"
-        log = write_offline_cluster(persist, cluster)
+        log = executor.shard_log
         overrides = "return {" + ",".join(f'["{mod}"]={{enabled=true}}' for mod in mods) + "}\n"
         log.parents[1].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
         log.parents[2].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
-        proc = DedicatedProc()
+        inject_env = {
+            "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
+            "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
+        }
+        install_probe = executor.game_dir / "data" / "unsafedata" / probe_name
+        save_probe = log.parent / "save" / "unsafedata" / probe_name
         try:
-            proc.start(game_dir, persist, cluster, "Master", force_mods=";".join(mods), extra_env={
-                "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
-                "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
-            })
-            ok = all(proc.logs.wait_any([message], 30) is not None for message in (
-                "ReplaceLuaModule OK vm=" + vm,
-                "[probe] plugin service available",
-                "probe.dependent skipped: missing service: probe.broken",
-                "probe.cycle_a: service dependency cycle",
-                "probe.duplicate_a: probe.duplicate provided by",
-            ))
+            with executor.server(force_mods=";".join(mods), extra_env=inject_env) as proc:
+                ok = all(proc.logs.wait_any([message], 30) is not None for message in (
+                    "ReplaceLuaModule OK vm=" + vm,
+                    "[probe] plugin service available main",
+                    "[probe] plugin service available worldgen",
+                    "[probe] private LuaJIT modules available" if vm == "luajit" else
+                    "probe.jit skipped: missing service: vm.luajit",
+                    "probe.dependent skipped: missing service: probe.broken",
+                    "probe.cycle_a: service dependency cycle",
+                    "probe.duplicate_a: probe.duplicate provided by",
+                ))
+            if install_probe.exists() or not save_probe.is_file() or save_probe.read_bytes() != b"save":
+                print(f"[probe] wrong Lua IO path, expected {save_probe}")
+                ok = False
         finally:
-            proc.stop()
+            install_probe.unlink(missing_ok=True)
 
         forbidden = ("[probe] failed provider leaked", "[probe] cyclic entry ran",
                      "[probe] duplicate entry ran")
-        return 0 if ok and not any(proc.logs.contains(marker) for marker in forbidden) else 1
+        if vm != "luajit":
+            forbidden += ("[probe] private LuaJIT modules available",)
+        if ok and not any(proc.logs.contains(marker) for marker in forbidden):
+            return 0
+        print(proc.logs.joined()[-24000:])
+        return 1
 
 
 if __name__ == "__main__":
-    sys.exit(map_exit(main(*sys.argv[1:])))
+    sys.exit(run_dedicated_case(main, *sys.argv[1:]))

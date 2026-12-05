@@ -164,6 +164,58 @@ bool verify_build_type(const ds::sig::EntryDef &, const ds::sig::ContextView &ct
 
 #endif // DS_SIG_TARGET_WINDOWS_X64
 
+#if defined(DS_SIG_TARGET_LINUX_X64)
+// Linux's accessor is `endbr64; lea rax,[rip+"release"]; ret`. Every literal
+// getter in the same cluster shares that body (~190 candidates per binary), so
+// the lea target string is the only per-entry fact; the address order does not
+// identify it.
+bool verify_build_type_linux(const ds::sig::EntryDef &, const ds::sig::ContextView &ctx, uintptr_t target,
+                             uintptr_t raw_hit, char *detail, size_t detail_cap) {
+    (void) target;
+    function_relocation::ModuleSections module{};
+    if (!ds::sig::module_sections_for(ctx, module)) {
+        std::snprintf(detail, detail_cap, "module sections unavailable");
+        return false;
+    }
+    if (!gum_memory_is_readable(reinterpret_cast<gpointer>(raw_hit), 8)) {
+        std::snprintf(detail, detail_cap, "candidate is not readable");
+        return false;
+    }
+    auto insn = function_relocation::disasm::get_insn(reinterpret_cast<void *>(raw_hit), 8);
+    if (!insn || insn->id != X86_INS_LEA) {
+        std::snprintf(detail, detail_cap, "candidate is not a lea");
+        return false;
+    }
+    // The FDE must start at the getter: either the lea itself (no CET prologue)
+    // or the endbr64 directly before it. Anything else means the range resolved
+    // to a neighbouring function.
+    const bool at_entry = target == raw_hit;
+    const bool after_endbr64 = target + 4 == raw_hit && gum_memory_is_readable(reinterpret_cast<gpointer>(target), 4) &&
+                               std::memcmp(reinterpret_cast<const void *>(target), "\xF3\x0F\x1E\xFA", 4) == 0;
+    if (!at_entry && !after_endbr64) {
+        std::snprintf(detail, detail_cap, "lea is not part of the FDE entry it resolved to");
+        return false;
+    }
+    const auto &x86 = insn->detail->x86;
+    if (x86.op_count != 2 || x86.operands[0].type != X86_OP_REG || x86.operands[1].type != X86_OP_MEM) {
+        std::snprintf(detail, detail_cap, "candidate is not a register lea from memory");
+        return false;
+    }
+    const auto string_address = function_relocation::read_operand_rip_mem(*insn, x86.operands[1]);
+    if (string_address == 0 || !module.in_rodata(string_address) ||
+        !gum_memory_is_readable(reinterpret_cast<gpointer>(string_address), sizeof("release"))) {
+        std::snprintf(detail, detail_cap, "candidate does not point at a readable .rodata string");
+        return false;
+    }
+    if (std::string_view{reinterpret_cast<const char *>(string_address), sizeof("release") - 1} != "release") {
+        std::snprintf(detail, detail_cap, "candidate string is not \"release\"");
+        return false;
+    }
+    return true;
+}
+
+#endif // DS_SIG_TARGET_LINUX_X64
+
 #if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
 bool verify_execution_error(const ds::sig::EntryDef &, const ds::sig::ContextView &, uintptr_t target,
                             uintptr_t, char *detail, size_t detail_cap) {
@@ -352,6 +404,26 @@ ds::sig::EntryDef g_entries[] = {
                 .audit_log = 1,
                 .reserved = 0,
                 .verify = &verify_execution_error,
+        },
+        // Dev build-type flag: the accessor returns the literal "release" with a
+        // body every literal getter shares, so the candidate is filtered by the
+        // lea target string.
+        {
+                .owner = "core.vm",
+                .name = "core.vm.build_type",
+                .description = "Engine GetBuildType accessor (linux-x64, filtered by its release string)",
+                .patterns = {"48 8D 05 ?? ?? ?? ?? C3"},
+                .pattern_offset = 0,
+                .platform_mask = ds::sig::kPlatformLinuxX64,
+                .prot_flag = 0,
+                .hits_policy = static_cast<int32_t>(ds::sig::HitsPolicy::FilteredLowest),
+                .resolve_kind = static_cast<int32_t>(ds::sig::ResolveKind::FdeEntry),
+                .definition_revision = 1,
+                .client_only = 0,
+                .server_only = 0,
+                .audit_log = 0,
+                .reserved = 0,
+                .verify = &verify_build_type_linux,
         },
 };
 #elif defined(DS_SIG_TARGET_MACOS_X64) || defined(DS_SIG_TARGET_MACOS_ARM64)

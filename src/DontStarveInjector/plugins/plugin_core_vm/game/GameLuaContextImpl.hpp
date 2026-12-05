@@ -38,7 +38,6 @@
 #include <frida-gum.h>
 
 using namespace std::literals;
-using ds::core_vm::detail::UseGameIO;
 using ds::core_vm::detail::replace_game_io_open;
 using ds::core_vm::detail::load_game_fn_io_open;
 using ds::core_vm::detail::CreateLuaStateForCurrentVm;
@@ -55,11 +54,7 @@ void hook_register_debug_getsize(void *addr);
 // valid under both the game Lua 5.1 and LuaJIT; injected from our luaL_openlibs path so both
 // VMs expose the same debug.getsize (原版一致性).
 void install_debug_getsize(lua_State *L);
-// Hand the environment over to this mod: binds GameInjector/GameLuaInjector into the mod env and
-// returns (root, real registry). Called from Lua (GameInjector.InitializeModEnvironment) before
-// the mod clears the real GLOBAL fields. The root is invisible to Lua by construction (LuaJIT
-// second registry / PUC holder upvalue), so no registry filter is installed.
-int initialize_mod_environment(lua_State *L);
+void initialize_lua_surface(GameLuaContext &ctx, lua_State *L);
 } // namespace ds::core_vm::detail
 
 struct LuaStackGuard {
@@ -159,22 +154,17 @@ struct GameLuaContextImpl : GameLuaContext {
         // up with the same debug.getsize (原版一致性). The engine's own register_debug_getsize
         // step stays hijacked above; this only adds the function to the debug table.
         ds::core_vm::detail::install_debug_getsize(L);
-         if (InjectorCtx::instance()->config.DisableReplaceLuaIO) {
-            spdlog::info("DISABLE_REPLACE_LUA_IO is set, skip replacing io module");
-        } else if (UseGameIO()) {
-            if (luaType != GameLuaType::game && luaopen_game_io) {
-                cleanup_lua_io_lib(L);
-                replace_game_io_open(*this, L);
-                assert(check_lua_io_lib(L));
-                spdlog::info("Replaced Lua io library with game io library");
-            }
-            // open io2 module
-            api._lua_pushcfunction(L, luaopen_io2);
-            api._lua_pushstring(L, "io2");
-            api._lua_call(L, 1, 0);
-            spdlog::info("Injector luaopen_io2");
+        if (luaType != GameLuaType::game) {
+            FAST_ASSUME(luaopen_game_io != nullptr);
+            cleanup_lua_io_lib(L);
+            replace_game_io_open(*this, L);
+            assert(check_lua_io_lib(L));
         }
+        api._lua_pushcfunction(L, luaopen_io2);
+        api._lua_pushstring(L, "io2");
+        api._lua_call(L, 1, 0);
 
+        ds::core_vm::detail::initialize_lua_surface(*this, L);
         do_lua_env(*this, L, "GAME_INIT");
         gameLuaInjectorFramework.init(*this, L);
         ds::core_vm::detail::plugin_state_open(L);
@@ -378,7 +368,7 @@ struct GameLuaContextImpl : GameLuaContext {
         std::vector<const std::string *> hookTargets;
         hookTargets.reserve(exports.size());
         for (auto &[name, _]: exports) {
-            if (UseGameIO() && name == "luaopen_io"sv) {
+            if (name == "luaopen_io"sv) {
                 continue;
             }
             // Only APIs resolvable in the loaded LuaJIT module. Hook(null) AVs.

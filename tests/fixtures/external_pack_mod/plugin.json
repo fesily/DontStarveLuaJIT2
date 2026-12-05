@@ -1,0 +1,6 @@
+{
+  "id": "example.external",
+  "lua": {
+    "entry": "plugin_main.lua"
+  }
+}

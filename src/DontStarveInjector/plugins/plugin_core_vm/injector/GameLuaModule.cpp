@@ -1212,26 +1212,10 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vm_type(const char *type, const c
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_vm_type_name(int next);
 DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int tt);
 DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_get_mod_version();
+DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_complete_startup();
 
 
-// Reads a C function's environment (the stock require package table). The manager needs this
-// before it replaces GLOBAL.package; debug.getfenv is not part of the mod surface.
-static int game_injector_get_function_environment(lua_State *L) {
-    if (!lua_isfunction(L, 1)) {
-        return luaL_error(L, "GetFunctionEnvironment: function expected");
-    }
-    lua_getfenv(L, 1);
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        lua_pushnil(L);
-    }
-    return 1;
-}
-
-// game/GameLuaContext.cpp — the mod-owned hand-off (see game/PrivateLuaRegistry.hpp). Declared
-// here instead of through that header: this TU remaps every lua_* name.
 namespace ds::core_vm::detail {
-int initialize_mod_environment(lua_State *L);
 bool CanSwitchVm();
 }
 
@@ -1245,17 +1229,11 @@ int luaopen_GameInjector(lua_State* L) {
     module.set_function("DS_LUAJIT_set_vm_type", &DS_LUAJIT_set_vm_type);
     module.set_function("DS_LUAJIT_get_vm_type_name", &DS_LUAJIT_get_vm_type_name);
     module.set_function("DS_LUAJIT_can_switch_vm", &ds::core_vm::detail::CanSwitchVm);
-    module.set_function("DS_LUAJIT_update", &DS_LUAJIT_update);
+    module.set_function("DS_LUAJIT_update", [](int mode) { return DS_LUAJIT_update(nullptr, mode); });
     module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
+    module.set_function("DS_LUAJIT_complete_startup", &DS_LUAJIT_complete_startup);
 
-    // Typed exports from plugins (GiSig trampolines / LuaCFunction), plus the one entry this
-    // mod calls before it clears the real GLOBAL fields. A plain C function keeps the return
-    // pair exact: sol would collapse (root, registry) into one converted value.
     module.push();
-    lua_pushcclosure(L, &ds::core_vm::detail::initialize_mod_environment, 0);
-    lua_setfield(L, -2, "InitializeModEnvironment");
-    lua_pushcclosure(L, &game_injector_get_function_environment, 0);
-    lua_setfield(L, -2, "GetFunctionEnvironment");
     lua_pushcclosure(L, &ds::core_vm::detail::get_native_plugin_service, 0);
     lua_setfield(L, -2, "GetPluginService");
     lua_settop(L, lua_gettop(L) - 1);

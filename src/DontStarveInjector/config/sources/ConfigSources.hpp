@@ -15,8 +15,7 @@ private:
     const ds::plugin::ConfigSchemaRegistry &schema_;
 };
 
-// Wraps luajit_config::read_from_file → DisableJITWhenServer.
-// Also seeds CascadeContext identity (modmain_path / modname / modid) when present.
+// Publishes the startup Mod identity and the associated client's VM preference.
 class LuajitConfigSource final : public IConfigSource {
 public:
     ConfigSource id() const override;

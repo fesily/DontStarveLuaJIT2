@@ -38,5 +38,25 @@
             "displayName": "Build",
             "description": "Build with Ninja/vcpkg"
         }
+    ],
+    "testPresets": [
+        {
+            "name": "offline",
+            "displayName": "Offline Tests",
+            "configurePreset": "ninja-multi-vcpkg",
+            "configuration": "Release",
+            "filter": { "exclude": { "label": "^game_required$" } },
+            "output": { "outputOnFailure": true },
+            "execution": { "noTestsAction": "error" }
+        },
+        {
+            "name": "game",
+            "displayName": "Game Environment Tests",
+            "configurePreset": "ninja-multi-vcpkg",
+            "configuration": "Release",
+            "filter": { "include": { "label": "^game_required$" } },
+            "output": { "outputOnFailure": true },
+            "execution": { "noTestsAction": "error" }
+        }
     ]
 }

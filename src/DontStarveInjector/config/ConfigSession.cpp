@@ -1,13 +1,15 @@
 #include "config/InjectorHostConfig.hpp"
 #include "config/ConfigSession.hpp"
-#include "game_info.hpp"
 #include "config/sources/LuajitConfigFile.hpp"
 #include "config/CascadeEngine.hpp"
 #include "config/path/ConfigPaths.hpp"
+#include "config/path/ModFolderAliases.hpp"
 #include "config/ConfigSchema.hpp"
+#include "core/PluginPath.hpp"
+#include "util/PathText.hpp"
+#include "util/Unsafedata.hpp"
 
-#include <optional>
-#include <spdlog/spdlog.h>
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -27,14 +29,6 @@ static ds::config::CascadeContext build_cascade_context() {
     ctx.is_client = ictx->DontStarveInjectorIsClient;
     ctx.steam_account_id = ictx->steam_account_id;
 
-    const auto identity = ds::config::path::build_mod_identity();
-    ctx.modname = identity.modname;
-    ctx.modid = identity.modid;
-    ctx.aliases = identity.aliases;
-    if (const auto cfg = luajit_config::read_from_file(); cfg && !cfg->modmain_path.empty()) {
-        ctx.modmain_path = cfg->modmain_path;
-    }
-
     if (!ctx.is_client) {
         const auto ownerdir_value = ds::config::path::read_env_or_cmd_value("ownerdir");
         if (!ownerdir_value.empty()) {
@@ -43,6 +37,26 @@ static ds::config::CascadeContext build_cascade_context() {
             ctx.ownerdir_hint = std::to_string(ictx->steam_account_id);
         }
     }
+
+    const auto client_save = ctx.is_client
+        ? ds::config::path::GetClientSaveDirForAccount(ctx.steam_account_id)
+        : ds::config::path::GetClientSaveDirForOwner(ctx.ownerdir_hint.value_or(""));
+    if (const auto cfg = luajit_config::read_from_file(ds::unsafedata::config_path(client_save))) {
+        ctx.client_disable_jit_when_server = cfg->server_disable_luajit;
+    }
+
+    const auto module_dir = ds::plugin::injector_module_dir();
+    const auto parent = module_dir.parent_path().filename();
+    const auto folder = ds::util::path_to_utf8(module_dir.filename());
+    const auto &aliases = ds::config::path::kModFolderAliases;
+    if (parent == "mods" || parent == "322330" ||
+        std::ranges::find(aliases, folder) != aliases.end()) {
+        ctx.modmain_path = ds::util::path_to_utf8(module_dir / "modmain.lua");
+    }
+    auto identity = ds::config::path::build_mod_identity(ctx.modmain_path);
+    ctx.modname = std::move(identity.modname);
+    ctx.modid = std::move(identity.modid);
+    ctx.aliases = std::move(identity.aliases);
     return ctx;
 }
 

@@ -246,7 +246,9 @@ static bool server_is_master() {
     return std::string_view{get_cmd()}.contains("DST_Master");
 }
 
-static bool check_crash() {
+static std::filesystem::path armed_crash_path;
+
+static bool check_crash(const std::filesystem::path &state_dir) {
     if (!getenv("SteamClientLaunch")) {
         return true;
     }
@@ -258,7 +260,23 @@ static bool check_crash() {
 #endif// !NDEBUG
     // Requires the Steam account id: the sentinel lives next to the mod's files
     // in the save dir, so check_crash must run after sdk::steam::Initialize.
-    return ds::unsafedata::allow_inject(ds::unsafedata::sentinel_path());
+    auto path = ds::unsafedata::sentinel_path(state_dir);
+    if (!ds::unsafedata::allow_inject(path)) {
+        return false;
+    }
+    armed_crash_path = std::move(path);
+    return true;
+}
+
+DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_complete_startup() {
+    if (armed_crash_path.empty()) {
+        return;
+    }
+    if (const auto ec = ds::unsafedata::clear_armed_sentinel(armed_crash_path)) {
+        spdlog::error("cannot clear startup crash marker {}: {}", armed_crash_path, ec.message());
+        return;
+    }
+    armed_crash_path.clear();
 }
 
 void DisableScriptZip() {
@@ -355,14 +373,18 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
     // Runtime state is shared with the mod through <save dir>/unsafedata (DST io
     // sandbox root). Create it so the mod's first relative write can land, even
     // when the crash guard below is compiled out.
-    if (const auto state_dir = ds::unsafedata::dir(); !state_dir.empty()) {
+    const auto state_dir = isClient ? ds::unsafedata::client_dir(ictx->steam_account_id)
+                                    : std::filesystem::path{};
+    if (!state_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(state_dir, ec);
-        spdlog::info("unsafedata dir: {}", state_dir);
+        if (ec) {
+            spdlog::warn("cannot create client unsafedata dir {}: {}", state_dir, ec.message());
+        }
     }
 
-    if (!check_crash()) {
-        spdlog::error("skip inject, find crash content");
+    if (!check_crash(state_dir)) {
+        spdlog::error("skip inject: waiting for confirmation to retry after a failed startup");
         return;
     }
 

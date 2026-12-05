@@ -22,7 +22,7 @@ ConfigPartial ModOverridesSource::read(CascadeContext &ctx) const {
         return partial;
     }
 
-    auto identity = path::build_mod_identity();
+    auto identity = path::build_mod_identity(ctx.modmain_path);
     if (ctx.aliases.empty()) {
         ctx.aliases = identity.aliases;
     }

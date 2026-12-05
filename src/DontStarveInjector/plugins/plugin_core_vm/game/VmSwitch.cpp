@@ -34,7 +34,6 @@ using ds::core_vm::detail::MarkLuaStateClosed;
 using ds::core_vm::detail::RequestVmType;
 using ds::core_vm::detail::ReinitializeCurrentVm;
 using ds::core_vm::detail::CreateLuaStateForCurrentVm;
-using ds::core_vm::detail::UseGameIO;
 using ds::core_vm::detail::load_game_fn_io_open;
 using ds::core_vm::detail::replace_game_io_open;
 using ds::core_vm::detail::CacheRuntimeSetup;

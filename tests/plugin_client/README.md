@@ -79,7 +79,8 @@ set LC_T_HOLD=15
 python tests/plugin_client/run_client_inject_smoke.py --cluster LGPluginTest
 ```
 
-Exit: `0` PASS, `1` FAIL, `2` SKIP (mapped to 0 for ctest unless `LG_REQUIRE_GAME=1` / `LC_REQUIRE_GAME=1`).
+CTest marks a missing game environment skipped.
+Set `DS_REQUIRE_GAME=1`, `LG_REQUIRE_GAME=1` or `LC_REQUIRE_GAME=1` to treat it as a failure.
 
 ## Mode: host (client-hosted)
 

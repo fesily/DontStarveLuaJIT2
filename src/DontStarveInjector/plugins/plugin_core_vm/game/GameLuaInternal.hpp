@@ -32,7 +32,6 @@ void MarkLuaStateCreated(lua_State *L, std::string_view entryName);
 void MarkLuaStateClosed(lua_State *L, std::string_view entryName);
 
 // GAME_IO helpers (used from context openlibs / ReplaceApis paths)
-bool UseGameIO();
 void load_game_fn_io_open(const Signatures &signatures);
 void replace_game_io_open(GameLuaContext &ctx, lua_State *L);
 

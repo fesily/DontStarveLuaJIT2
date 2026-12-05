@@ -6,6 +6,7 @@
 #include "util/PathText.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <spdlog/fmt/std.h>
 #include <spdlog/spdlog.h>
@@ -51,22 +52,6 @@ std::filesystem::path GetUserDocumentsDir() {
     return home_dir / "Documents";
 }
 
-std::filesystem::path GetPlatformKleiRootDir() {
-#if defined(__linux__)
-    const auto home_dir = GetHomeDir();
-    if (home_dir.empty()) {
-        return {};
-    }
-    return home_dir / ".klei";
-#else
-    const auto documents_dir = GetUserDocumentsDir();
-    if (documents_dir.empty()) {
-        return {};
-    }
-    return documents_dir / "Klei";
-#endif
-}
-
 std::filesystem::path GetAppStorageBaseDir(std::string_view relative_path = {}) {
 #if defined(__linux__)
     const auto home_dir = GetHomeDir();
@@ -104,20 +89,6 @@ std::string_view GetDefaultPersistentStorageRoot() {
 #else
     return ".klei/"sv;
 #endif
-}
-
-std::filesystem::path GetKleiSaveDataDir(std::string_view ownid) {
-    const auto klei_root = GetPlatformKleiRootDir();
-    if (klei_root.empty()) {
-        return {};
-    }
-    auto save_dir = klei_root / "DoNotStarveTogether";
-    if (!ownid.empty()) {
-        save_dir /= util::path_from_utf8(ownid);
-    }
-    spdlog::info("resolved Klei save data dir for ownid '{}' to {}", ownid,
-                 save_dir);
-    return save_dir;
 }
 
 std::filesystem::path GetPersistentStorageRootDir(std::string_view persist_root) {
@@ -159,47 +130,6 @@ void add_path_candidate(std::vector<std::filesystem::path> &candidates,
 }
 
 } // namespace
-
-std::filesystem::path GetModConfigDataDir(std::string_view ownid,
-                                         const std::filesystem::path &cluster_name) {
-    auto save_dir = GetKleiSaveDataDir(ownid);
-    if (save_dir.empty()) {
-        return {};
-    }
-    return save_dir / cluster_name / "mod_config_data";
-}
-
-std::filesystem::path GetClientSaveDir(std::string_view ownid) {
-    const auto klei_root = GetPlatformKleiRootDir();
-    if (klei_root.empty()) {
-        return {};
-    }
-    const auto game_root = klei_root / "DoNotStarveTogether";
-    if (!ownid.empty()) {
-        return game_root / util::path_from_utf8(ownid) / "client_save";
-    }
-    std::error_code ec;
-    std::filesystem::path newest;
-    std::filesystem::file_time_type newest_time{};
-    for (const auto &entry : std::filesystem::directory_iterator(game_root, ec)) {
-        if (ec) {
-            break;
-        }
-        const auto candidate = entry.path() / "client_save";
-        if (!std::filesystem::is_directory(candidate, ec)) {
-            continue;
-        }
-        const auto written = std::filesystem::last_write_time(candidate, ec);
-        if (ec) {
-            continue;
-        }
-        if (newest.empty() || written > newest_time) {
-            newest = candidate;
-            newest_time = written;
-        }
-    }
-    return newest;
-}
 
 std::filesystem::path GetModConfigDataFileName(std::string_view modname) {
     std::string_view ext = InjectorConfig::instance()->AppVersionDevPatch ? "_dev" : "";
@@ -387,6 +317,19 @@ std::filesystem::path GetClientSaveDirForAccount(std::uint32_t account_id) {
         return {};
     }
     return root / game_info.config_dir / std::to_string(account_id) / "client_save";
+}
+
+std::filesystem::path GetClientSaveDirForOwner(std::string_view owner) {
+    if (owner.empty()) {
+        return {};
+    }
+    std::uint32_t account_id = 0;
+    const auto end = owner.data() + owner.size();
+    const auto [ptr, ec] = std::from_chars(owner.data(), end, account_id);
+    if (ec != std::errc{} || ptr != end || owner != std::to_string(account_id)) {
+        return {};
+    }
+    return GetClientSaveDirForAccount(account_id);
 }
 
 } // namespace ds::config::path

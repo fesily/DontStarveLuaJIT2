@@ -118,9 +118,7 @@ struct InjectorConfig {
 
     ENV_OR_CMD_OPT_FLAG(DontStarveInjectorDisable); // disbale all features
     ENV_OR_CMD_OPT_FLAG(DisableGameScriptsZip); // disable the game builtin script zip, directly load from directory
-    ENV_OR_CMD_OPT_FLAG(DisableGameIO); // disable the game builtin io, redirect to lua io
     ENV_OR_CMD_OPT_FLAG(LuajitWaitDebuggerEnable); // wait for debugger attach before load
-    ENV_OR_CMD_OPT_FLAG(DisableReplaceLuaIO);   // disable replace lua io, only work when DisableGameIO enabled
     ENV_OR_CMD_OPT_FLAG(DisableForceLoadLuaJITMod); // disable force load LuaJIT mod
     ENV_OR_CMD_OPT_FLAG(GameInjectorNoDefaultBeforeCode); // for game injector, do not patch before code
     ENV_OR_CMD_OPT_FLAG(disable_progress);      // disable repatch progress display

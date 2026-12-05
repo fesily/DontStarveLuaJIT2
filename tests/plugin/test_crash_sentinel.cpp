@@ -1,7 +1,6 @@
 // Crash sentinel state machine (util/Unsafedata.hpp).
 //
-// allow_inject() must arm the record for the current boot, skip exactly one boot
-// after a recorded crash, and never turn an empty (cleared) record into a skip.
+// A failed boot blocks repeated attempts until the record is cleared.
 #include "util/Unsafedata.hpp"
 
 #include <filesystem>
@@ -38,17 +37,18 @@ TEST_CASE("test_crash_sentinel/all") {
         REQUIRE(allow_inject(fs::path{}));
     }
 
-    // Recorded crash: skip exactly one boot, then retry.
+    // Current and legacy crash records survive repeated stock boots.
     {
-        auto p = make_temp("ds_crash_skip_once");
-        put(p, kArmed);
-        REQUIRE_FALSE(allow_inject(p));
-        REQUIRE_EQ(read_sentinel(p), std::string{kSkipped});
-        REQUIRE(allow_inject(p));
-        REQUIRE_EQ(read_sentinel(p), std::string{kArmed});
+        auto p = make_temp("ds_crash_skip_until_confirmed");
+        for (const auto *record : {kArmed, "{2}", "{crash}"}) {
+            put(p, record);
+            REQUIRE_FALSE(allow_inject(p));
+            REQUIRE_FALSE(allow_inject(p));
+            REQUIRE_EQ(read_sentinel(p), record);
+        }
     }
 
-    // Cleared by the mod (empty file): a normal boot, not a crash.
+    // A confirmed retry clears the contents through DST file IO.
     {
         auto p = make_temp("ds_crash_cleared");
         put(p, "");
@@ -56,11 +56,16 @@ TEST_CASE("test_crash_sentinel/all") {
         REQUIRE_EQ(read_sentinel(p), std::string{kArmed});
     }
 
-    // Unknown content (older builds wrote plain crash payloads): treat as crash.
+    // Native post-init removes an armed record, leaving legacy records alone.
     {
-        auto p = make_temp("ds_crash_legacy");
-        put(p, "{crash}");
+        auto p = make_temp("ds_crash_completed");
+        put(p, "{2}");
+        REQUIRE_FALSE(clear_armed_sentinel(p));
+        REQUIRE_EQ(read_sentinel(p), "{2}");
+        put(p, "");
         REQUIRE(allow_inject(p));
-        REQUIRE_EQ(read_sentinel(p), std::string{kArmed});
+        REQUIRE_FALSE(clear_armed_sentinel(p));
+        REQUIRE_FALSE(fs::exists(p));
+        REQUIRE(allow_inject(p));
     }
 }

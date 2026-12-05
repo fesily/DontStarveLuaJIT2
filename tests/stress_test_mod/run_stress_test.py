@@ -19,16 +19,22 @@ Usage:
 
 import argparse
 import io
-import os
-import shutil
+import math
 import signal
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import List, Optional
+
+TESTS_DIR = Path(__file__).resolve().parents[1]
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from harness import network  # noqa: E402
 
 # Child output is decoded with errors="replace"; a legacy console code page
 # (GBK) cannot encode the resulting U+FFFD, and killing the reader thread would
@@ -92,26 +98,6 @@ def find_game_dir() -> Path:
         "[ERROR] Cannot find DST game directory. Set GAME_DIR in cmake/GameDir.cmake."
     )
     sys.exit(1)
-
-
-# ---------------------------------------------------------------------------
-# Mod installation
-# ---------------------------------------------------------------------------
-
-
-def install_bot_mod(game_dir: Path) -> None:
-    """Copy stress_test_bot mod into the game's mods/ directory."""
-    mod_src = Path(__file__).resolve().parent  # tests/stress_test_mod/
-    mod_dst = game_dir / "mods" / MOD_FOLDER_NAME
-
-    # Copy mod files; force-enable is handled by -force_enable_mods CLI arg
-    mod_dst.mkdir(parents=True, exist_ok=True)
-    for f in ["modinfo.lua", "modmain.lua"]:
-        src = mod_src / f
-        dst = mod_dst / f
-        if src.exists():
-            shutil.copy2(src, dst)
-            print(f"[INFO] Installed {f} -> {dst}")
 
 
 # ---------------------------------------------------------------------------
@@ -276,65 +262,6 @@ class DSTServer:
 
 
 # ---------------------------------------------------------------------------
-# Bot client management
-# ---------------------------------------------------------------------------
-
-
-class BotClient:
-    """Manages a single DST client instance."""
-
-    def __init__(self, bot_id: int, game_dir: Path):
-        self.bot_id = bot_id
-        self.game_dir = game_dir
-        self.proc: Optional[subprocess.Popen] = None
-
-    @property
-    def exe(self) -> Path:
-        return self.game_dir / "bin64" / "dontstarve_steam_x64.exe"
-
-    def start(self) -> None:
-        """Launch the client process.
-
-        Each bot instance gets a unique AppVersionDevPatch env value so
-        that DST randomises account data per process (required for
-        multi-instance on the same machine).
-        """
-        exe = self.exe
-        if not exe.exists():
-            print(f"[ERROR] Client executable not found: {exe}")
-            return
-
-        cmd = [
-            str(exe),
-            "-debug_random_data",
-            "-offline",
-            f"-force_enable_mods={MOD_FOLDER_NAME}",
-        ]
-        env = os.environ.copy()
-        env["AppVersionDevPatch"] = str(self.bot_id)
-
-        print(f"[BOT-{self.bot_id}] Launching: {' '.join(cmd)}")
-        self.proc = subprocess.Popen(
-            cmd,
-            cwd=str(self.game_dir / "bin64"),
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-    def stop(self) -> None:
-        """Terminate the client process."""
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            print(f"[BOT-{self.bot_id}] Stopped.")
-
-
-# ---------------------------------------------------------------------------
 # Default init script
 # ---------------------------------------------------------------------------
 
@@ -373,7 +300,7 @@ def interactive_console(server: DSTServer) -> None:
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="DST Stress Test Orchestrator",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -449,99 +376,89 @@ def main() -> None:
         default="191485686"
     )
     args = parser.parse_args()
+    if args.bots < 0:
+        parser.error("--bots must be nonnegative")
+    if not math.isfinite(args.bot_interval) or args.bot_interval < 0:
+        parser.error("--bot-interval must be finite and nonnegative")
 
     # Resolve paths
     game_dir = find_game_dir()
     print(f"[INFO] Game directory: {game_dir}")
     print(f"[INFO] Using cluster: {args.cluster}")
 
-    # Install bot mod
-    install_bot_mod(game_dir)
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
 
-    # Track all processes for cleanup
-    server: Optional[DSTServer] = None
-    bots: List[BotClient] = []
-
-    def cleanup(signum=None, frame=None):
-        print("\n[INFO] Shutting down...")
-        for bot in bots:
-            bot.stop()
-        if server:
-            server.stop()
-        print("[INFO] All processes stopped.")
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, cleanup)
-    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGINT, interrupt)
+    signal.signal(signal.SIGTERM, interrupt)
     if sys.platform == "win32":
-        signal.signal(signal.SIGBREAK, cleanup)
+        signal.signal(signal.SIGBREAK, interrupt)
 
     try:
-        # --- Server ---
-        if not args.no_server:
-            server = DSTServer(
-                game_dir=game_dir,
-                cluster=args.cluster,
-                tick=args.tick,
-                ownernetid=args.ownernetid,
-                ownerdir=args.ownerdir,
-                clouddir=args.ownerdir,  # clouddir typically matches ownerdir
-            )
-            server.start()
-
-            if not server.wait_until_ready():
-                print(
-                    "[ERROR] Server did not become ready within timeout. Check logs above."
+        with ExitStack() as cleanup:
+            cleanup.enter_context(network.stress_bot(game_dir))
+            server = None
+            if not args.no_server:
+                server = DSTServer(
+                    game_dir=game_dir,
+                    cluster=args.cluster,
+                    tick=args.tick,
+                    ownernetid=args.ownernetid,
+                    ownerdir=args.ownerdir,
+                    clouddir=args.ownerdir,
                 )
-                cleanup()
-                return
+                cleanup.callback(server.stop)
+                server.start()
+                if not server.wait_until_ready():
+                    print("[ERROR] Server did not become ready within timeout.", file=sys.stderr)
+                    return 1
 
-            print("[SERVER] Ready!")
+                print("[SERVER] Ready!")
+                time.sleep(1)
+                if args.init:
+                    server.send_lua_file(Path(args.init))
+                else:
+                    for line in DEFAULT_INIT_LUA.strip().splitlines():
+                        stripped = line.strip()
+                        if stripped and not stripped.startswith("--"):
+                            server.send_lua(stripped)
+                            time.sleep(0.1)
 
-            # Send init commands
-            time.sleep(1)
-            if args.init:
-                server.send_lua_file(Path(args.init))
+            bots = []
+            if not args.no_bots:
+                print(f"\n[INFO] Launching {args.bots} bot(s), interval={args.bot_interval}s")
+                executor = network.ClientExecutor(game_dir, cleanup)
+                bots = executor.start_clients(
+                    args.bots, MOD_FOLDER_NAME, interval=args.bot_interval,
+                    configure_injector=False,
+                )
+                print(f"[INFO] Launched {len(bots)} bot(s).")
+
+            if args.interactive and server:
+                interactive_console(server)
             else:
-                for line in DEFAULT_INIT_LUA.strip().splitlines():
-                    stripped = line.strip()
-                    if stripped and not stripped.startswith("--"):
-                        server.send_lua(stripped)
-                        time.sleep(0.1)
-
-        # --- Bots ---
-        if not args.no_bots:
-            print(
-                f"\n[INFO] Launching {args.bots} bot(s), interval={args.bot_interval}s"
-            )
-            for i in range(args.bots):
-                bot = BotClient(bot_id=i + 1, game_dir=game_dir)
-                bot.start()
-                bots.append(bot)
-                if i < args.bots - 1:
-                    time.sleep(args.bot_interval)
-
-            print(f"[INFO] All {args.bots} bot(s) launched.")
-
-        # --- Interactive / Wait ---
-        if args.interactive and server:
-            interactive_console(server)
-            cleanup()
-        else:
-            print("\n[INFO] Stress test running. Press Ctrl+C to stop all processes.")
-            # Wait for server to exit or user interrupt
-            if server and server.proc:
-                server.proc.wait()
-            else:
-                # No server, just wait for bots
-                while any(b.proc and b.proc.poll() is None for b in bots):
+                print("\n[INFO] Stress test running. Press Ctrl+C to stop all processes.")
+                while True:
+                    failed = next((bot for bot in bots if bot.fatal or (
+                        bot.proc is not None and bot.proc.poll() not in (None, 0)
+                    )), None)
+                    if failed is not None:
+                        print(f"[ERROR] {failed.name} failed.", file=sys.stderr)
+                        return 1
+                    if server and server.proc:
+                        code = server.proc.poll()
+                        if code is not None:
+                            return int(code != 0)
+                    elif not any(bot.alive() for bot in bots):
+                        break
                     time.sleep(1)
-
     except KeyboardInterrupt:
-        pass
-    finally:
-        cleanup()
+        print("\n[INFO] Stress test interrupted.")
+    except OSError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

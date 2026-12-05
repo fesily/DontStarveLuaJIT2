@@ -1,10 +1,21 @@
-_G = GLOBAL
+local _G = GLOBAL
 local modname = modname
 local modinfo = modinfo
--- Assigned by the environment hand-off below, read by main() (which cannot see chunk locals
--- declared after it otherwise).
-local env
-local runtime
+local env = _G.getfenv(1)
+local installer = _G.rawget(env, "__ds_installer")
+_G.rawset(env, "__ds_installer", nil)
+
+local crash_path = "unsafedata/luajit_crash.json"
+local function skipped_after_crash()
+	local ok, skipped = _G.pcall(function()
+		local fp = _G.io.open(crash_path, "r")
+		if not fp then return false end
+		local content = fp:read("*a")
+		fp:close()
+		return content ~= nil and content ~= ""
+	end)
+	return ok and skipped
+end
 
 -- The one user-facing notice for "the native injector never bound its tables". Chunk-level (not
 -- inside main) so the env gate below can show it after loading nothing else, and shared by
@@ -49,18 +60,32 @@ local function push_no_injector_prompt(is_crash)
 		local strings = g.rawget(g, "STRINGS")
 		if type(is_crash) == "function" and is_crash() then
 			frontend:PushScreen(PopupDialogScreen(strings.UI.MODSSCREEN.RESTART_TITLE, no_injector_locale(g, {
-					zh = "检测luajit未成功加载,是否再次尝试?\n\n(还失败可能需要更新,请联系作者)",
-					en =
-					"Detected that luajit failed to load, do you want to try again?\n\n(If it fails again, it may need to be updated, please contact the author)"
+					zh = "上次未能成功启动 LuaJIT。确认重试后，游戏将退出，请重新启动 DST。",
+					en = "LuaJIT did not start successfully last time. Confirm to quit, then relaunch DST to retry."
 				}),
 				{
 					{
 						text = strings.UI.MAINSCREEN.RESTART,
 						cb = function()
-							g.TheSim:Quit()
+							local ok, cleared, err = g.pcall(function()
+								local fp, open_err = g.io.open(crash_path, "w")
+								if not fp then return nil, open_err end
+								return fp:close()
+							end)
+							if ok and cleared then
+								g.TheSim:Quit()
+								return
+							end
+							print("[luajit] failed to clear startup crash marker: " .. g.tostring(ok and err or cleared))
+							frontend:PushScreen(PopupDialogScreen(strings.UI.MODSSCREEN.RESTART_TITLE,
+								no_injector_locale(g, {
+									zh = "无法清除 LuaJIT 崩溃标记。请检查存档目录的写入权限后重试。",
+									en = "Could not clear the LuaJIT crash marker. Check write access to the save directory and try again."
+								}),
+								{ { text = strings.UI.MAINSCREEN.OK, cb = function() frontend:PopScreen() end } }))
 						end
 					},
-					{ text = strings.UI.MAINSCREEN.OK, cb = function() frontend:PopScreen() end }
+					{ text = strings.UI.MAINSCREEN.CANCEL, cb = function() frontend:PopScreen() end }
 				}))
 		else
 			frontend:PushScreen(PopupDialogScreen(strings.UI.MAINSCREEN.MODFAILTITLE, no_injector_locale(g, {
@@ -90,9 +115,6 @@ local function main()
 		env.env = saved_env
 	end
 
-	local function startWith(str, prefix)
-		return str:find(prefix, 1, true) == 1
-	end
 	local function Version2Number(version)
 		local num = 0
 		string.gsub(version, "(%d+)", function(v)
@@ -124,34 +146,15 @@ local function main()
 		return not InGamePlay()
 	end
 
-	-- The injector tables live in this mod's env now (bound by the native entry); the real
-	-- GLOBAL no longer carries them.
-	local function LoadGameInjector()
-		return env and env.GameInjector or nil
-	end
-
-	-- The installing mod's env got the same authorised view as a declared mod, so `jit` (the
-	-- private copy) resolves directly and the manager's module ledger stays a construction
-	-- detail of that view.
-	local manager = runtime and runtime.manager or nil
-	local jit = env and env.jit or nil
-	local hasluajit = _G.type(jit) == "table"
+	local jit = installer.jit
 	local os_is_windows = _G.IsWin32()
-	-- The surface's capability descriptor is the one source for the injector tables (it reads
-	-- them from the private root where the native hand-off stored them); the env binding stays
-	-- as the fallback for a state whose surface is absent.
-	local capability = manager and manager:capabilities() or nil
-	local GameInjector = capability and capability.injector or LoadGameInjector()
-	local GameLuaInjector = capability and capability.game_lua_injector
-		or (env and env.GameLuaInjector or nil)
+	local GameInjector = installer.injector
 
 	-- Release the source text the VM keeps for PUC 5.1 string.dump conversions:
 	-- every text compile saves its own bytes for the whole prototype tree so a
 	-- mod's string.dump can be answered with real Lua 5.1 bytecode, and by the
 	-- time the simulation has run 30 s the load-time probes are long done. Single
 	-- shot per world; a chunk compiled later captures its own source again.
-	-- The function is captured from this mod's own authorised env (the shared
-	-- jit table is already scrubbed by the time main runs).
 	local puc_dump_clear = jit and jit.puc_dump_clear or nil
 	if _G.type(puc_dump_clear) ~= "function" then
 		print("[luajit] puc dump clear unavailable on this VM")
@@ -173,49 +176,9 @@ local function main()
 		end)
 	end
 
-	local ModManagerFile = { filepath = nil, json_mode = true }
-	function ModManagerFile:read_file()
-		if not self.filepath then return end
-		local fp = io.open(self.filepath, 'r')
-		if not fp then return end
-		local str = fp:read('*a')
-		fp:close()
-		if self.json_mode then
-			local ok, result = pcall(json.decode, str)
-			return ok and result or nil
-		end
-		return str
+	if GameInjector and GameInjector.DS_LUAJIT_complete_startup then
+		AddGamePostInit(GameInjector.DS_LUAJIT_complete_startup)
 	end
-
-	function ModManagerFile:clean_file()
-		self:write_file(nil)
-	end
-
-	function ModManagerFile:write_file(data)
-		if not self.filepath then return end
-		local fp = io.open(self.filepath, 'w')
-		if not fp then return end
-		if data and self.json_mode then
-			data = json.encode(data)
-		end
-		if data then
-			fp:write(data)
-		end
-
-		fp:close()
-	end
-
-	local luajit_crash = setmetatable({ filepath = "unsafedata/luajit_crash.json", json_mode = false },
-		{ __index = ModManagerFile })
-
-	function luajit_crash:is_crash()
-		local content = self:read_file()
-		return type(content) == "string" and #content ~= 0
-	end
-
-	AddGamePostInit(function()
-		luajit_crash:clean_file()
-	end)
 
 
 	local _M = {
@@ -308,7 +271,7 @@ local function main()
 	end
 
 	function _M:NoInjectorMain()
-		push_no_injector_prompt(function() return luajit_crash:is_crash() end)
+		push_no_injector_prompt(skipped_after_crash)
 	end
 
 	local function IsConfigDisabledByRule(rule, get_raw_config, get_local_config)
@@ -338,7 +301,7 @@ local function main()
 			return old_GetModConfigData(key, get_local_config)
 		end
 
-		function GetModConfigData(key, get_local_config)
+		function env.GetModConfigData(key, get_local_config)
 			if not os_is_windows and _M.NotWindowsInvalidOptions[key] then
 				print("InvalidOptions: " .. key)
 				return nil
@@ -409,47 +372,6 @@ local function main()
 	end
 
 
-	local function filename2modname(filename)
-		local prefix = "../mods/"
-		local modname_prefix_pos = #"../mods/" + 1
-		if startWith(filename, prefix) then
-			-- fixed pos = ../mods/
-			local pos = filename:find("/", #prefix + 1, true)
-			if pos then
-				return filename:sub(modname_prefix_pos, pos - 1)
-			end
-		end
-	end
-
-
-	function _M:GetModMainPath(injector)
-		local modmain_path = debug.getinfo(1).source
-
-		local modname = filename2modname(modmain_path)
-		if modname then
-			local modnames = { modname }
-			local workshop_context_prefix = "workshop-"
-			if startWith(modname, workshop_context_prefix) then
-				modnames[#modnames + 1] = modname:sub(#workshop_context_prefix + 1)
-			end
-			for _, modname in ipairs(modnames) do
-				local workshop_dir = injector.DS_LUAJIT_get_workshop_dir();
-				if workshop_dir ~= nil then
-					assert(type(workshop_dir) == "string")
-					local workshop_dir_root = workshop_dir .. "/" .. modname .. "/"
-					local io = rawget(_G, "io2") or io
-					local ok, fp = pcall(io.open, workshop_dir_root .. "install.bat", "r")
-					if ok and fp then
-						fp:close()
-						self.modmain_path = workshop_dir_root .. "modmain.lua"
-						self.workshop_dir_root = workshop_dir_root
-						break
-					end
-				end
-			end
-		end
-	end
-
 	function _M:GetModVersion(injector)
 		local so_version = injector.DS_LUAJIT_get_mod_version()
 		if so_version then
@@ -460,29 +382,14 @@ local function main()
 		self.so_version = so_version
 	end
 
-	local luajit_config = setmetatable({ filepath = "unsafedata/luajit_config.json" }, { __index = ModManagerFile })
-	function luajit_config:create(modmain_path, DisableJITWhenServer, config)
-		if config == nil then
-			return {
-				modmain_path = modmain_path,
-				DisableJITWhenServer = DisableJITWhenServer,
-			}
-		else
-			if modmain_path ~= nil then
-				config.modmain_path = modmain_path
-			end
-			if DisableJITWhenServer ~= nil then
-				config.DisableJITWhenServer = DisableJITWhenServer
-			end
-			return config
-		end
-	end
-
-	function luajit_config:WriteConfig(modmain_path)
+	local function save_server_vm_preference()
 		if not TheNet:IsDedicated() then
-			local DisableJITWhenServer = GetModConfigData("DisableJITWhenServer")
-			self.data = self:create(modmain_path, DisableJITWhenServer)
-			self:write_file(self.data)
+			local data = json.encode({ DisableJITWhenServer = GetModConfigData("DisableJITWhenServer") })
+			local fp = io.open("unsafedata/luajit_config.json", "w")
+			if fp then
+				fp:write(data)
+				fp:close()
+			end
 		end
 	end
 
@@ -500,7 +407,7 @@ local function main()
 			return false
 		end
 		---@type string
-		luavmType = GetModConfigData("LuaVmType")
+		local luavmType = GetModConfigData("LuaVmType")
 		if type(luavmType) ~= "string" then
 			return false
 		end
@@ -574,13 +481,12 @@ local function main()
 	function _M:AlwaysLoad(injector, VersionMissMatch)
 		InstallAllowLocalNewerWorkshopVersionHook()
 		AddGamePostInit(function()
-			local workshop_dir_root = self.workshop_dir_root
 			local PopupDialogScreen = require "screens/popupdialog"
 
 			if should_show_dig() then
 				if VersionMissMatch then
 					local function update_mod()
-						return injector.DS_LUAJIT_update(workshop_dir_root, 0) == 1
+						return injector.DS_LUAJIT_update(0) == 1
 					end
 
 					local btns = {}
@@ -619,7 +525,7 @@ local function main()
 			local luajit_config_screen_ctor = function(self, client_config)
 				local function uninstall_mod()
 					if os_is_windows then
-						injector.DS_LUAJIT_update(workshop_dir_root, 1)
+						injector.DS_LUAJIT_update(1)
 					else
 						TheFrontEnd:PushScreen(PopupDialogScreen(STRINGS.UI.MODSSCREEN.MODFAILTITLE, translate({
 								zh = "当前操作系统不支持卸载luajit模组\n麻烦手动删除",
@@ -699,13 +605,12 @@ local function main()
 			return
 		end
 		HookGetModConfigData()
-		GameLuaInjector._set_plugin_owner(env)
+		installer.ready()
 		if self:SwitchVm() then
 			return
 		end
-		self:GetModMainPath(GameInjector)
 		HookGameVersionUI()
-		luajit_config:WriteConfig(self.modmain_path)
+		save_server_vm_preference()
 
 		modimport("force_enable_mod")
 	end
@@ -717,34 +622,13 @@ local function main()
 	end
 end
 
--- Environment hand-off, before main's execution environment exists. The native entry binds
--- GameInjector/GameLuaInjector into this mod's env and returns the private root; the manager
--- installs from there and the real GLOBAL injector fields are cleared. A failure aborts the
--- mod: a half environment is worse than none.
---
--- Native side gate: the injector binds GameInjector into GLOBAL before this mod loads. Without
--- it (mod installed but never injected, or `-DontStarveInjectorDisable`) there is nothing to hand
--- off to, so nothing else is loaded here - no scripts/env, no runtime, no main, no plugins - and
--- only the install-failure notice remains.
-local native_injector = _G.rawget(_G.getfenv(1), "GameInjector")
-if _G.type(native_injector) ~= "table"
-	or _G.type(native_injector.InitializeModEnvironment) ~= "function" then
-	print("[luajit] native GameInjector missing: the injector is not installed (run install.bat/.sh)"
-		.. "; no module is loaded")
-	push_no_injector_prompt(nil)
+if not installer then
+	print("[luajit] native GameInjector missing; no module is loaded")
+	push_no_injector_prompt(skipped_after_crash)
 	return
 end
-local hand_off_env = _G.getfenv(1)
--- modrequire (scripts/env.lua) is how the hand-off loads its modules; the worldgen entry
--- point takes the same step before bootstrap.
-modimport("scripts/env")
-runtime = modrequire("scripts/luajit_env_bootstrap")
-
-env = _G.getfenv(main)
--- `_G` stays the real GLOBAL from line 1: the chunk env resolves `GLOBAL` through the manager's
--- proxy (per-env extension fields) but `rawget(_G, ...)` must keep reading the engine's table,
--- e.g. config_patch_bootstrap's KnownModIndex probe.
 local new_env = _G.setmetatable({}, {
+	__newindex = _G,
 	__index = function(t, k)
 		local value = env[k]
 		if value ~= nil then
@@ -759,7 +643,7 @@ _G.setfenv(main, new_env)
 -- mod's scripts/ that are missing from the manifest (e.g. config_patch_bootstrap)
 -- fail even though they exist on disk. Prefer MODROOT/scripts like modimport.
 local _require = env.require
-env.require = function(modulename)
+_G.rawset(new_env, "require", function(modulename)
 	if package.loaded[modulename] ~= nil then
 		return package.loaded[modulename]
 	end
@@ -781,6 +665,6 @@ env.require = function(modulename)
 	end
 
 	return _require(modulename)
-end
-_G.setfenv(env.require, new_env)
+end)
+_G.setfenv(new_env.require, new_env)
 main()

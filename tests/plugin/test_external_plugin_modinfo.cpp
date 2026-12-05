@@ -1,5 +1,6 @@
 #include "core/PluginModinfo.hpp"
 #include "core/PluginPackages.hpp"
+#include "core/PluginServiceManifest.hpp"
 #include "config/ConfigSchema.hpp"
 
 #include <algorithm>
@@ -219,6 +220,19 @@ TEST_CASE("test_external_plugin_modinfo/enabled_mod_table_rejects_bad_chunks") {
 }
 
 // --- Shared manifest contract: identity, native face, one gate, one role gate -----
+
+TEST_CASE("test_external_plugin_modinfo/io2_is_reserved_for_the_host") {
+    PluginModinfo info;
+    PluginServiceManifest manifest;
+    std::string error;
+    CHECK_FALSE(parse_service_manifest(R"({
+        "id": "example.io", "lua": { "entry": "main.lua", "provides": ["io2"] }
+    })", info, manifest, error));
+    CHECK_EQ(error, "reserved service ID: io2");
+    CHECK(parse_service_manifest(R"({
+        "id": "example.io", "lua": { "entry": "main.lua", "requires": ["io2"] }
+    })", info, manifest, error));
+}
 
 TEST_CASE("test_external_plugin_modinfo/options_project_scalar_rows") {
     auto info = parse_body("ds_modinfo_options_scalar", R"lua(

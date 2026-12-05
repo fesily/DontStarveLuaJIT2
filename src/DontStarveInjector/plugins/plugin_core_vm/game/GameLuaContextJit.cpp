@@ -8,7 +8,6 @@
 #include <spdlog/spdlog.h>
 
 using ds::core_vm::detail::CreateLuaStateForCurrentVm;
-using ds::core_vm::detail::load_game_fn_io_open;
 using ds::core_vm::detail::DefaultLuajitLibraryName;
 using ds::core_vm::detail::DefaultLuajitGenLibraryName;
 
@@ -183,7 +182,6 @@ struct GameLuaContextJit : GameLuaContextImpl {
         }
         if (!GameLuaContextImpl::ReplaceApis(signatures, exports)) return false;
         init_luajit_io(LuaModule);
-        load_game_fn_io_open(signatures);
         // The engine calls the Lua API through the replaced field, so the dump hook must sit
         // on the loaded VM's own lua_load (the game-VM overrideapis route is bypassed here).
         if (ds::core_vm::detail::LuaModDumpEnabled()) {

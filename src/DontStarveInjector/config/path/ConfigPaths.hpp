@@ -12,14 +12,6 @@
 
 namespace ds::config::path {
 
-std::filesystem::path GetModConfigDataDir(
-    std::string_view ownid, const std::filesystem::path &cluster_name = std::filesystem::path{"client_save"});
-
-// <klei>/DoNotStarveTogether/<ownid>/client_save - the client's working "save"
-// root and the root DST's mod io sandbox uses for relative mod paths. With an
-// empty ownid the most recently written client_save is used (Steam identity
-// unavailable); empty when nothing matches.
-std::filesystem::path GetClientSaveDir(std::string_view ownid);
 std::filesystem::path GetModConfigDataFileName(std::string_view modname);
 
 GameInfo GetServerGameInfo();
@@ -44,6 +36,9 @@ GetServerModOverridesForAdmission(const GameInfo &game_info,
 // -persistent_storage_root / -conf_dir wins; otherwise the platform Klei root.
 // Never falls back to the newest account directory (empty account_id → empty).
 std::filesystem::path GetClientSaveDirForAccount(std::uint32_t account_id);
+
+// Only an explicit numeric owner links a server to a client's profile.
+std::filesystem::path GetClientSaveDirForOwner(std::string_view owner);
 
 std::string read_env_or_cmd_value(const char *key);
 

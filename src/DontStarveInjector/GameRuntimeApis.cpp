@@ -2,9 +2,9 @@
 // fps.render → plugin_fps_render; network.tick → plugin_network_tick.
 #include "config/InjectorHostConfig.hpp"
 #include "MemorySignature.hpp"
+#include "core/PluginPath.hpp"
 #include "core/SignatureManager.hpp"
 #include "util/inlinehook.hpp"
-#include "util/PathText.hpp"
 
 #include <filesystem>
 #include <frida-gum.h>
@@ -14,31 +14,27 @@
 #include <Windows.h>
 #endif
 
-DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int tt) {
-    if (!mod_directory) {
-        return 0;
-    }
+DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *, int tt) {
 #ifdef _WIN32
-    auto mod_dir = std::filesystem::path{mod_directory};
-    if (!std::filesystem::exists(mod_dir)) {
+    if (tt != 0 && tt != 1) {
         return 0;
     }
-    mod_dir = std::filesystem::absolute(mod_dir);
-    auto installer = mod_dir / "install.bat";
-    if (!std::filesystem::exists(installer)) {
+    const auto mod_dir = ds::plugin::injector_module_dir();
+    if (mod_dir.empty()) {
         return 0;
     }
-    // cmd.exe takes ANSI here (CreateProcessA): keep ANSI when it maps.
-    std::string cmd = std::format("cmd /C \"{}\" {}",
-                                 ds::util::path_to_native_lossy(installer),
-                                 tt == 1 ? "uninstall" : "");
-    STARTUPINFO si;
+    const auto installer = mod_dir / "install.bat";
+    if (!std::filesystem::is_regular_file(installer)) {
+        return 0;
+    }
+    std::wstring cmd = tt == 1 ? L"cmd /C .\\install.bat uninstall" : L"cmd /C .\\install.bat";
+    STARTUPINFOW si;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
-    if (CreateProcess(NULL, (char *)cmd.c_str(), 0, 0, FALSE, CREATE_NEW_CONSOLE, 0, mod_directory, &si,
-                      &pi)) {
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE,
+                       nullptr, mod_dir.c_str(), &si, &pi)) {
         WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);

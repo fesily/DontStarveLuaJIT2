@@ -22,6 +22,7 @@ bool ReplaceLuaModule(const std::string &mainPath, const Signatures &signatures,
         ds::core_vm::detail::NoteGameLuaExport(name, (GumAddress) target);
     }
     ds::core_vm::detail::NoteGameLuaExportsForDebugSymbols();
+    ds::core_vm::detail::load_game_fn_io_open(signatures);
     CacheRuntimeSetup(mainPath, signatures, exports);
     auto luaType = GameLuaType::game;
     if (use_game_vm) {
