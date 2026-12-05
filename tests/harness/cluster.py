@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import shutil
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 DEFAULT_CLUSTER = "DsHarnessThrow"
 DEFAULT_SHARD = "Master"
@@ -75,6 +77,53 @@ def write_offline_cluster(
         _SERVER_INI.format(shard=shard, server_port=server_port), encoding="utf-8"
     )
     return shard_dir / "server_log.txt"
+
+
+_CLIENT_INDEX_FILES = ("boot_modindex", "boot_modindex_dev", "modindex", "modindex_dev")
+
+
+def _client_save_dirs() -> list[Path]:
+    import os
+
+    root = os.environ.get("KLEI_ROOT")
+    if root:
+        base = Path(root)
+    elif os.name == "nt":
+        base = Path.home() / "Documents" / "Klei" / "DoNotStarveTogether"
+    else:
+        base = Path.home() / ".klei" / "DoNotStarveTogether"
+    if not base.exists():
+        return []
+    return list(base.glob("*/client_save"))
+
+
+@contextmanager
+def client_mod_index_reset() -> Iterator[None]:
+    """Run the client with a fresh mod index and restore the user's afterwards.
+
+    The index persists ``disabled_bad`` for any fixture that once errored, and
+    the injector deliberately refuses to force-enable bad mods; a stale cache
+    built while a fixture folder was mid-restage also hides the folder. The
+    client therefore starts with no index and force-enables the fixtures.
+    """
+    backups: list[tuple[Path, Path]] = []
+    for save_dir in _client_save_dirs():
+        for name in _CLIENT_INDEX_FILES:
+            path = save_dir / name
+            if not path.exists():
+                continue
+            backup = path.with_name(path.name + ".harness-bak")
+            shutil.copy2(path, backup)
+            backups.append((path, backup))
+            path.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        for path, backup in backups:
+            try:
+                backup.replace(path)
+            except OSError:
+                backup.unlink(missing_ok=True)
 
 
 def enable_mod_in_shard(shard_log: Path, folder: str) -> Path:

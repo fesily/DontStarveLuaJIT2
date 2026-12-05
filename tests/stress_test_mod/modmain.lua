@@ -22,6 +22,10 @@ local function pick_character()
     return auto_spawn_character
 end
 
+local function host_mode()
+    return (_G.os and _G.os.getenv and _G.os.getenv("LC_HOST_MODE")) == "1"
+end
+
 local function send_spawn_request()
     local char = pick_character()
     local skin = char .. "_none"
@@ -117,6 +121,9 @@ local function try_auto_connect(screen_inst)
 end
 
 AddClassPostConstruct("screens/redux/mainscreen", function(self)
+    if host_mode() then
+        return
+    end
     if LAN_SEARCH_OFFLINE then
         -- A saved AutoLogin preference otherwise starts an online login at
         -- the same time as our search and resets the offline network state.
@@ -135,47 +142,68 @@ end)
 ------------------------------------------------------------------------
 -- Part 2: Auto-spawn after connecting to the server
 --
--- Override mainfunctions.lua:2027 ResumeRequestLoadComplete
+-- Keep the vanilla ResumeRequestLoadComplete (it pushes the character-select
+-- LobbyScreen) and auto-pick from that lobby: the spawn request is only sent
+-- from the pick path (Fade -> PopScreen -> SendSpawnRequestToServer).
 -- success=true: existing session → call original (auto-rejoin)
--- success=false: new player → skip LobbyScreen, send spawn request
+-- success=false: new player → call original, then pick automatically
 ------------------------------------------------------------------------
 
 local original_ResumeRequestLoadComplete = nil
-local spawn_pending = false
 
+-- Vanilla ResumeRequestLoadComplete(false) pushes LobbyScreen and lets the
+-- player pick a character; the spawn request is only sent from that pick
+-- path (mainfunctions.lua: Fade(FADE_OUT, 1, doSpawn) -> PopScreen ->
+-- SendSpawnRequestToServer). Sending it straight from this hook leaves the
+-- client on the loading widget forever, so keep the vanilla body and
+-- auto-pick from the lobby screen instead.
 local function hooked_ResumeRequestLoadComplete(success)
     if success then
         log("Existing session detected, auto-rejoining")
-        if original_ResumeRequestLoadComplete then
-            original_ResumeRequestLoadComplete(success)
-        end
-        return
-    end
-
-    log("New player session, auto-spawning in " .. auto_spawn_delay .. "s")
-    _G.TheNet:DeleteUserSession(_G.TheNet:GetUserID())
-
-    if spawn_pending then
-        return
-    end
-    spawn_pending = true
-
-    if auto_spawn_delay > 0 then
-        _G.TheWorld:DoTaskInTime(auto_spawn_delay, function()
-            spawn_pending = false
-            send_spawn_request()
-        end)
     else
-        spawn_pending = false
-        send_spawn_request()
+        log("New player session, auto-spawning in " .. auto_spawn_delay .. "s")
+        _G.TheNet:DeleteUserSession(_G.TheNet:GetUserID())
+    end
+
+    if original_ResumeRequestLoadComplete then
+        original_ResumeRequestLoadComplete(success)
     end
 end
 
 AddGamePostInit(function()
     log("Initializing: character=" .. auto_spawn_character .. ", delay=" .. auto_spawn_delay .. "s")
+    -- Host mode: plugin_lc_probe owns the resume hook and the lobby pick.
+    if host_mode() then
+        log("Host mode: leaving the resume hook to plugin_lc_probe")
+        return
+    end
     original_ResumeRequestLoadComplete = _G.rawget(_G, "ResumeRequestLoadComplete")
     _G.rawset(_G, "ResumeRequestLoadComplete", hooked_ResumeRequestLoadComplete)
     log("ResumeRequestLoadComplete hooked")
+end)
+
+AddClassPostConstruct("screens/redux/lobbyscreen", function(self)
+    local G = _G
+    if host_mode() then
+        return
+    end
+    log("LobbyScreen constructed")
+    if G.rawget(G, "__lc_auto_pick_scheduled") then
+        return
+    end
+    G.rawset(G, "__lc_auto_pick_scheduled", true)
+
+    self.inst:DoStaticTaskInTime(auto_spawn_delay, function()
+        if G.rawget(G, "__lc_auto_pick_sent") then
+            return
+        end
+        G.rawset(G, "__lc_auto_pick_sent", true)
+        log("Picking character from the lobby")
+        G.TheFrontEnd:Fade(G.FADE_OUT, 1, function()
+            G.TheFrontEnd:PopScreen()
+            send_spawn_request()
+        end, nil, nil, "white")
+    end)
 end)
 
 ------------------------------------------------------------------------

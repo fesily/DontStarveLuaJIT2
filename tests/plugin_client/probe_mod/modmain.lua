@@ -6,6 +6,7 @@ local tostring = _G.tostring
 local tonumber = _G.tonumber
 local type = _G.type
 local rawget = _G.rawget
+local rawset = _G.rawset
 local pcall = _G.pcall
 local pairs = _G.pairs
 local ipairs = _G.ipairs
@@ -73,6 +74,21 @@ local function emit_world_ready(reason)
     if env_flag("LC_HOST_MODE") then
         emit_host_ok(reason)
     end
+end
+
+-- The client is actually in the world: its player entity exists. This is
+-- what "entered the game" means; LG_CLIENT_WORLD_READY alone only proves
+-- the sim finished loading.
+local player_active_emitted = false
+local function emit_player_active(reason)
+    if player_active_emitted then
+        return
+    end
+    if rawget(_G, "ThePlayer") == nil then
+        return
+    end
+    player_active_emitted = true
+    token("LG_CLIENT_PLAYER_ACTIVE", reason or "active")
 end
 
 -- Main LuaJit2 mod aliases (workshop + local folder names).
@@ -202,6 +218,9 @@ local function offline_serverdata()
     end
     return sd
 end
+
+local original_ResumeRequestLoadComplete = nil
+local hooked_ResumeRequestLoadComplete = nil
 
 local function try_start_host()
     if host_started then
@@ -388,9 +407,6 @@ local function try_start_host()
 end
 
 -- Host-only auto-spawn (stress bot Part 2 only; no LAN search).
-local original_ResumeRequestLoadComplete = nil
-local spawn_pending = false
-
 local function host_send_spawn_request()
     local TheNet = rawget(_G, "TheNet")
     if not TheNet or not TheNet.SendSpawnRequestToServer then
@@ -403,53 +419,68 @@ local function host_send_spawn_request()
     end)
 end
 
-local function hooked_ResumeRequestLoadComplete(success)
-    if success then
-        if original_ResumeRequestLoadComplete then
-            original_ResumeRequestLoadComplete(success)
+-- Keep the vanilla body: it pushes the character-select LobbyScreen. The
+-- spawn request must come from that pick path (Fade -> PopScreen ->
+-- SendSpawnRequestToServer); sending it straight from here leaves the
+-- client on the loading widget.
+hooked_ResumeRequestLoadComplete = function(success)
+    if not success then
+        local TheNet = rawget(_G, "TheNet")
+        if TheNet and TheNet.DeleteUserSession and TheNet.GetUserID then
+            pcall(function()
+                TheNet:DeleteUserSession(TheNet:GetUserID())
+            end)
         end
-        return
     end
-
-    local TheNet = rawget(_G, "TheNet")
-    if TheNet and TheNet.DeleteUserSession and TheNet.GetUserID then
-        pcall(function()
-            TheNet:DeleteUserSession(TheNet:GetUserID())
-        end)
-    end
-
-    if spawn_pending then
-        return
-    end
-    spawn_pending = true
-
-    local TheWorld = rawget(_G, "TheWorld")
-    if TheWorld and TheWorld.DoTaskInTime then
-        TheWorld:DoTaskInTime(1, function()
-            spawn_pending = false
-            host_send_spawn_request()
-        end)
-    else
-        spawn_pending = false
-        host_send_spawn_request()
+    if original_ResumeRequestLoadComplete then
+        original_ResumeRequestLoadComplete(success)
     end
 end
 
-if env_flag("LC_HOST_MODE") then
-    AddClassPostConstruct("screens/redux/mainscreen", function(self)
+local function auto_pick_from_lobby(screen)
+    local G = _G
+    token("LG_CLIENT_LOBBY", "post_construct")
+    if rawget(G, "__lc_auto_pick_scheduled") then
+        return
+    end
+    rawset(G, "__lc_auto_pick_scheduled", true)
+    screen.inst:DoStaticTaskInTime(1, function()
+        if rawget(G, "__lc_auto_pick_sent") then
+            return
+        end
+        rawset(G, "__lc_auto_pick_sent", true)
+        token("LG_CLIENT_AUTO_PICK", "lobbyscreen")
+        G.TheFrontEnd:Fade(G.FADE_OUT, 1, function()
+            G.TheFrontEnd:PopScreen()
+            host_send_spawn_request()
+        end, nil, nil, "white")
+    end)
+end
+
+-- Registered unconditionally: an env_flag() read at modmain load time can
+-- come back false here, so gate at callback time instead.
+AddClassPostConstruct("screens/redux/lobbyscreen", function(self)
+    if env_flag("LC_HOST_MODE") then
+        auto_pick_from_lobby(self)
+    end
+end)
+
+AddClassPostConstruct("screens/redux/mainscreen", function(self)
+    if env_flag("LC_HOST_MODE") then
         self.inst:DoTaskInTime(1, function()
             try_start_host()
         end)
-    end)
-
-    AddGamePostInit(function()
-        original_ResumeRequestLoadComplete = rawget(_G, "ResumeRequestLoadComplete")
-        _G.rawset(_G, "ResumeRequestLoadComplete", hooked_ResumeRequestLoadComplete)
-    end)
-end
+    end
+end)
 
 AddGamePostInit(function()
     token("LG_CLIENT_MOD_LOADED", "probe_modmain")
+    -- The engine binds ResumeRequestLoadComplete at game post-init, so the
+    -- hook has to be installed here (the stress bot skips host mode).
+    if env_flag("LC_HOST_MODE") then
+        original_ResumeRequestLoadComplete = rawget(_G, "ResumeRequestLoadComplete")
+        _G.rawset(_G, "ResumeRequestLoadComplete", hooked_ResumeRequestLoadComplete)
+    end
     local gi = rawget(_G, "GameInjector")
     if gi ~= nil then
         token("LG_CLIENT_INJECT_OK", "GameInjector")
@@ -464,11 +495,18 @@ end)
 
 AddSimPostInit(function()
     emit_world_ready("sim_post_init")
+    local TheWorld = rawget(_G, "TheWorld")
+    if TheWorld and TheWorld.ListenForEvent then
+        TheWorld:ListenForEvent("playeractivated", function()
+            emit_player_active("playeractivated")
+        end)
+    end
 end)
 
 AddPlayerPostInit(function(player)
     if player ~= nil then
         emit_world_ready("player_post_init")
+        emit_player_active("player_post_init")
     end
 end)
 
@@ -486,6 +524,7 @@ AddGamePostInit(function()
         local player = rawget(_G, "ThePlayer")
         if (ok and in_play) or player ~= nil then
             emit_world_ready(player ~= nil and "theplayer" or "ingameplay")
+            emit_player_active("theplayer")
             return
         end
         if tries < 120 then

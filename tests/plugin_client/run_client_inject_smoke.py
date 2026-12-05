@@ -22,6 +22,7 @@ T_INJECT = float(os.environ.get("LC_T_INJECT", os.environ.get("LG_T_INJECT", "90
 T_WORLD = float(os.environ.get("LC_T_WORLD", os.environ.get("LG_T_WORLD", "300")))
 T_HOLD = float(os.environ.get("LC_T_HOLD", os.environ.get("LG_T_HOLD", "30")))
 T_HOST = float(os.environ.get("LC_T_HOST", "120"))
+T_PLAYER = float(os.environ.get("LC_T_PLAYER", os.environ.get("LG_T_PLAYER", "180")))
 T_DEDICATED_READY = float(os.environ.get("LC_T_DEDICATED_READY", "180"))
 
 
@@ -140,6 +141,12 @@ def run_smoke(
                     else:
                         eprint("[lc] missing LG_CLIENT_HOST_OK")
                     return 1
+
+            # WORLD_READY only proves the sim loaded; the client can sit on
+            # the loading widget forever if the spawn path is wrong.
+            if not network.wait_tokens(client, ("LG_CLIENT_PLAYER_ACTIVE",), T_PLAYER):
+                eprint("[lc] client never entered the world (missing LG_CLIENT_PLAYER_ACTIVE)")
+                return 1
 
             print(f"[lc] holding stable for {T_HOLD}s...")
             hold_end = time.monotonic() + T_HOLD

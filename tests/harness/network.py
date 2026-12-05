@@ -14,7 +14,11 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Callable, Iterator
 
-from harness.cluster import remove_persist_tree, write_offline_cluster
+from harness.cluster import (
+    client_mod_index_reset,
+    remove_persist_tree,
+    write_offline_cluster,
+)
 from harness.game_dir import find_client_exe, find_server_exe, repo_root
 from harness.inject_env import build_inject_env, stage_inject_shell
 from harness.logs import safe_print
@@ -303,12 +307,13 @@ class ClientExecutor:
 
 @contextmanager
 def client_executor(game: Path, *, loopback: bool) -> Iterator[ClientExecutor | None]:
-    with ExitStack() as cleanup:
+    with ExitStack() as cleanup, client_mod_index_reset():
         if not stage_inject_shell(game, restore=cleanup):
             yield None
             return
         ensure_steam_appid(game, cleanup)
         cleanup.enter_context(client_probe(game))
-        if loopback:
-            cleanup.enter_context(stress_bot(game))
+        # Staged in both modes: a stale copy left in the game's mods dir
+        # installs its own resume hook and defeats the probe's lobby pick.
+        cleanup.enter_context(stress_bot(game))
         yield ClientExecutor(game, cleanup)

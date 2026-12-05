@@ -2,6 +2,10 @@
 
 ## 未发布
 
+- **修复**：`sim.lagcomp` 的 Lua 脚本引用了不存在的全局 `StaticScheduler`（DST 的实例是小写 `staticScheduler`）。集群 `modoverrides` 打开 `EnableLagCompensation` 时 `SimPostInit` 抛 `variable 'StaticScheduler' is not declared`，引擎随即禁用整个 DontStarveLuaJit2 mod，客户端与专用服都停在加载界面进不了世界。
+
+- **修复（测试夹具）**：客户端进世界改回原版路径：`ResumeRequestLoadComplete(false)` 必须保留原版行为（推送 `LobbyScreen`），spawn 请求只能从角色选择路径（`Fade(FADE_OUT,1,PopScreen → SendSpawnRequestToServer)`）发出；`pause_when_empty` 集群下不能把 spawn 交给暂停感知的 `scheduler`。host 模式下 `stress_test_bot` 让位给 `plugin_lc_probe`，`client_executor` 两种模式都重新 stage 两个夹具并在启动前重置客户端 mod 索引（残留的 `disabled_bad` 会让注入器拒绝强制启用夹具）。客户端 smoke 新增 `LG_CLIENT_PLAYER_ACTIVE`（`playeractivated`）断言：`LG_CLIENT_WORLD_READY` 只证明 sim 装载完成，不再单独算通过。
+
 - **变更**：Linux 补上 `AppVersionDevPatch` 的引擎分支补丁。`core.vm.build_type` 在 linux-x64 上以 `48 8D 05 ?? ?? ?? ?? C3` 匹配、按 lea 目标的 `"release"` 字符串过滤（每份二进制约 190 个同形字面量 getter），再由 FDE 取函数入口；`GetBuildType` → `"dev"` 的替换在 Windows 与 Linux 编译；macOS 没有该访问器，`AppVersionDevPatch` 在那里保持注入器侧语义（`modconfiguration_*_dev` / `modindex_dev`），不会发起签名解析。`engine_reports_dev_build` 同样只在 Windows/Linux 读取引擎值，macOS 直接返回 false。顺带修复 FilteredLowest 条目被 `host_resolve_hook` 以多命中拒绝、以及缓存从最低的未命中候选推导 target 的问题（验证通过的候选记为 `raw_hit_rvas[0]`）。验证：linux 客户端/专用服（765779）`signature_updater update`/`check` 均为 `status=resolved cache=ok`（192/190 命中），专用服真机日志 `patched GetBuildType ...` 且引擎读取 `modindex_dev`（对照运行读取 `modindex`）；`linux_signatures_{client,server,cache_*}`、`enabled_dst_mods`、`signature_provider_registration` 通过。
 
 - **清单**：`requires` 收敛为两键——`is_client`（进程角色，进程内不变）与 `has_luajit`（不受计划冻结，每次 state 门控都按该 state 自己的 VM 比较）。平台不是清单闸门：它就是包实际产出的构件集（本平台不构建的模块，扫描期已把 native 阶段裁掉），需要平台专属导出的 Lua 面自行守卫。`is_mastersim` 不存在的键（无人声明），Lua 谓词直接读 `TheWorld.ismastersim`。随之下线：计划期把 `has_luajit` 烤进 `enabled` 导致「开机 PUC→运行切 JIT 后依赖包永久禁用」的静默丢功能；`network.sim`/`sim.lagcomp`/`render.*` 改为 Windows-only 构建（其实现整体在 `#ifdef _WIN32` 内，非 Windows 模块无法 dlopen），`deploy_mod.py` 会清理本平台不再产出的 `plugins/*` 旧目录与旧宿主 Lua。
