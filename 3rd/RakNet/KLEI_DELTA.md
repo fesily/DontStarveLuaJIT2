@@ -264,6 +264,55 @@ Android 侧的 vtable 是**有符号的**（ctor `RakNet::Replica3::Replica3` @`
 被删的名字会以**新虚函数**的身份出现在继承块之后。`cNetworkClientObject2` 正是这样把
 `SerializeDestruction`/`DeserializeDestruction` 追加到 42/43 的，一眼可辨。
 
+#### 平台到底分不分叉：`Replica3` **没有**分叉（撤回"x64 删了 `BroadcastDestruction`"）
+
+先前那条"x64 把 `BroadcastDestruction` 挪出基类"的说法是**错的**，来源是把两件事混在一起：
+①比较的是**派生类尾部的相对位置**；②信了 x64 上一个错标符号。
+
+判决性证据三条：
+
+1. **槽数与纯度签名逐位相同。** 用上游 `class Replica3`（`ReplicaManager3.h:842..1098`）解析出 37 个自有虚函数
+   （12 纯虚），扣掉已确定的 7 个删除项、加回 Klei 插入的 `OnUserReplicaPostSerializeTick`，
+   得 31 个自有槽 ⇒ 总 39 槽（0..38）。实测两侧 8..38 的纯度串都是
+   `PP.P.PP..P.PP.P.P..............`，与预测逐字符相同：
+
+   | | 自有槽 | 总槽 | 8..38 纯度串 |
+   |---|---|---|---|
+   | Android `_ZTVN6RakNet7Replica3E` | 31 | 39 | `PP.P.PP..P.PP.P.P..............` |
+   | x64 `PTR_FUN_100607be0`（`Replica3::Replica3` @`0x1003fb936` 存的就是它） | 31 | 39 | `PP.P.PP..P.PP.P.P..............` |
+
+2. **slot 38 的函数体就是上游 `Replica3::BroadcastDestruction` 的原文。**
+   上游 `ReplicaManager3.cpp:2404`：`replicaManager->BroadcastDestruction(this, UNASSIGNED_SYSTEM_ADDRESS);`
+   - x64 `0x1003fb9fe`：`ReplicaManager3::BroadcastDestruction(*(this + 0x48), this, &DAT_1006be5f0)` ✅
+   - Android `0x00a592dc`：`*(ReplicaManager3 **)(this + 0x48)` → `RM3::BroadcastDestructionList` ✅
+   顺带定出一个新布局事实：**`Replica3::replicaManager` 在 `+0x48`**，两个 ABI 一致。
+
+3. **Android 符号表直接叫这个名字**：slot 37 = `QueryActionOnPopConnection_PeerToPeer`(`0x00a596d8`)、
+   slot 38 = `BroadcastDestruction`(`0x00a592dc`)，与位置预测吻合。
+
+那 x64 的"多出来的一个"是什么？是**派生类尾部**的条目，不是基类的：
+
+| 派生类 `cNetworkClientObject2` 尾部 | x64 (49 槽) | Android (52 槽) |
+|---|---|---|
+| 继承块 | 0..38（含 `BroadcastDestruction`） | 0..38（同） |
+| 追加 | **39 `BroadcastDestruction`（空体桩 `0x100316256`）** | – |
+| 追加 | 40 `StopTracking`, 41 `IsRetired`, 42 `GetName` | 39 `StopTracking`, 40 `IsRetired`, 41 `GetName` |
+| 追加 | 43/44 `Serialize/DeserializeDestruction` | 42/43 同名两项 |
+| 追加 | 45..48 四个 `*ConstructionRequest*` | 44.. 同名若干 + 更多 |
+
+x64 那个 index-39 条目反编译出来是 `void RakNet::Replica3::BroadcastDestruction(void) { return; }`——
+与基类真正那份（`0x1003fb9fe`，有实体）**同一个 mangled name、两个不同地址**。这是构建版本漂移 +
+重名符号造成的假象，不是"基类删了一个虚函数"。两侧尾部长度差（49 vs 52）同理属于版本差异。
+
+**因此写进规矩里的两条**（本机 Mach-O 侧已被证实会犯错两次）：
+
+- Mach-O 的符号名**不能单独作准**。实证 1：基类 slot 38 被标成
+  `QueryActionOnPopConnection_PeerToPeer`，而它的函数体是 `BroadcastDestruction` 的原文。
+  实证 2：两个不同地址同时符号化成 `RakNet::Replica3::BroadcastDestruction`。
+- 判 vtable 形状只认三样东西：**槽位序号 + 纯度串 + 函数体内容**；符号名只在 ELF 侧（Android symtab）
+  可作交叉验证。
+
+
 #### Klei RM3 补丁函数的符号存在性矩阵
 
 | 名字 | Win r759671 | Win r756039 | macOS r759671 | Linux r756039 | macOS r763928 |
@@ -461,7 +510,7 @@ EOS 是 2018 年后的技术，却住在基线 4.081 的库里。
 | 全部函数体 | 逐个反编译；`ReplicaManager3::Update` 的重写已在 r1 报告里描述过一半 |
 | `RakPeerSocket` 与 `RakNetSocket2` 的真实关系 | 读 `RakPeerSocket` ctor 的 vtable store 与首个基类 ctor 调用 |
 | ~~`Replica3` 删除集中"三选二"那一项~~ | **已闭合**（§1.5）：删的是 `SerializeDestruction` + `DeserializeDestruction`，slot 17 = `QueryActionOnPopConnection`；证据是派生类 vtable 的追加位与纯虚一一对应 |
-| x64 侧 Replica3 是否真的没有 `BroadcastDestruction` | Android 有（slot 38），x64 的派生类却把它排在 slot 39（继承块之后）。两者矛盾，需重读 x64 那个未命名 PTR 的真实边界 |
+| ~~x64 侧 Replica3 是否真的没有 `BroadcastDestruction`~~ | **已闭合**（§1.5「平台到底分不分叉」）：两侧都是 39 槽、纯度串相同，slot 38 就是 `BroadcastDestruction`；x64 派生类尾部那个同名空体桩是重名符号假象 |
 | MSVC vftable 的绝对索引 | Windows 侧只核到"`SerializeMessageHeader` 紧邻 `GetConstructedReplicas`、到 `SendSerialize` 距离 10 槽"这一不变量；MSVC 的 vftable 前导布局与 Itanium 不同，要对绝对槽号得先确定 dtor/RTTI 前置项排布 |
 | `Connection_RM3` 尾成员语义 | i386 上 +4 B、arm64/x64 上表现为一个 u64；仍无名无用途 |
 | `ReplicaManager3` 的 arm64/x64 布局 | `types_android_2.3.1.hpp` 里那份重建自相矛盾（`pluginBase[16]` 对上 `PluginInterface2` 实为 24 B），不能直接用；需从 RM3 ctor 重新量 |
