@@ -285,18 +285,9 @@ configuration_options = {
         require_restart = true,
     },
     {
-        name = "ShadowSunDrive",
-        label = translate({ en = "Sun-driven shadows", zh = "太阳驱动的阴影" }),
-        options = {
-            { description = translate({ en = "Off", zh = "关闭" }), data = false },
-            { description = translate({ en = "On", zh = "开启" }), data = true },
-        },
-        default = false,
-    },
-    {
         name = "ShadowSilhouetteBatch",
         label = translate({ en = "Silhouette batch shadows", zh = "剪影批阴影" }),
-        hover = translate({ en = "Exclusive with sun-driven ellipses; both on → silhouette wins.", zh = "与太阳驱动椭圆互斥；同时开启时以剪影为准。" }),
+        hover = translate({ en = "Silhouette first: dynamic shadows that cannot be replaced keep the engine ellipse.", zh = "剪影优先：无法替换的动态阴影仍按引擎自带椭圆绘制。" }),
         options = {
             { description = translate({ en = "Off", zh = "关闭" }), data = false },
             { description = translate({ en = "On", zh = "开启" }), data = true },

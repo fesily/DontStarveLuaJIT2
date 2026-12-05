@@ -1,0 +1,62 @@
+// Silhouette pass pixel shader.
+//
+// The animation atlas pages live in slots 0, 1 and 5 (the shipping anim.ps maps
+// TRIPLE_ATLAS page 0/1/2 to SAMPLER[0]/[1]/[5]). All six declared elements are
+// referenced with a constant index: the engine pushes one sampler per declared
+// slot, and ANGLE asserts on a draw whose program left one inactive. The three
+// negative-page branches are unreachable for real vertex data and exist only to
+// keep slots 2/3/4 statically live.
+
+#ifdef GL_ES
+
+precision mediump float;
+
+#endif
+
+uniform sampler2D SAMPLER[6];
+
+varying vec3 PS_TEXCOORD;
+
+varying float PS_ALPHA;
+
+void main()
+{
+	float page = PS_TEXCOORD.z;
+	vec4 tex_a;
+
+	if (page < 0.5)
+	{
+		tex_a = texture2D(SAMPLER[0], PS_TEXCOORD.xy);
+	}
+	else if (page < 1.5)
+	{
+		tex_a = texture2D(SAMPLER[1], PS_TEXCOORD.xy);
+	}
+	else if (page < 2.5)
+	{
+		tex_a = texture2D(SAMPLER[5], PS_TEXCOORD.xy);
+	}
+	else if (page < -10.5)
+	{
+		tex_a = texture2D(SAMPLER[2], PS_TEXCOORD.xy);
+	}
+	else if (page < -9.5)
+	{
+		tex_a = texture2D(SAMPLER[3], PS_TEXCOORD.xy);
+	}
+	else if (page < -8.5)
+	{
+		tex_a = texture2D(SAMPLER[4], PS_TEXCOORD.xy);
+	}
+	else
+	{
+		tex_a = vec4(0.0);
+	}
+
+	if (tex_a.a < 0.1)
+	{
+		discard;
+	}
+
+	gl_FragColor = vec4(0.0, 0.0, 0.0, PS_ALPHA);
+}
