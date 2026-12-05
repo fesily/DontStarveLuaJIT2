@@ -82,7 +82,7 @@ r1..r5 全部量在 32 位 Clang i386 上（`__darwin_size_t`=4，`uint64_t` 只
 
 ⇒ **别把 344/672/1116 当通用值写进 hook 或 struct 定义。**换目标架构必须重新量。
 
-### 1.3 虚表：哪些真被改了（arm64 侧已逐个核过槽序）
+### 1.3 虚表：哪些真被改了
 
 用 `types_android_2.3.1.hpp` 记录的虚函数顺序对比本树 `Source/*.h` 的声明序：
 
@@ -91,18 +91,108 @@ r1..r5 全部量在 32 位 Clang i386 上（`__darwin_size_t`=4，`uint64_t` 只
 | `PluginInterface2` | **未改** | 上游 17 项（dtor + 16）与恢复库槽序逐项同名同序：`~PI2, OnAttach, OnDetach, Update, OnReceive, OnRakPeerStartup, OnRakPeerShutdown, OnClosedConnection, OnNewConnection, OnFailedConnectionAttempt, UsesReliabilityLayer, OnDirectSocketSend, OnDirectSocketReceive, OnReliabilityLayerNotification, OnInternalPacket, OnAck, OnPushBackPacket`；`_ZTVN6RakNet16PluginInterface2E @0xed9cf0` |
 | `NetworkIDObject` | **未改** | 上游 7 项与恢复库逐项同名同序；`_ZTVN6RakNet15NetworkIDObjectE @0xed95d0` |
 | `RPC4` | **未改**（i386 侧） | r3：18 槽 = 17 虚函数 + D1/D0 双槽 + 2 个 0 终止，`_ZTV` @0x45b568 |
-| `Connection_RM3` | **插了一个虚函数** | 上游槽 3 之后插入 `SerializeMessageHeader(BitStream&, unsigned char, unsigned char) const`（`_ZNK6RakNet14Connection_RM322SerializeMessageHeaderERNS_9BitStreamEhh @0xa57248`），**其后每个虚函数整体后移一位**：`SerializeOnDownloadStarted` 从上游槽 4 变槽 5，依此类推。上游根本没有这个方法名 |
-| `Replica3` | **加了新虚函数**，完整槽序仅 i386 侧量过 | `_ZN6RakNet8Replica330OnUserReplicaPostSerializeTickEv` 在 `types_android_2.2.1.hpp:1679`(@0x896d10) 与 2.3.1 里都在，且 DST 侧 `cNetworkComponent`(@0x7e628c)、`cNetworkClientObject2`(@0x93b3a0) 各自 override ⇒ 端到端接上了。但 2.3.1 恢复库把 `Replica3` 当纯数据 struct 建模，**没有枚举它的虚表**；40 槽 vs 45 槽、`OnPoppedConnection` 移位这些只在 r1 的 i386 构建上有据 |
+| `Connection_RM3` | **插了一个虚函数** | 上游第 3 个自有虚函数 `GetConstructedReplicas` 之后插入 `SerializeMessageHeader(BitStream&, unsigned char, unsigned char) const`（arm64 `_ZNK6RakNet14Connection_RM322SerializeMessageHeaderERNS_9BitStreamEhh @0xa57248`），**其后每个虚函数整体后移一位**，总数 15 → 16。上游根本没有这个方法名。**x64 macOS + Windows x64 已独立复核，见 §1.5** |
+| `Replica3` | **加了新虚函数；删了若干旧的** | `_ZN6RakNet8Replica330OnUserReplicaPostSerializeTickEv` 在 arm64（`types_android_2.2.1.hpp:1679` @0x896d10）、x64 macOS（vtable slot 23）、i386（r1 slot 22）三处都在，且 DST 侧 `cNetworkComponent`(@0x7e628c)、`cNetworkClientObject2`(@0x93b3a0) 各自 override ⇒ 端到端接上了。完整槽序：**x64 实测 39 槽已具名（§1.5）**，对上游 45 槽 |
 
-注意 `Connection_RM3` 那条与 r1 冲突：r1（更旧的 i386 构建）写的是"虚表 16 槽 = 原版数量 ✓，无新增虚函数"。
-合理解释是 `SerializeMessageHeader` 属于后续版本才加的补丁，与 §1.1 的平台分叉同源。
-按现有证据取**新版本为准**。
+`Connection_RM3` 这条与 r1 冲突：r1（更旧的 i386 构建）写的是"虚表 16 槽 = 原版数量 ✓，无新增虚函数"。
+现在 x64 macOS 与 Windows x64 都直接读到了带 `SerializeMessageHeader` 的 vtable，
+⇒ 那是后续版本才加的补丁，与 §1.1 的平台分叉同源。**按新版本为准，r1 该行作废。**
 
 ### 1.4 一段丢失的历史
 
 `raknet-review.md` 记着 2026-08-10 曾把那三处魔改回写进当时的 `3rd/RakNet/Source/ReplicaManager3.h/.cpp`
 （`UNKNOWN_0x29C` / `UNKNOWN_0x1C/24/2C/34` 等命名）。那份工作副本从未入库（`.gitignore` 一直排除 `3rd/RakNet/`），
 现在磁盘上也不存在了。本树是重新 vendor 的**纯上游**，所以那些回写没有留下来——要复现得照本节重做。
+
+### 1.5 非 Android 平台的独立复核（x64 macOS + Windows x64）
+
+§1.2/§1.3 的结论原来只站在 arm64 一侧。这里用两个非 Android 构建重新量了一遍，全部对上。
+
+**选用的程序**：`macos_dontstarve_steam_x64_r759671`（25870 函数 / **17577 有名**，是本仓非 Android 构建里
+唯一保留 RakNet 符号面的；r763928 与 Linux 全被 strip，见 `KLEI_DELTA_PC.md` §1）。
+
+#### Replica3 数据布局：x64 == arm64，i386 是 ABI 差异
+
+ctor `Replica3::Replica3` @`0x1003fb936` 的 store 序列：
+
+```
+vtable  -> &PTR_FUN_100607be0          @0x00
+NIDO base                            0x00..0x27   (40 B)
+creatingSystemGUID                        @0x28   (16 B)
+deletingSystemGUID                        @0x38   (16 B)
+lastSentSerialization (BitStream ctor)    @0x50   (下一字段在 0x178 ⇒ 296 B = LSRBS)
+bForceSendUntilNextUpdate                 @0x178
+lsr                                       @0x180
+referenceIndex = -1                       @0x188
+⇒ sizeof = 0x190 = 400，派生类字段一律落在 0x190
+```
+
+与 `types_android_2.3.1.hpp` 逐偏移一致 ⇒ **SysV/MSVC x64 与 arm64 同构，i386 的 344 纯粹是 4 字节对齐**。
+§1.2 那张表据此从"推断"升级为"两架构实测互证"。
+
+#### Connection_RM3 虚表：插入点坐实，且跨编译器成立
+
+| | x64 macOS r759671（Itanium vtable @`0x100607b50`） | Windows x64 r759671（MSVC vftable） |
+|---|---|---|
+| 总槽数 | **16** | —（MSVC vftable 前导布局不同，不比对绝对索引） |
+| dtor | slot 0/1 (`0x1003fa958` / `…95a`) | — |
+| `AllocReplica`(纯虚) | slot 2 = `__cxa_pure_virtual` @`0x1007c6d00` | — |
+| `GetConstructedReplicas` | slot 3 | `0x14053fae0` |
+| **`SerializeMessageHeader` ★插入** | **slot 4** (`0x1003fb91a`) | **紧邻 +8** (`0x14038d8d0`) |
+| 上游槽 4..11 八项 | slot 5..12，逐个命名核对，各后移一位 | 同样落在其后 |
+| `SendSerialize` | slot 13 (`0x1003faa0a`) | `0x14038e510`，距 `GetConstructedReplicas` 同为 **10 槽** |
+| `SendSerializeIfChanged` | slot 14 | `0x14038e740` |
+| `SendConstruction` | slot 15 (`0x1003fb030`) | `0x14038f810` |
+
+⇒ 上游 15 槽 → DST 16 槽，**唯一的结构变化就是 `SerializeMessageHeader` 插在上游第 3 个自有虚函数之后**，
+其后每一项精确后移一位。这一条同时适用于 Itanium 与 MSVC 两种 vtable 约定。
+
+#### Replica3 虚表（x64 实测 39 槽，vtable @`0x100607be0`）
+
+```
+ 0,1        dtor D2/D0（两个相邻 stub）
+ 2..7       NetworkIDObject 六项：SetNetworkIDManager, GetNetworkIDManager, GetNetworkID,
+            SetNetworkID, SetParent, GetParent          ← 与上游同名同序，未改
+ 8..38      Replica3 自有 31 槽，其中 10 槽是 __cxa_pure_virtual
+            具名者含 QueryDestruction(10), QueryRelayDestruction(12),
+            SerializeConstructionExisting(15), DeserializeConstructionExisting(16),
+            OnPoppedConnection(18), OnUserReplicaPreSerializeTick(21),
+            ★OnUserReplicaPostSerializeTick(23), Deserialize(25), PreDestruction(26),
+            Query{Construction,RemoteConstruction}_{Client,Server}Construction(27..30),
+            QueryConstruction_PeerToPeer(31),
+            QuerySerialization_{Client,?,Server}Serializable(32..34),
+            QuerySerialization_PeerToPeer(35),
+            QueryActionOnPopConnection_{Client,Server,PeerToPeer}(36..38)
+ 39,40      0（vtable 结束）
+```
+
+- 上游声明 8（基类）+ 37（自有）= **45 槽**；实测 **39 槽** ⇒ 至少 6 个上游自有虚函数没有对应槽位，
+  同时多了 1 个新的。**精确的删除集合需要再做一次 LCS 对齐**，本轮没做——已列入待办。
+- slot 23 的 `OnUserReplicaPostSerializeTick` 与 arm64/i386 两侧一致，三平台互证。
+- ⚠️ **纠正一个曾经的误判**：`QueryConstruction_ClientConstruction` / `_ServerConstruction` / `_PeerToPeer`、
+  `QuerySerialization_*Serializable`、`QueryActionOnPopConnection_{Client,Server,PeerToPeer}` 这一整套
+  **上游 4.081 本来就有**（`Source/ReplicaManager3.h` 内 18 处命中），不是 Klei 加的。
+  Klei 在 `Replica3` 上真正新增的虚函数只有 `OnUserReplicaPostSerializeTick` 一个。
+
+#### Klei RM3 补丁函数的符号存在性矩阵
+
+| 名字 | Win r759671 | Win r756039 | macOS r759671 | Linux r756039 | macOS r763928 |
+|---|---|---|---|---|---|
+| `SerializeMessageHeader` | ✅ | ✅ | ✅ `0x1003fb91a` | ✗ | ✗ |
+| `OnFramePacket` | ✅ | ✅ | ✅ `0x1003f88ca` | ✗ | ✗ |
+| `OnDestruction` | ✅ | ✅ | ✅ `0x1003f863a` | ✗ | ✗ |
+| `OnUserReplicaPostSerializeTick` | ✅ | ✅ | ✅ ×5 | ✗ | ✗ |
+| `SetBucketCount` | ✗ | ✗ | ✅ `0x1003fbc3a` | ✗ | ✗ |
+| `NetworkIDManager::SetLocalRange` | – | – | ✅ `0x1003d7d30` | ✗ | ✗ |
+
+✗ 一律伴随"该程序几乎无符号"（Linux 3668/14720、macOS r763928 2027/26601），**不构成缺席证据**。
+
+#### 反方向：socket 后端层在 PC 上找不到
+
+x64 macOS r759671 里 `EOS*`、`Epic*`、`PreConnect`、`GetBoundAddress`、`IsEncryptedSocket`、
+`SteamSocketInterface` 的函数命中数全为 **0**，而同一程序里 `RakPeer`/`ReliabilityLayer`/`FileListTransfer`
+等 RakNet 符号有数十个 —— 说明这不是"符号面太薄看不见"。结合 `KLEI_DELTA_PC.md` §3.5 的字符串证据，
+**EOS/Xbox/Steam socket 后端倾向为移动端独有**，仍按弱证据口径记录。
 
 ## 2. Socket 后端接缝（Klei 自有，上游完全没有）
 
@@ -280,6 +370,8 @@ EOS 是 2018 年后的技术，却住在基线 4.081 的库里。
 | 全部返回类型 | 反编译对应函数看返回值寄存器/是否无返回；`GetVPort`、`IsEOSSocket` 这类是平凡函数，成本很低 |
 | 全部函数体 | 逐个反编译；`ReplicaManager3::Update` 的重写已在 r1 报告里描述过一半 |
 | `RakPeerSocket` 与 `RakNetSocket2` 的真实关系 | 读 `RakPeerSocket` ctor 的 vtable store 与首个基类 ctor 调用 |
-| `Replica3` 40 槽虚表的完整顺序 | r1 报告给了 slot 18/20/21/22/23/25 的定位，补齐剩余槽需扫 vtable 内存 |
-| `ReplicaManager3` +28 B 三个字段的语义 | r1 报告标为未解；需追 `SetAsleep`/`SetAwakeForConnection`/`GetEntitiesAwake` |
-| PC/macOS 侧是否与 Android 同源代码 | 两平台各跑一遍 §0 的抽取，对比 verdict 集合；macOS 因 strip 只能拿到 ~55 条模板符号，覆盖不足 |
+| `Replica3` 虚表的精确删除集合 | x64 实测 39 槽已具名（§1.5），但"哪 6~7 个上游自有虚函数被删"需要把实测序列与上游声明序做一次 LCS 对齐；slot 33 的同名 thunk 也要单独定身份 |
+| MSVC vftable 的绝对索引 | Windows 侧只核到"`SerializeMessageHeader` 紧邻 `GetConstructedReplicas`、到 `SendSerialize` 距离 10 槽"这一不变量；MSVC 的 vftable 前导布局与 Itanium 不同，要对绝对槽号得先确定 dtor/RTTI 前置项排布 |
+| `Connection_RM3` 尾成员语义 | i386 上 +4 B、arm64/x64 上表现为一个 u64；仍无名无用途 |
+| `ReplicaManager3` 的 arm64/x64 布局 | `types_android_2.3.1.hpp` 里那份重建自相矛盾（`pluginBase[16]` 对上 `PluginInterface2` 实为 24 B），不能直接用；需从 RM3 ctor 重新量 |
+| PC/macOS 侧是否与 Android 同源代码 | 已在 §1.1/§1.5 部分回答：枚举槽证明**不同源**；RM3 补丁函数三平台都在，说明主体同源 |
