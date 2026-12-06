@@ -291,4 +291,16 @@ std::filesystem::path GetClientSaveDirForOwner(std::string_view owner) {
     return GetClientSaveDirForAccount(account_id);
 }
 
+ProcessSaveSelection ResolveProcessSaveSelection(bool is_client, std::uint32_t steam_account_id,
+                                                 std::string_view explicit_ownerdir) {
+    ProcessSaveSelection selection;
+    if (!is_client && !explicit_ownerdir.empty()) {
+        selection.ownerdir_hint = std::string{explicit_ownerdir};
+    }
+    selection.client_save = selection.ownerdir_hint
+        ? GetClientSaveDirForOwner(*selection.ownerdir_hint)
+        : GetClientSaveDirForAccount(steam_account_id);
+    return selection;
+}
+
 } // namespace ds::config::path

@@ -29,17 +29,13 @@ static ds::config::CascadeContext build_cascade_context() {
     ctx.is_client = ictx->DontStarveInjectorIsClient;
     ctx.steam_account_id = ictx->steam_account_id;
 
-    if (!ctx.is_client) {
-        const auto ownerdir_value = ds::config::path::read_env_or_cmd_value("ownerdir");
-        if (!ownerdir_value.empty()) {
-            ctx.ownerdir_hint = ownerdir_value;
-        }
-    }
-
-    const auto client_save = ctx.ownerdir_hint
-        ? ds::config::path::GetClientSaveDirForOwner(*ctx.ownerdir_hint)
-        : ds::config::path::GetClientSaveDirForAccount(ctx.steam_account_id);
-    if (const auto cfg = luajit_config::read_from_file(ds::unsafedata::config_path(client_save))) {
+    const auto ownerdir_value =
+        ctx.is_client ? std::string{} : ds::config::path::read_env_or_cmd_value("ownerdir");
+    const auto selection = ds::config::path::ResolveProcessSaveSelection(
+        ctx.is_client, ctx.steam_account_id, ownerdir_value);
+    ctx.ownerdir_hint = selection.ownerdir_hint;
+    if (const auto cfg =
+            luajit_config::read_from_file(ds::unsafedata::config_path(selection.client_save))) {
         ctx.client_disable_jit_when_server = cfg->server_disable_luajit;
     }
 
