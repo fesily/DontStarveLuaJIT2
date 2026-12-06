@@ -1,5 +1,6 @@
 #include "core/EnabledDstMods.hpp"
 #include "config/path/ConfigPaths.hpp"
+#include "config/sources/ConfigSources.hpp"
 #include "util/PersistentString.hpp"
 
 #include <algorithm>
@@ -301,6 +302,53 @@ TEST_CASE("test_enabled_dst_mods/server_standard_path_beats_account_dir") {
     const auto mods = enumerate_enabled_dst_mods(/*is_client=*/false);
     REQUIRE(has_name(mods, "std_mod"));
     REQUIRE_FALSE(has_name(mods, "acct_mod"));
+}
+
+TEST_CASE("test_enabled_dst_mods/server_options_use_the_selected_shard") {
+    auto guard = guard_env();
+    clear_seams();
+    auto persist = make_temp_dir("ds_server_mod_options");
+    const auto root = persist / "DoNotStarveTogether";
+    const auto shard = fs::path{"Cluster_9"} / "Caves" / "modoverrides.lua";
+    const auto canonical = root / shard;
+    const auto account = root / "12345" / shard;
+    const auto off = R"lua(return {
+        ["workshop-3444078585"] = { enabled = true, configuration_options = { EnableForkSave = false } },
+    })lua";
+    const auto on = R"lua(return {
+        ["workshop-3444078585"] = { enabled = true, configuration_options = { EnableForkSave = true } },
+    })lua";
+    write_file(canonical, off);
+    write_file(account, on);
+    set_env("persistent_storage_root", persist.string().c_str());
+    set_env("cluster", "Cluster_9");
+    set_env("shard", "Caves");
+
+    ConfigSchemaRegistry schema;
+    REQUIRE(schema.add({"EnableForkSave", ConfigValueType::Bool, ConfigValue::boolean(true)}));
+    ds::config::ModOverridesSource source{schema};
+    ds::config::CascadeContext ctx;
+    ctx.steam_account_id = 12345;
+    ctx.aliases = {"workshop-3444078585"};
+
+    CHECK_FALSE(source.read(ctx).values.at("EnableForkSave").b);
+
+    ctx.ownerdir_hint = "12345";
+    set_env("ownerdir", "12345");
+    CHECK(source.read(ctx).values.at("EnableForkSave").b);
+    CHECK_EQ(enabled_mod_profile_path(false), account);
+
+    fs::remove(account);
+    CHECK(source.read(ctx).values.empty());
+    CHECK(enabled_mod_profile_path(false).empty());
+
+    ctx.ownerdir_hint.reset();
+    set_env("ownerdir", nullptr);
+    write_file(account, on);
+    write_file(canonical, "return {}");
+    CHECK(source.read(ctx).values.empty());
+    fs::remove(canonical);
+    CHECK(source.read(ctx).values.empty());
 }
 
 TEST_CASE("test_enabled_dst_mods/server_single_owner_dir_used") {

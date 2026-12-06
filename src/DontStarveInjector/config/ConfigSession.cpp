@@ -33,14 +33,12 @@ static ds::config::CascadeContext build_cascade_context() {
         const auto ownerdir_value = ds::config::path::read_env_or_cmd_value("ownerdir");
         if (!ownerdir_value.empty()) {
             ctx.ownerdir_hint = ownerdir_value;
-        } else if (ictx->steam_account_id != 0) {
-            ctx.ownerdir_hint = std::to_string(ictx->steam_account_id);
         }
     }
 
-    const auto client_save = ctx.is_client
-        ? ds::config::path::GetClientSaveDirForAccount(ctx.steam_account_id)
-        : ds::config::path::GetClientSaveDirForOwner(ctx.ownerdir_hint.value_or(""));
+    const auto client_save = ctx.ownerdir_hint
+        ? ds::config::path::GetClientSaveDirForOwner(*ctx.ownerdir_hint)
+        : ds::config::path::GetClientSaveDirForAccount(ctx.steam_account_id);
     if (const auto cfg = luajit_config::read_from_file(ds::unsafedata::config_path(client_save))) {
         ctx.client_disable_jit_when_server = cfg->server_disable_luajit;
     }
