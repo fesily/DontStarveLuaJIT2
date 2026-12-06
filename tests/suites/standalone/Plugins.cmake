@@ -417,6 +417,8 @@ ds_add_test(offline_plugins external_plugin_discovery COMMAND test_external_plug
 # Enabled DST mod enumeration (profile parse + root resolve)
 add_executable(test_enabled_dst_mods
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_enabled_dst_mods.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/path/ModIdentity.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/sources/ModOverridesSource.cpp
     ${EXTERNAL_PACK_CORE_SOURCES})
 target_include_directories(test_enabled_dst_mods PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
@@ -430,6 +432,7 @@ if (TARGET liblua_static)
 else()
     message(FATAL_ERROR "liblua_static required for test_enabled_dst_mods")
 endif()
+add_dependencies(test_enabled_dst_mods create_modinfo_hpp)
 ds_add_test(offline_plugins enabled_dst_mods COMMAND test_enabled_dst_mods)
 
 ds_add_standalone_lua_test(offline_plugins config_patch_screen lua
