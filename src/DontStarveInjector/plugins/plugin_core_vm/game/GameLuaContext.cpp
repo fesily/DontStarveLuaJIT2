@@ -168,21 +168,21 @@ void GameLuaInjectorFramework::init(GameLuaContext &ctx, lua_State *L) {
             return 0; });
         ctx->_lua_setfield(L, -2, "error");
 
-        if (ctx.luaType == GameLuaType::game) {
-            // push native_getenv
-            ctx->_lua_pushcfunction(L, +[](lua_State *L) -> int {
-                auto &ctx = GetGameLuaContext();
-                const char *varname = ctx->_luaL_checkstring(L, 1);
-                const char *value = getenv(varname);
-                if (value) {
-                    ctx->_lua_pushstring(L, value);
-                } else {
-                    ctx->_lua_pushnil(L);
-                }
-                return 1; });
-        } else {
-            ctx->_lua_pushnil(L);
-        }
+        // Push native_getenv for every VM type: the engine sandbox deletes
+        // os.getenv from the shared tables, and GameLuaInjectFramework fills
+        // its private env with this closure when the global one is missing.
+        // It reaches host files and injected event code only - mod
+        // environments keep seeing the stripped global table.
+        ctx->_lua_pushcfunction(L, +[](lua_State *L) -> int {
+            auto &ctx = GetGameLuaContext();
+            const char *varname = ctx->_luaL_checkstring(L, 1);
+            const char *value = getenv(varname);
+            if (value) {
+                ctx->_lua_pushstring(L, value);
+            } else {
+                ctx->_lua_pushnil(L);
+            }
+            return 1; });
         ctx->_lua_pushcfunction(L, &ds::core_vm::detail::dispatch_after_lua_bridge);
         int luaopen_GameInjector(lua_State *L);
         ctx->_lua_pushcfunction(L, luaopen_GameInjector);

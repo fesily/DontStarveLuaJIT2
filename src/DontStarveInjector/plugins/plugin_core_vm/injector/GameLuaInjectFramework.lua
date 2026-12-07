@@ -242,8 +242,10 @@ end
 
 local os = os
 if type(os.getenv) == "nil" then
-    os = setmetatable({}, {__index = os, __newindex = os})
-    os.getenv = native_getenv
+    -- The engine and luajit_surface delete os.getenv from the shared table; host scripts keep
+    -- it through this proxy. Assigning through __newindex would write the closure back onto the
+    -- shared table and undo the strip for the game and for mods, so the field is seeded here.
+    os = setmetatable({ getenv = native_getenv }, { __index = os, __newindex = os })
 end
 
 myenv = setmetatable({ RunHostLuaFile = run_host_file, spdlog = spdlog, os=os, jit=jit,

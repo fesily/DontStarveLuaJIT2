@@ -41,6 +41,9 @@ if has_luajit then
         debug = {"upvalueid", "upvaluejoin"},
         table = {"new", "clear"},
         string = {"buffer"},
+        -- Engine-stripped escape hatches: hidden from the game world like the
+        -- extensions above, reachable only through managed plugin environments.
+        os = {"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"},
     }) do
         local original = global[name]
         local copy = {}
@@ -52,6 +55,15 @@ if has_luajit then
         end
         libraries[name] = copy
     end
+    -- The real io table keeps its identity everywhere: io.open/io.write and the standard files
+    -- resolve through its environment (io2 is a separate service table), so no copy is ever
+    -- bound over the name "io". popen and tmpfile are the two entries the shipped engine
+    -- deletes, so both are cut here, with no preserved grant behind them.
+    local io_table = global.io
+    if type(io_table) == "table" then
+        rawset(io_table, "popen", nil)
+        rawset(io_table, "tmpfile", nil)
+    end
     libraries.table.new = extensions["table.new"] or libraries.table.new
     libraries.table.clear = extensions["table.clear"] or libraries.table.clear
     libraries.string.buffer = extensions["string.buffer"] or libraries.string.buffer
@@ -61,11 +73,19 @@ if has_luajit then
     local loadlib = require_package.loadlib
     if type(loadlib) == "function" then
         require_package.loadlib = function(path, opener)
-            if type(opener) == "string" and opener:sub(1, 8) == "luaopen_" then
-                local name = opener:sub(9)
-                if name == "string" or name == "table" or name == "debug"
-                    or is_extension((name:gsub("_", "."))) then
-                    return nil, "LuaJIT extension libraries are disabled in this package"
+            if type(opener) == "string" then
+                -- The native loader reads the opener as a C string, so "luaopen_os\0suffix"
+                -- would resolve to the disabled opener while failing the name check below.
+                if opener:find("%z") then
+                    return nil, "invalid opener name"
+                end
+                if opener:sub(1, 8) == "luaopen_" then
+                    local name = opener:sub(9)
+                    if name == "string" or name == "table" or name == "debug"
+                        or name == "os" or name == "io"
+                        or is_extension((name:gsub("_", "."))) then
+                        return nil, "LuaJIT extension libraries are disabled in this package"
+                    end
                 end
             end
             return loadlib(path, opener)

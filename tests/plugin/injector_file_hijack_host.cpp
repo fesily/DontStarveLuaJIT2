@@ -192,6 +192,11 @@ bool adopt_framework(LuaApis &api, lua_State *L, GameLuaContext *key) {
 // log stub the framework chunk expects as its first vararg
 int noop_log(lua_State *) { return 0; }
 
+// Stands in for the injector's native getenv closure. It must be a function: with nil the
+// framework's write-through proxy would write nil and a leak back onto the shared os table
+// would stay invisible to the assertions below.
+int stub_getenv(lua_State *) { return 0; }
+
 void push_log_stub(LuaApis &api, lua_State *L) {
     api._lua_createtable(L, 0, 3);
     api._lua_pushcclosure(L, noop_log, 0);
@@ -498,11 +503,22 @@ TEST_CASE("injector file hijack: relocation + one-shot afterload on a stock requ
     // Load the framework chunk exactly like the injector does: (spdlog table, native_getenv).
     const char *framework_path = std::getenv("DS_HIJACK_FRAMEWORK");
     REQUIRE(framework_path != nullptr);
+    // The engine (PUC) and luajit_surface delete os.getenv from the shared table; the framework's
+    // fallback proxy serves host scripts only and must not write it back.
+    api._lua_getglobal(L, "os");
+    REQUIRE(api._lua_istable(L, -1) != 0);
+    api._lua_pushnil(L);
+    api._lua_setfield(L, -2, "getenv");
+    api._lua_pop(L, 1);
     REQUIRE(api._luaL_loadfile(L, framework_path) == 0);
     push_log_stub(api, L);
-    api._lua_pushnil(L);
+    api._lua_pushcclosure(L, stub_getenv, 0);
     REQUIRE(api._lua_pcall(L, 2, 1, 0) == 0);
     REQUIRE(adopt_framework(api, L, key));
+    api._lua_getglobal(L, "os");
+    api._lua_getfield(L, -1, "getenv");
+    CHECK(api._lua_isnil(L, -1) != 0);
+    api._lua_pop(L, 2);
 
     // Module tree for the relocation/injector cases.
     // Process-unique: plugin_injector_file_hijack and its _puc51 registration share this binary

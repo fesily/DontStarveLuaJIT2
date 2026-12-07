@@ -1,8 +1,13 @@
 # Changelog
 
 > Only user-visible changes: what you notice while playing, what no longer breaks, and what mod or plugin authors have to change. Implementation, build and test details live in the git history.
+> New entries are inserted at the top.
 
-## Unreleased
+## 3.6.1
+
+- **Fixed**: under LuaJIT, the system-level functions the vanilla engine removes (`os.execute`, `os.exit`, `os.getenv`, `os.remove`, `os.rename`, `os.setlocale`, `os.tmpname`, `io.popen`, `io.tmpfile`) are no longer exposed to the game or mods - unavailable exactly as in vanilla, and `package.loadlib` cannot rebuild them through `luaopen_os`/`luaopen_io`; of these, the seven os entries are managed by the injection surface and granted only to admitted plugin environments (built-in diagnostic scripts keep working), while `io.popen`/`io.tmpfile` are not provided to any environment (the injector's own `io2` service carries same-named entries, granted only to admitted plugins). The standalone Lua 5.1 form trims the same functions at library registration.
+
+## 3.6.0
 
 - **Fixed**: with "lag compensation" enabled on a cluster, the client and the dedicated server stayed on the loading screen and never entered the world (the engine disabled this mod as a whole). The option works now.
 

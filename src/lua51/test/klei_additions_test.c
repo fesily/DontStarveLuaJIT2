@@ -1,6 +1,6 @@
 /*
 ** Klei-additions regression test (lua_setfuncchunkname/getfuncchunkname, lio path guard,
-** lua_isunsafedataallowed, extended numeral scanner).
+** lua_isunsafedataallowed, extended numeral scanner, engine-parity lib sandbox).
 **
 ** Build (MinGW, x86_64), from src/lua51/src:
 **   for f in lapi lauxlib lbaselib lcode ldblib ldebug ldo ldump lfunc lgc linit **            liolib llex lmathlib lmem lobject lopcodes loslib lparser lstate **            lstring lstrlib ltable ltablib ltm lundump lvm lzio; do
@@ -163,6 +163,54 @@ int main(void) {
     remove("plain_rel.txt");
     remove("unsafedata/__klei_probe.png");
     remove("unsafedata/__klei_probe.json");
+  }
+
+  /* --- 4. engine-parity lib sandbox ---------------------------------- */
+  {
+    static const char *os_missing[] = {"execute", "exit", "getenv", "remove",
+                                       "rename", "setlocale", "tmpname"};
+    static const char *io_missing[] = {"popen", "tmpfile"};
+    static const char *os_kept[] = {"clock", "date", "difftime", "time"};
+    static const char *io_kept[] = {"close", "flush", "input", "lines", "open",
+                                    "output", "read", "type", "write"};
+    size_t i;
+    char what[64];
+    for (i = 0; i < sizeof(os_missing)/sizeof(os_missing[0]); i++) {
+      sprintf(what, "os.%s", os_missing[i]);
+      lua_getglobal(L, "os");
+      lua_getfield(L, -1, os_missing[i]);
+#if LUA_KLEI_LIBSANDBOX
+      check(lua_isnil(L, -1), what);
+#else
+      check(lua_isfunction(L, -1), what);
+#endif
+      lua_pop(L, 2);
+    }
+    for (i = 0; i < sizeof(io_missing)/sizeof(io_missing[0]); i++) {
+      sprintf(what, "io.%s", io_missing[i]);
+      lua_getglobal(L, "io");
+      lua_getfield(L, -1, io_missing[i]);
+#if LUA_KLEI_LIBSANDBOX
+      check(lua_isnil(L, -1), what);
+#else
+      check(lua_isfunction(L, -1), what);
+#endif
+      lua_pop(L, 2);
+    }
+    for (i = 0; i < sizeof(os_kept)/sizeof(os_kept[0]); i++) {
+      sprintf(what, "os.%s kept", os_kept[i]);
+      lua_getglobal(L, "os");
+      lua_getfield(L, -1, os_kept[i]);
+      check(lua_isfunction(L, -1), what);
+      lua_pop(L, 2);
+    }
+    for (i = 0; i < sizeof(io_kept)/sizeof(io_kept[0]); i++) {
+      sprintf(what, "io.%s kept", io_kept[i]);
+      lua_getglobal(L, "io");
+      lua_getfield(L, -1, io_kept[i]);
+      check(lua_isfunction(L, -1), what);
+      lua_pop(L, 2);
+    }
   }
 
   lua_close(L);

@@ -24,6 +24,26 @@ end
 assert(jit == nil and ffi == nil and io2 == nil)
 assert(debug.upvalueid == nil and table.new == nil and string.buffer == nil)
 
+if has_luajit then
+    -- Engine-parity strip: the names Klei's PUC build deletes stay deleted in
+    -- the shared tables; the kept entries survive. package.loadlib must not be
+    -- able to rebuild the trimmed libraries either.
+    for _, field in ipairs({"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"}) do
+        assert(os[field] == nil, "os." .. field)
+    end
+    assert(io.popen == nil and io.tmpfile == nil)
+    assert(type(os.time) == "function" and type(os.date) == "function")
+    assert(type(io.open) == "function" and type(io.lines) == "function")
+    local refused = {require_package.loadlib("probe", "luaopen_os")}
+    assert(refused[1] == nil and tostring(refused[2]):find("disabled", 1, true))
+    refused = {require_package.loadlib("probe", "luaopen_io")}
+    assert(refused[1] == nil and tostring(refused[2]):find("disabled", 1, true))
+    -- The native loader reads the opener as a C string: a suffix after a NUL must not smuggle
+    -- the disabled name past the check.
+    refused = {require_package.loadlib("probe", "luaopen_os\0suffix")}
+    assert(refused[1] == nil and tostring(refused[2]):find("invalid", 1, true))
+end
+
 local owner = {
     marker = "owner value",
     require = function(name) return "owner loader: " .. name end,
@@ -40,6 +60,20 @@ if has_luajit then
     assert(env.require("jit.fixture") == original_jit)
     assert(second_env.require("jit.fixture") == original_jit and reads == 1)
     assert(loaded["jit.fixture"] == nil)
+    -- Managed grant: admitted plugin environments reach the preserved os
+    -- entries through their bindings; the shared tables stay stripped for
+    -- everyone else. The real io table keeps its identity everywhere (io
+    -- functions resolve through its environment, and io2 is a separate
+    -- service table), so no copy is bound over "io" and nothing is granted
+    -- from it.
+    for _, field in ipairs({"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"}) do
+        assert(type(env.os[field]) == "function", "env os." .. field)
+    end
+    assert(type(env.os.time) == "function")
+    assert(env.io == _G.io)
+    assert(env.io.popen == nil and env.io.tmpfile == nil)
+    assert(type(env.io.open) == "function")
+    assert(os.execute == nil and io.tmpfile == nil)
 end
 
 -- Model DST strict.lua's check at the write site. The game test uses DST's own strict.lua.

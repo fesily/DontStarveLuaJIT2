@@ -313,6 +313,11 @@ LUA_API void lua_setlevel	(lua_State *from, lua_State *to);
 **   LUA_KLEI_UNSAFEDATA       per-state "unsafedata/<id>.<ext>" io allowance
 **   LUA_KLEI_IOPATH           io path guard in liolib (relative paths only)
 **   LUA_KLEI_HEXNUMERAL       lexer numeral scanner variant used by the client
+**   LUA_KLEI_LIBSANDBOX       engine-parity library trim: the shipped client
+**                             deletes the process/filesystem escape hatches
+**                             from its os/io tables (os.execute/exit/getenv/
+**                             remove/rename/setlocale/tmpname and io.popen/
+**                             tmpfile); -DLUA_KLEI_LIBSANDBOX=0 restores them
 ** Provenance: macOS client lua51::_lua_getexecutionerror / _lua_clearexecutionerror
 ** / _lua_setexecutionerror (0x0032e32a / 0x0032e337 / 0x0032e348) and
 ** lua51::_lua_settimeslice (0x0032f037); the Android LuaJIT exports the trio.
@@ -341,6 +346,9 @@ LUA_API void lua_setlevel	(lua_State *from, lua_State *to);
 #endif
 #ifndef LUA_KLEI_HEXNUMERAL
 #define LUA_KLEI_HEXNUMERAL		1
+#endif
+#ifndef LUA_KLEI_LIBSANDBOX
+#define LUA_KLEI_LIBSANDBOX		1
 #endif
 
 #if LUA_KLEI_EXECERROR
