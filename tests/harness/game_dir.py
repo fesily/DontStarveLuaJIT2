@@ -31,6 +31,10 @@ CLIENT_EXE_RELATIVE = (
     Path("bin64") / "dontstarve_steam_x64",
     Path("bin64") / "dontstarve_steam_x64_1",
     Path("bin64") / "dontstarve_steam.exe",
+    # Same reasoning as the server entry above: on macOS the real renderer is the
+    # ``_1`` binary inside the app bundle, and the shipped name is a launcher shim.
+    Path("MacOS") / "dontstarve_steam_1",
+    Path("MacOS") / "dontstarve_steam",
 )
 
 # Wrapper scripts under bin64 may be smaller; real renderer binaries are not.
