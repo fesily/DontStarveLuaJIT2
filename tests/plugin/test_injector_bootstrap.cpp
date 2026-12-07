@@ -388,7 +388,18 @@ TEST_CASE("test_injector_bootstrap/boot_log_written") {
     fs::create_directories(game);
     set_marker_game_root_for_test(game);
 
+#if defined(__APPLE__)
+    // Contents/ is codesign-sealed and this file is rewritten on every launch, so macOS keeps the
+    // boot log out of the bundle. Assert the escape (the contract), not merely a copy of the rule.
+    const char *home = std::getenv("HOME");
+    REQUIRE(home != nullptr);
+    REQUIRE(*home != '\0');
+    const auto mac_log = boot_log_path();
+    REQUIRE_EQ(mac_log, fs::path{home} / "Library" / "Logs" / "DontStarveLuaJIT" / kBootLogFileName);
+    REQUIRE_EQ(mac_log.string().find(ds::util::path_to_utf8(game)), std::string::npos);
+#else
     REQUIRE_EQ(boot_log_path(), game / "data" / "unsafedata" / kBootLogFileName);
+#endif
     reset_boot_log();
     append_boot_log("resolve: source=test module=/tmp/x");
     append_boot_log("shell(stub): HookStartupEntry OK");

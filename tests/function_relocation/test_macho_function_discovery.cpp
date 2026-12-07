@@ -16,7 +16,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -78,6 +81,34 @@ TEST_CASE("test_macho_function_discovery/loaded_module_entries") {
             REQUIRE_EQ(spans[i].end, text_end);
         }
     }
+}
+
+TEST_CASE("test_macho_function_discovery/module_path_case_variant") {
+    REQUIRE(ensure_reloc_context());
+    function_relocation::ModuleSections canonical{};
+    REQUIRE(function_relocation::get_module_sections(nullptr, canonical));
+    const std::string real{canonical.details.path};
+    const auto slash = real.find_last_of('/');
+    REQUIRE(slash != std::string::npos);
+
+    // Same file, different spelling of a directory component: what Contents/MacOs vs the
+    // canonical Contents/MacOS looks like once a case-insensitive volume hands the string over.
+    std::string variant = real;
+    for (size_t i = 0; i < slash; ++i) {
+        const auto c = variant[i];
+        variant[i] = static_cast<char>(std::isupper(static_cast<unsigned char>(c))
+                                           ? std::tolower(static_cast<unsigned char>(c))
+                                           : std::toupper(static_cast<unsigned char>(c)));
+    }
+    REQUIRE_NE(variant, real);
+    function_relocation::ModuleSections resolved{};
+    REQUIRE(function_relocation::get_module_sections(variant.c_str(), resolved));
+    REQUIRE_EQ(resolved.text.base_address, canonical.text.base_address);
+
+    // Looseness must stay bounded: a path that names no loaded module still fails.
+    function_relocation::ModuleSections absent{};
+    CHECK_FALSE(
+            function_relocation::get_module_sections((real + "-not-loaded").c_str(), absent));
 }
 
 TEST_CASE("test_macho_function_discovery/uleb_blob") {

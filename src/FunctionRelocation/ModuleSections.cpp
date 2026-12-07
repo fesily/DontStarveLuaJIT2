@@ -7,6 +7,9 @@
 #include <cassert>
 #include <cstring>
 #include <memory>
+#if defined(__APPLE__)
+#include <strings.h> // strcasecmp: module paths may differ only in case on a case-insensitive volume
+#endif
 
 #ifdef _WIN32
 #include <pe-parse/parse.h>
@@ -88,10 +91,27 @@ namespace function_relocation {
         if (path == nullptr) {
             return gum_process_get_main_module();
         }
+        // A caller may hand us a spelling of the same file that differs only in case: macOS ships
+        // one directory spelled Contents/MacOS, the volume is case-insensitive, and dyld reports
+        // the canonical spelling while _NSGetExecutablePath() hands back whatever was exec'd.
+        // Comparing literally then rejects a path naming the very module we are looking for --
+        // which surfaces much later as "cannot resolve the module's __text". Match loosely on
+        // Apple only; elsewhere an exact or suffix hit stays the rule.
+        const auto same = [](const char *a, const char *b) {
+            if (strcmp(a, b) == 0 || std::string_view{a}.ends_with(b)) {
+                return true;
+            }
+#if defined(__APPLE__)
+            const size_t n = strlen(b);
+            if (strlen(a) >= n && strcasecmp(a + strlen(a) - n, b) == 0) {
+                return true;
+            }
+#endif
+            return false;
+        };
         GumModule *out_details = nullptr;
         auto fn = [&](GumModule *module) -> gboolean {
-            auto module_path = gum_module_get_path(module);
-            if (strcmp(module_path, path) == 0 || std::string_view(module_path).ends_with(path)) {
+            if (same(gum_module_get_path(module), path)) {
                 out_details = module;
                 return FALSE;
             }

@@ -17,7 +17,9 @@ SERVER_EXE_RELATIVE = (
     Path("bin64") / "dontstarve_dedicated_server_nullrenderer_x64.exe",
     Path("bin64") / "dontstarve_dedicated_server_nullrenderer_x64",
     Path("bin64") / "dontstarve_dedicated_server_nullrenderer_x64_1",
-    Path("MacOs") / "dontstarve_dedicated_server_nullrenderer",
+    # Contents/MacOS is the one canonical bundle spelling. Listing a "MacOs" variant too lets a
+    # case-insensitive volume hand back a non-canonical string, which the injector then compares
+    # against dyld's canonical module path and loses.
     Path("MacOS") / "dontstarve_dedicated_server_nullrenderer",
 )
 
