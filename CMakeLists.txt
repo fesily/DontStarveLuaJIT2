@@ -90,7 +90,10 @@ else ()
     set(DS_INSTALL_SHELL_DIR "bin/${PLATFORM_NAME}")
 endif ()
 if (UNIX AND APPLE)
-    set(GAME_INSTALL_PREFIX ${GAME_DIR}/MacOs)
+    # Contents/MacOS is the one canonical bundle spelling. A "MacOs" spelling resolves on a
+    # case-insensitive volume but leaks a non-canonical string into every path comparison that
+    # meets dyld's canonical module path (see ModuleSections::get_module).
+    set(GAME_INSTALL_PREFIX ${GAME_DIR}/MacOS)
 else ()
     if (CMAKE_SIZEOF_VOID_P EQUAL 8)
         set(GAME_INSTALL_PREFIX ${GAME_DIR}/bin64)
