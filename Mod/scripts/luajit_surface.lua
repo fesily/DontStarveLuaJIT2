@@ -41,9 +41,6 @@ if has_luajit then
         debug = {"upvalueid", "upvaluejoin"},
         table = {"new", "clear"},
         string = {"buffer"},
-        -- Engine-stripped escape hatches: hidden from the game world like the
-        -- extensions above, reachable only through managed plugin environments.
-        os = {"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"},
     }) do
         local original = global[name]
         local copy = {}
@@ -93,6 +90,22 @@ if has_luajit then
     end
 end
 
+-- os: one pass for both VMs. LuaJIT carries the engine-deleted entries and the stock VM
+-- gets os.getenv completed by the VM init hook, so the shared table keeps the engine shape
+-- (the game and mods see no escape hatch) and the copy is what admitted plugin environments
+-- bind. The copy is the only os table a plugin can reach.
+do
+    local original = global.os
+    local copy = {}
+    for key, value in pairs(original) do
+        copy[key] = value
+    end
+    for _, field in ipairs({"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"}) do
+        rawset(original, field, nil)
+    end
+    libraries.os = copy
+end
+
 local loading = {}
 local compile, bind = loadstring, setfenv
 
@@ -112,12 +125,12 @@ function surface.new_environment(owner)
         -- A table-valued metamethod preserves the original caller for DST strict.lua.
         __newindex = global,
     })
+    for name, value in pairs(libraries) do
+        bindings[name] = value
+    end
     if has_luajit then
         bindings.jit = extensions.jit
         bindings.ffi = extensions.ffi
-        for name, value in pairs(libraries) do
-            bindings[name] = value
-        end
         bindings.require = function(name)
             if not is_extension(name) then
                 return (owner.require or stock_require)(name)

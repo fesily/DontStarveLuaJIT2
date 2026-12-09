@@ -5,7 +5,7 @@
 
 ## 3.6.1
 
-- **修复**：LuaJIT 下，原版引擎已删除的系统级函数（`os.execute`、`os.exit`、`os.getenv`、`os.remove`、`os.rename`、`os.setlocale`、`os.tmpname`、`io.popen`、`io.tmpfile`）不再对游戏和模组暴露，与原版一致地不可用，`package.loadlib` 也无法借 `luaopen_os`/`luaopen_io` 重建；其中 os 的七项改由注入表面收管、只授予受准入插件的运行环境（内置诊断脚本因此不受影响），`io.popen`/`io.tmpfile` 则对任何环境都不再提供（注入器自有的 `io2` 服务另有同名接口，只授予受准入插件）。独立 Lua 5.1 形态在库注册层同样裁剪这几个函数。
+- **修复**：原版引擎已删除的系统级函数（`os.execute`、`os.exit`、`os.getenv`、`os.remove`、`os.rename`、`os.setlocale`、`os.tmpname`、`io.popen`、`io.tmpfile`）不再对游戏和模组暴露，`package.loadlib` 也无法借 `luaopen_os`/`luaopen_io` 重建；注入器在 VM 初始化时给原版 Lua 补上 `os.getenv`（LuaJIT 本就有），随后由注入表面与 LuaJIT 走同一段处理把它连同另外六项从共享表剥离、只授予受准入插件的运行环境（原版 Lua 下引擎本就没有另外六项，插件环境只补回 `os.getenv`；内置诊断脚本因此不受影响）；`io.popen`/`io.tmpfile` 则对任何环境都不再提供（注入器自有的 `io2` 服务另有同名接口，只授予受准入插件）。独立 Lua 5.1 形态在库注册层同样裁剪这几个函数。
 
 ## 3.6.0
 

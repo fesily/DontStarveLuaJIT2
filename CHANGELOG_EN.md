@@ -5,7 +5,7 @@
 
 ## 3.6.1
 
-- **Fixed**: under LuaJIT, the system-level functions the vanilla engine removes (`os.execute`, `os.exit`, `os.getenv`, `os.remove`, `os.rename`, `os.setlocale`, `os.tmpname`, `io.popen`, `io.tmpfile`) are no longer exposed to the game or mods - unavailable exactly as in vanilla, and `package.loadlib` cannot rebuild them through `luaopen_os`/`luaopen_io`; of these, the seven os entries are managed by the injection surface and granted only to admitted plugin environments (built-in diagnostic scripts keep working), while `io.popen`/`io.tmpfile` are not provided to any environment (the injector's own `io2` service carries same-named entries, granted only to admitted plugins). The standalone Lua 5.1 form trims the same functions at library registration.
+- **Fixed**: the system-level functions the vanilla engine removes (`os.execute`, `os.exit`, `os.getenv`, `os.remove`, `os.rename`, `os.setlocale`, `os.tmpname`, `io.popen`, `io.tmpfile`) are no longer exposed to the game or mods, and `package.loadlib` cannot rebuild them through `luaopen_os`/`luaopen_io`; the injector completes `os.getenv` for vanilla Lua at VM init (LuaJIT already has it), and the injection surface then runs the same pass on both VMs: the entry is stripped from the shared table together with the other six and granted only to admitted plugin environments (vanilla Lua never had those six, so there plugin environments get `os.getenv` back; built-in diagnostic scripts keep working). `io.popen`/`io.tmpfile` are not provided to any environment (the injector's own `io2` service carries same-named entries, granted only to admitted plugins). The standalone Lua 5.1 form trims the same functions at library registration.
 
 ## 3.6.0
 

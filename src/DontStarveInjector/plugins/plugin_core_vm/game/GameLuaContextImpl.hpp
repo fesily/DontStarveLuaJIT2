@@ -55,6 +55,10 @@ void hook_register_debug_getsize(void *addr);
 // VMs expose the same debug.getsize (原版一致性).
 void install_debug_getsize(lua_State *L);
 void initialize_lua_surface(GameLuaContext &ctx, lua_State *L);
+// The injector's process-environment closure. The VM init hook installs it as the VM's
+// os.getenv (the stock Lua build has none, LuaJIT has its own), and the Lua surface then
+// strips it from the shared table and grants the copy to admitted plugin environments.
+int lua_native_getenv(lua_State *L);
 } // namespace ds::core_vm::detail
 
 struct LuaStackGuard {
@@ -144,6 +148,16 @@ struct GameLuaContextImpl : GameLuaContext {
 
     virtual void luaL_openlibs_hooker(lua_State *L) {
         api._luaL_openlibs(L);
+        // Complete the VM's os table: the engine's stock Lua build has no os.getenv while
+        // LuaJIT carries its own, so both VMs get the injector's closure here. The Lua
+        // surface then strips it from the shared table and grants the copy to admitted
+        // plugin environments, exactly as it does on LuaJIT.
+        api._lua_getfield(L, LUA_GLOBALSINDEX, "os");
+        if (api._lua_istable(L, -1)) {
+            api._lua_pushcfunction(L, &ds::core_vm::detail::lua_native_getenv);
+            api._lua_setfield(L, -2, "getenv");
+        }
+        api._lua_pop(L, 1);
         // One private root per state: LuaJIT exposes it as the second registry
         // (LUA_REGISTRYINDEX2 / global_State.registry2tv), PUC through a C holder keyed by
         // this context's LuaApis address. A missing/mismatched mode is a hard error: running on without the root would

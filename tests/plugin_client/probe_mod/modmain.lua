@@ -15,15 +15,21 @@ local function token(name, body)
     print("[lc_probe] TOKEN " .. name .. " " .. (body or "1"))
 end
 
+-- Launch parameters come from the harness-generated test_params.lua: the engine's os table
+-- has no getenv (engine parity), so a mod cannot read the process environment.
+local TEST_PARAMS = {}
+if pcall(modimport, "test_params") then
+    TEST_PARAMS = env.TEST_PARAMS or {}
+end
+
 -- Host-mode helpers (LC_HOST_MODE=1): StartServer + LOAD_SLOT, no LAN join.
 local function env_flag(name)
-    local v = rawget(_G, "os") and _G.os.getenv and _G.os.getenv(name)
+    local v = TEST_PARAMS[name]
     return v == "1" or v == "true" or v == "TRUE"
 end
 
 local function host_slot()
-    local v = rawget(_G, "os") and _G.os.getenv and _G.os.getenv("LC_HOST_SLOT")
-    local n = tonumber(v or "1") or 1
+    local n = tonumber(TEST_PARAMS["LC_HOST_SLOT"] or "1") or 1
     if n < 1 then n = 1 end
     return n
 end
@@ -246,7 +252,7 @@ local function try_start_host()
 
     local slot = host_slot()
     -- LC_HOST_SLOT=new|0 → first free local slot (empty worldgen path).
-    local slot_env = rawget(_G, "os") and _G.os.getenv and _G.os.getenv("LC_HOST_SLOT")
+    local slot_env = TEST_PARAMS["LC_HOST_SLOT"]
     if slot_env == "new" or slot_env == "0" then
         local ok_new, new_slot = pcall(function()
             return ShardSaveGameIndex:GetNextNewSlot("local")

@@ -189,14 +189,14 @@ bool adopt_framework(LuaApis &api, lua_State *L, GameLuaContext *key) {
     return true;
 }
 
+int stub_getenv(lua_State *) { return 0; }
+
 // log stub the framework chunk expects as its first vararg
 int noop_log(lua_State *) { return 0; }
 
 // Stands in for the injector's native getenv closure. It must be a function: with nil the
 // framework's write-through proxy would write nil and a leak back onto the shared os table
 // would stay invisible to the assertions below.
-int stub_getenv(lua_State *) { return 0; }
-
 void push_log_stub(LuaApis &api, lua_State *L) {
     api._lua_createtable(L, 0, 3);
     api._lua_pushcclosure(L, noop_log, 0);

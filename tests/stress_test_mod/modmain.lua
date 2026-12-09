@@ -7,7 +7,14 @@ local function log(...)
     print(LOG_PREFIX, ...)
 end
 
-local auto_spawn_character = _G.os.getenv("STRESS_CHARACTER") or GetModConfigData("auto_spawn_character") or "wilson"
+-- Launch parameters come from the harness-generated test_params.lua: the engine's os table
+-- has no getenv (engine parity), so a mod cannot read the process environment.
+local params = {}
+if _G.pcall(modimport, "test_params") then
+    params = env.TEST_PARAMS or {}
+end
+
+local auto_spawn_character = params["STRESS_CHARACTER"] or GetModConfigData("auto_spawn_character") or "wilson"
 local auto_spawn_delay = GetModConfigData("auto_spawn_delay") or 1
 
 local DST_CHARACTERS = {
@@ -23,7 +30,7 @@ local function pick_character()
 end
 
 local function host_mode()
-    return (_G.os and _G.os.getenv and _G.os.getenv("LC_HOST_MODE")) == "1"
+    return params["LC_HOST_MODE"] == "1"
 end
 
 local function send_spawn_request()
@@ -56,9 +63,9 @@ local auto_connect_done = false
 
 local LAN_SEARCH_INTERVAL = 1
 local LAN_SEARCH_TIMEOUT  = 30
-local LAN_SEARCH_OFFLINE = _G.os.getenv("STRESS_LAN_OFFLINE") == "1"
-local DIRECT_CONNECT_IP = _G.os.getenv("STRESS_CONNECT_IP")
-local DIRECT_CONNECT_PORT = _G.tonumber(_G.os.getenv("STRESS_CONNECT_PORT")) or 10999
+local LAN_SEARCH_OFFLINE = params["STRESS_LAN_OFFLINE"] == "1"
+local DIRECT_CONNECT_IP = params["STRESS_CONNECT_IP"]
+local DIRECT_CONNECT_PORT = _G.tonumber(params["STRESS_CONNECT_PORT"]) or 10999
 
 local function try_auto_connect(screen_inst)
     if auto_connect_done then return end
@@ -70,7 +77,7 @@ local function try_auto_connect(screen_inst)
         _G.TheNet:NotifyAuthenticationFailure()
         _G.TheFrontEnd:SetOfflineMode(true)
     end
-    if _G.os.getenv("STRESS_SKIP_MOD_WARNING") == "1" and _G.Profile then
+    if params["STRESS_SKIP_MOD_WARNING"] == "1" and _G.Profile then
         -- Fresh benchmark profiles must not wait for the server-mod warning.
         _G.Profile.ShouldWarnModsEnabled = function() return false end
     end

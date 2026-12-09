@@ -5,6 +5,7 @@ local loaded, loaders = package.loaded, package.loaders
 local has_luajit = type(jit) == "table"
 local original_jit, original_bit = jit, bit
 local reads = 0
+local stock_getenv = os.getenv
 local surface = assert(loadfile("Mod/scripts/luajit_surface.lua"))(
     has_luajit, registry, require_package, function(filename)
         reads = reads + 1
@@ -24,15 +25,16 @@ end
 assert(jit == nil and ffi == nil and io2 == nil)
 assert(debug.upvalueid == nil and table.new == nil and string.buffer == nil)
 
+-- Engine-parity strip, one pass for both VMs: the shared os table loses the escape
+-- hatches (LuaJIT's own entries, or the stock VM's getenv completed by the injector).
+for _, field in ipairs({"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"}) do
+    assert(os[field] == nil, "os." .. field)
+end
+assert(type(os.time) == "function" and type(os.date) == "function")
+
 if has_luajit then
-    -- Engine-parity strip: the names Klei's PUC build deletes stay deleted in
-    -- the shared tables; the kept entries survive. package.loadlib must not be
-    -- able to rebuild the trimmed libraries either.
-    for _, field in ipairs({"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"}) do
-        assert(os[field] == nil, "os." .. field)
-    end
+    -- package.loadlib must not be able to rebuild the trimmed libraries either.
     assert(io.popen == nil and io.tmpfile == nil)
-    assert(type(os.time) == "function" and type(os.date) == "function")
     assert(type(io.open) == "function" and type(io.lines) == "function")
     local refused = {require_package.loadlib("probe", "luaopen_os")}
     assert(refused[1] == nil and tostring(refused[2]):find("disabled", 1, true))
@@ -60,12 +62,10 @@ if has_luajit then
     assert(env.require("jit.fixture") == original_jit)
     assert(second_env.require("jit.fixture") == original_jit and reads == 1)
     assert(loaded["jit.fixture"] == nil)
-    -- Managed grant: admitted plugin environments reach the preserved os
-    -- entries through their bindings; the shared tables stay stripped for
-    -- everyone else. The real io table keeps its identity everywhere (io
-    -- functions resolve through its environment, and io2 is a separate
-    -- service table), so no copy is bound over "io" and nothing is granted
-    -- from it.
+    -- Managed grant: admitted plugin environments reach the preserved os entries through
+    -- their bindings; the shared tables stay stripped for everyone else. The real io table
+    -- keeps its identity everywhere (io functions resolve through its environment, and io2
+    -- is a separate service table), so no copy is bound over "io".
     for _, field in ipairs({"execute", "exit", "getenv", "remove", "rename", "setlocale", "tmpname"}) do
         assert(type(env.os[field]) == "function", "env os." .. field)
     end
@@ -75,6 +75,11 @@ if has_luajit then
     assert(type(env.io.open) == "function")
     assert(os.execute == nil and io.tmpfile == nil)
 end
+-- The grant is the same on both VMs: the plugin binds the preserved copy (with the escape
+-- hatches) and the shared table keeps the engine shape.
+assert(env.os ~= os and type(env.os.getenv) == "function")
+assert(env.os.getenv == stock_getenv and env.os.getenv("PATH") == stock_getenv("PATH"))
+assert(env.os.time == os.time)
 
 -- Model DST strict.lua's check at the write site. The game test uses DST's own strict.lua.
 local declared = {}

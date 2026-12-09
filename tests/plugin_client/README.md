@@ -36,8 +36,11 @@ profiles are documented in `tests/performance/README.md`.
    AutoLogin for this offline run, enters offline mode, then connects via
    `c_connect("127.0.0.1", 10999)` (`STRESS_LAN_OFFLINE=1`,
    `STRESS_CONNECT_IP=127.0.0.1`, `STRESS_CONNECT_PORT=10999`) and auto-spawns;
-   probe emits tokens. Dedicated and client share `AppVersionDevPatch=1` so the
-   native version check sees the same branch on Windows.
+   the harness writes those launch values into `test_params.lua` inside each
+   staged fixture mod, because the engine's `os` table has no `getenv` and a
+   mod cannot read the process environment. Probe emits tokens. Dedicated and
+   client share `AppVersionDevPatch=1` so the native version check sees the
+   same branch on Windows.
 5. Hold + kill + remove temporary dedicated save directory.
 
 ## Phase-2: mod config profiles
