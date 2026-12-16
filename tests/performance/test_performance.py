@@ -628,10 +628,10 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(stress_scenes.scene_scripts("1504")["expected"], 1504)
         self.assertEqual(stress_scenes.scene_scripts("1060")["expected"], 1060)
         check = stress_scenes.parse_check_line(
-            "x SJ_CHECK 10 0 2 3 1.5 4 2.5 5 1 day", "1504")
+            "x DS_PERF_CHECK 10 0 2 3 1.5 4 2.5 5 1 day", "1504")
         self.assertEqual(check["alive"], 10)
         self.assertEqual(check["phase"], "day")
-        check = stress_scenes.parse_check_line("SJ_CHECK 100 1 2 3 4 autumn", "1060")
+        check = stress_scenes.parse_check_line("DS_PERF_CHECK 100 1 2 3 4 autumn", "1060")
         self.assertEqual(check["alive"], 100)
         self.assertEqual(check["frozen"], 4)
         self.assertEqual(stress_scenes.parse_check_line("no marker", "1504"), {})

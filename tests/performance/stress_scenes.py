@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 _SETUP_WORLD = r'''
-local function sj_setup_world()
+local function ds_perf_setup_world()
   local w = rawget(_G, "TheWorld")
   if w and w.state then
     if w.state.phase ~= "day" then w:PushEvent("ms_setphase", "day") end
@@ -11,7 +11,7 @@ local function sj_setup_world()
     if w.state.israining or w.state.issnowing then w:PushEvent("ms_forceprecipitation", false) end
   end
 end
-sj_setup_world()
+ds_perf_setup_world()
 '''
 
 # 1,504-entity stress scene adapted to a headless dedicated server:
@@ -104,10 +104,10 @@ for i, et in ipairs(turrets) do
     if tgt.components.combat then tgt.components.combat:SetTarget(et) end
   end
 end
-rawset(_G, "_sj_s1504", spawned)
-rawset(_G, "_sj_s1504_turrets", turrets)
-rawset(_G, "_sj_s1504_catapults", catapults)
-print("SJ_SPAWNED", #spawned, #turrets, #catapults, #center_targets, wx, 0, wz)
+rawset(_G, "_ds_perf_s1504", spawned)
+rawset(_G, "_ds_perf_s1504_turrets", turrets)
+rawset(_G, "_ds_perf_s1504_catapults", catapults)
+print("DS_PERF_SPAWNED", #spawned, #turrets, #catapults, #center_targets, wx, 0, wz)
 ''').replace("\n", " ").strip()
 
 # 1,060-entity cold/warm burst stress scene.
@@ -145,16 +145,16 @@ ring("firesuppressor", 40, 8, 22, function(e)
   end
 end)
 ring("spiderden", 40, 9, 24)
-rawset(_G, "_sj_s1060", spawned)
-print("SJ_SPAWNED", #spawned)
+rawset(_G, "_ds_perf_s1060", spawned)
+print("DS_PERF_SPAWNED", #spawned)
 ''').replace("\n", " ").strip()
 
 # Check for the 1,504-entity scene. The first nine fields are numeric; the last
 # field is the world phase.
 CHECK_1504 = r'''
-local list = rawget(_G, "_sj_s1504") or {}
-local turrets = rawget(_G, "_sj_s1504_turrets") or {}
-local cats = rawget(_G, "_sj_s1504_catapults") or {}
+local list = rawget(_G, "_ds_perf_s1504") or {}
+local turrets = rawget(_G, "_ds_perf_s1504_turrets") or {}
+local cats = rawget(_G, "_ds_perf_s1504_catapults") or {}
 local alive, fighting, missing = 0, 0, 0
 for i = 1, #list do
   local e = list[i]
@@ -187,7 +187,7 @@ for _, e in ipairs(cats) do
     if e.IsActiveMode and e:IsActiveMode() then active = active + 1 end
   end
 end
-print("SJ_CHECK", alive, missing, fighting, turret_targets, turret_time,
+print("DS_PERF_CHECK", alive, missing, fighting, turret_targets, turret_time,
       cat_targets, cat_time, powered, active,
       TheWorld and TheWorld.state and TheWorld.state.phase or "?")
 '''.replace("\n", " ").strip()
@@ -195,7 +195,7 @@ print("SJ_CHECK", alive, missing, fighting, turret_targets, turret_time,
 # Check for the 1,060-entity burst scene.
 CHECK_1060 = r'''
 local missing, alive, lit, on, frozen = 0, 0, 0, 0, 0
-for _, e in ipairs(rawget(_G, "_sj_s1060") or {}) do
+for _, e in ipairs(rawget(_G, "_ds_perf_s1060") or {}) do
   if not e:IsValid() then missing = missing + 1 end
   if e:IsValid() then
     alive = alive + 1
@@ -208,32 +208,29 @@ for _, e in ipairs(rawget(_G, "_sj_s1060") or {}) do
     end
   end
 end
-print("SJ_CHECK", alive, missing, lit, on, frozen,
+print("DS_PERF_CHECK", alive, missing, lit, on, frozen,
       TheWorld and TheWorld.state and TheWorld.state.phase or "?")
 '''.replace("\n", " ").strip()
 
 CLEAR_1504 = r'''
-for _, e in ipairs(rawget(_G, "_sj_s1504") or {}) do
+for _, e in ipairs(rawget(_G, "_ds_perf_s1504") or {}) do
   if e and e:IsValid() then e:Remove() end
 end
-rawset(_G, "_sj_s1504", nil)
-rawset(_G, "_sj_s1504_turrets", nil)
-rawset(_G, "_sj_s1504_catapults", nil)
+rawset(_G, "_ds_perf_s1504", nil)
+rawset(_G, "_ds_perf_s1504_turrets", nil)
+rawset(_G, "_ds_perf_s1504_catapults", nil)
 collectgarbage("collect")
-print("SJ_CLEARED")
+print("DS_PERF_CLEARED")
 '''.replace("\n", " ").strip()
 
 CLEAR_1060 = r'''
-for _, e in ipairs(rawget(_G, "_sj_s1060") or {}) do
+for _, e in ipairs(rawget(_G, "_ds_perf_s1060") or {}) do
   if e and e:IsValid() then e:Remove() end
 end
-rawset(_G, "_sj_s1060", nil)
+rawset(_G, "_ds_perf_s1060", nil)
 collectgarbage("collect")
-print("SJ_CLEARED")
+print("DS_PERF_CLEARED")
 '''.replace("\n", " ").strip()
-
-# Backwards-compatible default alias for existing callers.
-SCENE = SCENE_1504
 
 SCENES = {
     "1504": {"spawn": SCENE_1504, "check": CHECK_1504, "clear": CLEAR_1504, "expected": 1504},
@@ -247,7 +244,7 @@ def scene_scripts(name: str) -> dict:
     return SCENES[name]
 
 
-MSTART = r'''
+MEASURE_START = r'''
 local function clk() return os.clock()*1000 end
 local M={frames={},rec=false,clk=clk}
 local cmp={}
@@ -262,29 +259,29 @@ M.w0=os.time()
 M.c0=clk()
 M.cpu0=os.clock()
 M.rec=true
-rawset(_G,"SJM",M)
-print("SJ_M_START",M.t0,M.k0)
+rawset(_G,"DS_PERF_MEASURE",M)
+print("DS_PERF_MEASURE_START",M.t0,M.k0)
 '''.replace("\n", " ").strip()
 
-MSTOP = r'''
-local M=rawget(_G,"SJM")
+MEASURE_STOP = r'''
+local M=rawget(_G,"DS_PERF_MEASURE")
 M.rec=false
 local n=#M.frames
 local s=0
 local mx=0
 local over=0
 for i=1,n do local d=M.frames[i][2] s=s+d if d>mx then mx=d end if d>=100 then over=over+1 end end
-print("SJ_M_STOP",TheSim:GetTick()-M.k0,GetTime()-M.t0,n,s,mx,over,GetTime(),TheSim:GetTick(),os.time()-M.w0,M.clk()-M.c0,M.frames[n][1],os.clock()-M.cpu0)
+print("DS_PERF_MEASURE_STOP",TheSim:GetTick()-M.k0,GetTime()-M.t0,n,s,mx,over,GetTime(),TheSim:GetTick(),os.time()-M.w0,M.clk()-M.c0,M.frames[n][1],os.clock()-M.cpu0)
 WallUpdatingEnts[M.ent]=nil
-rawset(_G,"SJM",nil)
+rawset(_G,"DS_PERF_MEASURE",nil)
 '''.replace("\n", " ").strip()
 
 
 def run_check(proc, script: str, scene: str,
-              marker: str = "SJ_CHECK", timeout: float = 30.0) -> dict:
+              marker: str = "DS_PERF_CHECK", timeout: float = 30.0) -> dict:
     """Run a scene check script over the stdin console and parse its result."""
-    if marker != "SJ_CHECK":
-        script = script.replace("SJ_CHECK", marker, 1)
+    if marker != "DS_PERF_CHECK":
+        script = script.replace("DS_PERF_CHECK", marker, 1)
     proc.send_lua(script)
     if proc.logs.wait_any([marker + "\t"], timeout,
                           stop=lambda: not proc.alive()) is None:
@@ -292,8 +289,8 @@ def run_check(proc, script: str, scene: str,
     return parse_check_line(proc.logs.joined(), scene, marker)
 
 
-def parse_check_line(text: str, scene: str, marker: str = "SJ_CHECK") -> dict:
-    """Parse the last SJ_CHECK line emitted by CHECK_1504 / CHECK_1060."""
+def parse_check_line(text: str, scene: str, marker: str = "DS_PERF_CHECK") -> dict:
+    """Parse the last DS_PERF_CHECK line emitted by the scene check script."""
     for line in reversed(text.splitlines()):
         if marker not in line or "RemoteCommandInput" in line:
             continue

@@ -47,15 +47,15 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
         extra_env=env, vm=vm,
     ) as (_ex, proc, _work, persist):
         proc.send_lua(scene["spawn"])
-        session.wait_for(proc, "SJ_SPAWNED\t", 300, "spawn timeout")
+        session.wait_for(proc, "DS_PERF_SPAWNED\t", 300, "spawn timeout")
         result["check_initial"] = stress_scenes.run_check(
-            proc, scene["check"], args.scene, "SJ_CHECK_INIT"
+            proc, scene["check"], args.scene, "DS_PERF_CHECK_INIT"
         )
         result.update(frame_profile.capture(
             proc, persist, warmup=args.warmup, window=args.window,
         ))
         result["check_end"] = stress_scenes.run_check(
-            proc, scene["check"], args.scene, "SJ_CHECK_END"
+            proc, scene["check"], args.scene, "DS_PERF_CHECK_END"
         )
         proc.send_lua("c_shutdown(false)")
         time.sleep(2)

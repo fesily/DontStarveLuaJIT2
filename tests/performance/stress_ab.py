@@ -33,9 +33,9 @@ FEATURE_COLUMNS = (
 
 def parse_stop_line(text: str) -> list[float]:
     for line in reversed(text.splitlines()):
-        if "SJ_M_STOP" not in line:
+        if "DS_PERF_MEASURE_STOP" not in line:
             continue
-        tail = line.split("SJ_M_STOP", 1)[1].strip()
+        tail = line.split("DS_PERF_MEASURE_STOP", 1)[1].strip()
         try:
             values = [float(x) for x in tail.split()]
         except ValueError:
@@ -63,26 +63,26 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
         extra_env=env, vm=vm,
     ) as (_ex, proc, _work, _persist):
         proc.send_lua(scene["spawn"])
-        session.wait_for(proc, "SJ_SPAWNED\t", 300, "spawn timeout")
+        session.wait_for(proc, "DS_PERF_SPAWNED\t", 300, "spawn timeout")
         result["check_initial"] = stress_scenes.run_check(
-            proc, scene["check"], args.scene, "SJ_CHECK_INIT"
+            proc, scene["check"], args.scene, "DS_PERF_CHECK_INIT"
         )
         time.sleep(args.warmup)
-        proc.send_lua(stress_scenes.MSTART)
-        session.wait_for(proc, "SJ_M_START\t", 30, "measure start failed")
+        proc.send_lua(stress_scenes.MEASURE_START)
+        session.wait_for(proc, "DS_PERF_MEASURE_START\t", 30, "measure start failed")
         time.sleep(args.window)
-        proc.send_lua(stress_scenes.MSTOP)
-        session.wait_for(proc, "SJ_M_STOP\t", 120, "measure stop failed")
+        proc.send_lua(stress_scenes.MEASURE_STOP)
+        session.wait_for(proc, "DS_PERF_MEASURE_STOP\t", 120, "measure stop failed")
         time.sleep(1)
         result["check_end"] = stress_scenes.run_check(
-            proc, scene["check"], args.scene, "SJ_CHECK_END"
+            proc, scene["check"], args.scene, "DS_PERF_CHECK_END"
         )
         proc.send_lua("c_shutdown(false)")
         time.sleep(2)
         result["server_exit_code"] = proc.exit_code()
         values = parse_stop_line(proc.logs.joined())
     if len(values) < 12:
-        raise RuntimeError(f"missing SJ_M_STOP fields: {values}")
+        raise RuntimeError(f"missing DS_PERF_MEASURE_STOP fields: {values}")
     (ticks, sim_s, frames, total_ms, max_ms, over100,
      _now, _tick, wall_s, _clk_ms, _last_ms, cpu_s) = values[:12]
     result.update({
