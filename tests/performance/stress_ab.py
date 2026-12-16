@@ -105,8 +105,8 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     session.add_benchmark_arguments(parser)
-    parser.add_argument("--arms", default="off,direct",
-                        help="comma list of arm labels (default: off,direct)")
+    parser.add_argument("--arms", default="baseline",
+                        help="comma list of arm labels (default: baseline)")
     parser.add_argument("--arm-env", action="append", default=[],
                         metavar="LABEL=KEY=VALUE[,KEY=VALUE]",
                         help="add or override an arm's environment variables")

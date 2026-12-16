@@ -8,12 +8,9 @@ from typing import Callable, Mapping
 
 from results import write_results
 
-# Only switches actually honored by the current tree belong here. Additional
-# arms can be injected with --arm-env LABEL=KEY=VALUE[,KEY=VALUE].
-DEFAULT_ARM_ENV = {
-    "off": {"DS_LUAJIT_DIRECT_BRIDGE": "0"},
-    "direct": {"DS_LUAJIT_DIRECT_BRIDGE": "1"},
-}
+# No feature-specific switches are built in. Callers inject arm environments
+# with --arm-env LABEL=KEY=VALUE[,KEY=VALUE].
+DEFAULT_ARM_ENV = {"baseline": {}}
 
 
 def parse_arm_envs(
@@ -21,9 +18,10 @@ def parse_arm_envs(
     base: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, dict[str, str]]:
     """Merge ``LABEL=KEY=VALUE[,KEY=VALUE]`` specs into an arm-env table."""
+    source = DEFAULT_ARM_ENV if base is None else base
     arms = {
         label: {str(key): str(value) for key, value in env.items()}
-        for label, env in (base or DEFAULT_ARM_ENV).items()
+        for label, env in source.items()
     }
     for spec in specs or ():
         label, separator, body = spec.partition("=")

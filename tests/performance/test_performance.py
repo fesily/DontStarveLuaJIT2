@@ -607,22 +607,18 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(result["test_total_seconds"], 81)
 
     def test_stress_arm_env_and_scene_contract(self):
-        self.assertEqual(ab.parse_arms("off,direct"), ["off", "direct"])
-        self.assertEqual(ab.DEFAULT_ARM_ENV, {
-            "off": {"DS_LUAJIT_DIRECT_BRIDGE": "0"},
-            "direct": {"DS_LUAJIT_DIRECT_BRIDGE": "1"},
-        })
+        self.assertEqual(ab.parse_arms("baseline"), ["baseline"])
+        self.assertEqual(ab.DEFAULT_ARM_ENV, {"baseline": {}})
         with self.assertRaises(ValueError):
-            ab.parse_arms("off,bogus")
+            ab.parse_arms("baseline,bogus")
         with self.assertRaises(ValueError):
-            ab.parse_arms("off,off")
+            ab.parse_arms("baseline,baseline")
         arm_env = ab.parse_arm_envs([
-            "full=DS_LUAJIT_CCALL=1,DS_LUAJIT_DIRECT_BRIDGE=1",
+            "full=FOO=1,BAR=2",
             "empty=",
         ])
-        self.assertEqual(arm_env["full"], {
-            "DS_LUAJIT_CCALL": "1", "DS_LUAJIT_DIRECT_BRIDGE": "1",
-        })
+        self.assertEqual(arm_env["baseline"], {})
+        self.assertEqual(arm_env["full"], {"FOO": "1", "BAR": "2"})
         self.assertEqual(arm_env["empty"], {})
         self.assertEqual(ab.parse_arms("full,empty", arm_env), ["full", "empty"])
         with self.assertRaises(ValueError):
@@ -688,10 +684,9 @@ class MeasurementTest(unittest.TestCase):
                     "Update": 10.0 if label == "off" else 5.0,
                 }
 
-            arm_env = ab.parse_arm_envs(
-                ["full=DS_LUAJIT_CCALL=1,DS_LUAJIT_DIRECT_BRIDGE=1"])
+            arm_env = ab.parse_arm_envs(["full=FOO=1,BAR=2"])
             records = ab.run_ab(
-                ["off", "full"], 2, run_arm, arm_env=arm_env, output=root,
+                ["baseline", "full"], 2, run_arm, arm_env=arm_env, output=root,
                 metadata={"tool": "test"}, metrics=["Update"],
                 columns=["label", "round", "Update"],
                 filename="r.json", csv_filename="r.csv",
@@ -699,16 +694,14 @@ class MeasurementTest(unittest.TestCase):
             payload = json.loads((root / "r.json").read_text(encoding="utf-8"))
             csv_exists = (root / "r.csv").is_file()
         self.assertEqual([(label, round_idx) for label, round_idx, _ in seen], [
-            ("off", 0), ("full", 0), ("full", 1), ("off", 1),
+            ("baseline", 0), ("full", 0), ("full", 1), ("baseline", 1),
         ])
-        self.assertEqual(seen[1][2], {
-            "DS_LUAJIT_CCALL": "1", "DS_LUAJIT_DIRECT_BRIDGE": "1",
-        })
+        self.assertEqual(seen[1][2], {"FOO": "1", "BAR": "2"})
         self.assertEqual(len(records), 4)
         self.assertFalse(payload["runs"][2]["success"])
         self.assertEqual(payload["runs"][2]["error"], "boom")
         self.assertEqual(
-            payload["summary"]["comparisons"]["full/off"]["Update"]["paired_samples"], 1)
+            payload["summary"]["comparisons"]["full/baseline"]["Update"]["paired_samples"], 1)
         self.assertTrue(csv_exists)
 
     def test_frame_profile_metrics_parse_update_zones(self):
