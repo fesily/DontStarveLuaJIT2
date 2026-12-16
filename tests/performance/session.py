@@ -33,13 +33,6 @@ def temporary_work_dir(prefix: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=prefix))
 
 
-def copy_persist(source: Path, destination: Path) -> Path:
-    if destination.exists():
-        shutil.rmtree(destination)
-    shutil.copytree(source, destination)
-    return destination
-
-
 def cleanup_work_dir(path: Path) -> None:
     remove_persist_tree(path)
 
