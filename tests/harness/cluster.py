@@ -26,7 +26,7 @@ _CLUSTER_INI = """[GAMEPLAY]
 game_mode = survival
 max_players = 1
 pvp = false
-pause_when_empty = true
+pause_when_empty = {pause_when_empty}
 vote_enabled = false
 
 [NETWORK]
@@ -62,6 +62,8 @@ def write_offline_cluster(
     cluster: str = DEFAULT_CLUSTER,
     shard: str = DEFAULT_SHARD,
     server_port: int = DEFAULT_SERVER_PORT,
+    *,
+    pause_when_empty: bool = True,
 ) -> Path:
     """Create ``<root>/DoNotStarveTogether/<cluster>/<shard>/`` config files.
 
@@ -71,12 +73,24 @@ def write_offline_cluster(
     shard_dir = persist_root / "DoNotStarveTogether" / cluster / shard
     shard_dir.mkdir(parents=True, exist_ok=True)
     (shard_dir.parent / "cluster.ini").write_text(
-        _CLUSTER_INI.format(cluster=cluster), encoding="utf-8"
+        _CLUSTER_INI.format(cluster=cluster, pause_when_empty=str(pause_when_empty).lower()),
+        encoding="utf-8",
     )
     (shard_dir / "server.ini").write_text(
         _SERVER_INI.format(shard=shard, server_port=server_port), encoding="utf-8"
     )
     return shard_dir / "server_log.txt"
+
+
+def write_modoverrides(
+    persist_root: Path, cluster: str, folders: tuple[str, ...] | list[str],
+) -> Path:
+    """Write ``modoverrides.lua`` enabling the given mod folders."""
+    entries = ",".join(f'["{folder}"]={{enabled=true}}' for folder in folders)
+    path = persist_root / "DoNotStarveTogether" / cluster / "modoverrides.lua"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"return {{{entries}}}\n", encoding="utf-8")
+    return path
 
 
 _CLIENT_INDEX_FILES = ("boot_modindex", "boot_modindex_dev", "modindex", "modindex_dev")

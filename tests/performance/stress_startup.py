@@ -16,10 +16,13 @@ import time
 
 import run as perf
 from harness import network
+from harness.cluster import remove_persist_tree, write_offline_cluster
 from harness.game_dir import find_client_exe, find_server_exe
+from harness.inject_env import stage_inject_shell
 from process_clock import cpu_seconds
 from native_sample import NativeSamples
 from crash_dumps import collect_dumps
+from session import executor_session
 
 SELF = Path(__file__).resolve().parent
 
@@ -75,7 +78,7 @@ def prepare(source: Path, persist: Path, game: Path, inventory: list[dict],
     for path in master.rglob("*"):
         if path.is_file():
             path.chmod(stat.S_IWRITE | stat.S_IREAD)
-    perf.write_offline_cluster(persist, "DsPerformance", server_port=10999)
+    write_offline_cluster(persist, "DsPerformance", server_port=10999)
     subprocess.run([str(lua), str(SELF / "prepare_startup_mods.lua"),
                     str(source / "Master/modoverrides.lua"), str(master / "modoverrides.lua"),
                     json.dumps([r["id"] for r in inventory if r["path"]])], check=True)
@@ -124,7 +127,8 @@ def measure(args, game, inventory, label, module, mode, round_number, warmup):
         elif native and "[ds_perf] STARTUP stage=" in line and "replayed=true" not in line:
             native.mark(process, "STAGE_" + line.split("stage=", 1)[1].split()[0], at)
 
-    persist = Path(tempfile.mkdtemp(prefix="ds_stress_startup_"))
+    work = Path(tempfile.mkdtemp(prefix="ds_stress_startup_"))
+    persist = work / "persist"
     try:
         prepare(args.cluster_source, persist, game, inventory, args.lua)
         env = {
@@ -138,57 +142,78 @@ def measure(args, game, inventory, label, module, mode, round_number, warmup):
         }
         if module:
             env["GAME_LUA_MODULE_NAME"] = str(module)
-        if native:
-            native.start()
-        server = network.start_dedicated(
-            game, "DsPerformance", persist, env, observe)
-        processes.append(server)
-        record["pids"] = {"dedicated": server.proc.pid}
-        if native:
-            native.mark(server, "STARTUP_LAUNCHED", time.perf_counter())
-        if not network.wait_dedicated_ready(server, args.timeout) or server.fatal:
-            raise RuntimeError("server did not become ready")
-        verify_mode(server, module, args.injector, mode, args.etw)
-        save = next((line for line in server.lines if "[ds_perf] SAVE_LOADED " in line), None)
-        if not save or any("[ds_perf] MAP_BEGIN" in line for line in server.lines):
-            raise RuntimeError("existing save load was not confirmed")
-        record["save_loaded"] = save
-        record["server_launch_to_world_seconds"] = server.elapsed_until(perf.READY)
-        record["server_startup_cpu_seconds"] = ready_cpu["dedicated"]
-        if native:
-            native.mark(server, "SERVER_INTERVAL_END", time.perf_counter())
-        client_env = dict(env, force_enable_mods="plugin_lc_probe;stress_test_bot",
-                          STRESS_LAN_OFFLINE="1", STRESS_CONNECT_IP="127.0.0.1",
-                          STRESS_CONNECT_PORT="10999", STRESS_SKIP_MOD_WARNING="1",
-                          STRESS_CHARACTER="wilson")
-        server_cpu_before_client = cpu_seconds(server.proc.pid)
-        client = network.start_client(
-            game, "plugin_lc_probe;stress_test_bot", client_env,
-            persist_root=persist / "client", on_observe=observe)
-        processes.append(client)
-        record["pids"]["client"] = client.proc.pid
-        if native:
-            native.mark(client, "STARTUP_LAUNCHED", time.perf_counter())
-        if not network.wait_tokens(client, (
-                "LG_CLIENT_WORLD_READY", "LG_CLIENT_VM_TYPE"), args.timeout):
-            raise RuntimeError("client did not become playable")
-        if client.token_bodies["LG_CLIENT_VM_TYPE"] != record["vm_type"]:
-            raise RuntimeError("client VM type mismatch")
-        verify_mode(client, module, args.injector, mode, args.etw)
-        record["client_launch_to_world_seconds"] = client.elapsed_until("TOKEN LG_CLIENT_WORLD_READY ")
-        record["client_startup_cpu_seconds"] = ready_cpu["client"]
-        record["server_during_client_startup_cpu_seconds"] = (
-            workflow_cpu["server_at_client_ready"] - server_cpu_before_client)
-        record["workflow_cpu_seconds"] = (
-            workflow_cpu["server_at_client_ready"] + ready_cpu["client"])
-        record["workflow_to_ready_seconds"] = (
-            client.started_at + record["client_launch_to_world_seconds"] - server.started_at)
-        record["success"] = True
-    except Exception as exc:
-        record["error"] = str(exc)
-        record["exited_processes"] = [
-            {"name": p.name, "pid": p.proc.pid, "exit_code": p.proc.poll()}
-            for p in processes if p.proc.poll() is not None]
+        try:
+            with ExitStack() as stack:
+                if native:
+                    native.start()
+                executor = stack.enter_context(executor_session(
+                    game, cluster="DsPerformance", work_dir=work, server_port=10999,
+                    stage_shell=False))
+                with executor.server(
+                        force_mods="ds_startup_probe", extra_env=env,
+                        on_observe=observe) as server:
+                    processes.append(server)
+                    record["pids"] = {"dedicated": server.proc.pid}
+                    client = None
+                    try:
+                        if native:
+                            native.mark(server, "STARTUP_LAUNCHED", time.perf_counter())
+                        if not network.wait_dedicated_ready(server, args.timeout) or server.fatal:
+                            raise RuntimeError("server did not become ready")
+                        verify_mode(server, module, args.injector, mode, args.etw)
+                        save = next((line for line in server.lines
+                                     if "[ds_perf] SAVE_LOADED " in line), None)
+                        if not save or any("[ds_perf] MAP_BEGIN" in line for line in server.lines):
+                            raise RuntimeError("existing save load was not confirmed")
+                        record["save_loaded"] = save
+                        server_ready = server.elapsed_until(perf.READY)
+                        if server_ready is None:
+                            raise RuntimeError(
+                                "server readiness marker was not observed on stdout")
+                        record["server_launch_to_world_seconds"] = server_ready
+                        record["server_startup_cpu_seconds"] = ready_cpu["dedicated"]
+                        if native:
+                            native.mark(server, "SERVER_INTERVAL_END", time.perf_counter())
+                        client_env = dict(env, force_enable_mods="plugin_lc_probe;stress_test_bot",
+                                          STRESS_LAN_OFFLINE="1", STRESS_CONNECT_IP="127.0.0.1",
+                                          STRESS_CONNECT_PORT="10999",
+                                          STRESS_SKIP_MOD_WARNING="1",
+                                          STRESS_CHARACTER="wilson")
+                        server_cpu_before_client = cpu_seconds(server.proc.pid)
+                        client = network.start_client(
+                            game, "plugin_lc_probe;stress_test_bot", client_env,
+                            persist_root=persist / "client", on_observe=observe)
+                        processes.append(client)
+                        record["pids"]["client"] = client.proc.pid
+                        if native:
+                            native.mark(client, "STARTUP_LAUNCHED", time.perf_counter())
+                        if not network.wait_tokens(client, (
+                                "LG_CLIENT_WORLD_READY", "LG_CLIENT_VM_TYPE"), args.timeout):
+                            raise RuntimeError("client did not become playable")
+                        if client.token_bodies["LG_CLIENT_VM_TYPE"] != record["vm_type"]:
+                            raise RuntimeError("client VM type mismatch")
+                        verify_mode(client, module, args.injector, mode, args.etw)
+                        record["client_launch_to_world_seconds"] = client.elapsed_until(
+                            "TOKEN LG_CLIENT_WORLD_READY ")
+                        record["client_startup_cpu_seconds"] = ready_cpu["client"]
+                        record["server_during_client_startup_cpu_seconds"] = (
+                            workflow_cpu["server_at_client_ready"] - server_cpu_before_client)
+                        record["workflow_cpu_seconds"] = (
+                            workflow_cpu["server_at_client_ready"] + ready_cpu["client"])
+                        record["workflow_to_ready_seconds"] = (
+                            client.started_at + record["client_launch_to_world_seconds"]
+                            - server.started_at)
+                        record["success"] = True
+                    finally:
+                        if client is not None:
+                            client.stop()
+                        if native:
+                            native.finish()
+        except Exception as exc:
+            record["error"] = str(exc)
+            record["exited_processes"] = [
+                {"name": p.name, "pid": p.proc.pid, "exit_code": p.proc.poll()}
+                for p in processes if p.proc.poll() is not None]
     finally:
         if native:
             native.finish()
@@ -204,9 +229,10 @@ def measure(args, game, inventory, label, module, mode, round_number, warmup):
             if native.error:
                 record.update(success=False, error=native.error)
         record["process_exit_codes"] = {}
-        for process in reversed(processes):
-            record["process_exit_codes"][process.name] = process.stop(
-                graceful_lua="c_shutdown(true)" if process.name == "dedicated" else None)
+        for process in processes:
+            code = (process.exit_code() if hasattr(process, "exit_code")
+                    else process.proc.poll() if process.proc is not None else None)
+            record["process_exit_codes"][process.name] = code
             (output / f"{prefix}-{process.name}.log").write_text(
                 "\n".join(process.lines) + "\n", encoding="utf-8")
             (output / f"{prefix}-{process.name}-observations.json").write_text(json.dumps([
@@ -218,10 +244,10 @@ def measure(args, game, inventory, label, module, mode, round_number, warmup):
             print(f"[perf] CRASH_DUMP {dump}", flush=True)
         if errors:
             record["dump_collection_errors"] = errors
-            record["preserved_persist"] = str(persist)
+            record["preserved_persist"] = str(work)
             record["success"] = False
         else:
-            perf.remove_persist_tree(persist)
+            remove_persist_tree(work)
     print("[perf] RUN " + json.dumps(record), flush=True)
     return record
 
@@ -293,6 +319,8 @@ def main():
     records = []
     try:
         with ExitStack() as stack:
+            if not stage_inject_shell(game, restore=stack):
+                raise RuntimeError("injector shell/real module missing (game is present)")
             stack.enter_context(perf.release_shell(game, args.injector))
             stack.enter_context(workshop_mounts(game, inventory))
             stack.enter_context(perf.injected_mod(game, SELF / "startup_probe", "ds_startup_probe"))
@@ -302,10 +330,9 @@ def main():
             for number in range(args.warmup + args.repeat):
                 groups = args.vm if number % 2 == 0 else list(reversed(args.vm))
                 for label, module in groups:
-                    with perf.runtime_config(game, args.injector):
-                        record = measure(args, game, inventory, label, module,
-                                         modes.get(label, "on" if module else "off"),
-                                         number, number < args.warmup)
+                    record = measure(args, game, inventory, label, module,
+                                     modes.get(label, "on" if module else "off"),
+                                     number, number < args.warmup)
                     records.append(record)
                     perf.write_results(args.output, metadata, records,
                                        [label for label, _ in args.vm])

@@ -27,6 +27,8 @@ import server_load
 import run_report
 from harness import network
 from plugin_client import run_client_inject_smoke as smoke
+from starvejit import runtime as sj_runtime
+from starvejit import scenes as sj_scenes
 
 
 class MeasurementTest(unittest.TestCase):
@@ -90,8 +92,9 @@ class MeasurementTest(unittest.TestCase):
     def test_server_loop_stops_on_verification_error_and_preserves_failed_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            persist = root / "persist"
-            persist.mkdir()
+            work = root / "work"
+            persist = work / "persist"
+            persist.mkdir(parents=True)
             (persist / "crash.dmp").write_bytes(b"evidence")
             stopped = []
 
@@ -100,21 +103,35 @@ class MeasurementTest(unittest.TestCase):
                 return 0
 
             server = SimpleNamespace(
-                proc=SimpleNamespace(pid=42), fatal=False, lines=["[ds_perf] SAVE_LOADED entities=1"],
+                proc=SimpleNamespace(pid=42), fatal=False,
+                lines=["[ds_perf] SAVE_LOADED entities=1"],
                 elapsed_until=lambda marker: 1.5, stop=stop)
+
+            @contextlib.contextmanager
+            def fake_session(*args, **kwargs):
+                class FakeExecutor:
+                    @contextlib.contextmanager
+                    def server(self, **server_kwargs):
+                        try:
+                            yield server
+                        finally:
+                            server.stop(graceful_lua=server_kwargs.get("shutdown_graceful"))
+                yield FakeExecutor()
+
             args = SimpleNamespace(
                 rounds=1, port_base=12010, cluster_source=root, lua=root / "luajit.exe",
                 injector=root / "Injector.dll", jit="on", vm=root / "vm.dll", extra_lua="",
                 timeout=1, stop_mode="shutdown", shutdown_timeout=1,
                 dump_dir=root / "dumps", output=root / "batch.json", log_dir=root / "logs")
-            with patch.object(server_load.tempfile, "mkdtemp", return_value=str(persist)), \
+            with patch.object(server_load.tempfile, "mkdtemp", return_value=str(work)), \
                     patch.object(server_load, "prepare"), \
-                    patch.object(network, "start_dedicated", return_value=server), \
+                    patch.object(server_load, "executor_session", fake_session), \
                     patch.object(network, "wait_dedicated_ready", return_value=True), \
                     patch.object(server_load.perf, "module_confirmed", return_value=True), \
-                    patch.object(server_load.stress, "verify_mode", side_effect=RuntimeError("wrong JIT")), \
+                    patch.object(server_load.stress, "verify_mode",
+                                 side_effect=RuntimeError("wrong JIT")), \
                     patch.object(crash_dumps.shutil, "copy2", side_effect=OSError("disk full")), \
-                    patch.object(server_load.perf, "remove_persist_tree") as remove, \
+                    patch.object(server_load, "remove_persist_tree") as remove, \
                     patch.object(server_load, "_results", []), \
                     contextlib.redirect_stdout(io.StringIO()):
                 server_load.run_instance(0, args, root, [])
@@ -122,7 +139,7 @@ class MeasurementTest(unittest.TestCase):
             self.assertEqual(len(stopped), 1)
             self.assertFalse(record["success"])
             self.assertIn("wrong JIT", record["error"])
-            self.assertEqual(record["preserved_persist"], str(persist))
+            self.assertEqual(record["preserved_persist"], str(work))
             self.assertTrue(record["dump_collection_errors"])
             remove.assert_not_called()
 
@@ -586,6 +603,73 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(result["client_launch_to_world_seconds"], 30)
         self.assertEqual(result["workflow_to_ready_seconds"], 51)
         self.assertEqual(result["test_total_seconds"], 81)
+
+    def test_starvejit_arm_env_and_scene_contract(self):
+        self.assertEqual(sj_runtime.parse_arms("off,full"), ["off", "full"])
+        with self.assertRaises(ValueError):
+            sj_runtime.parse_arms("off,bogus")
+        with self.assertRaises(ValueError):
+            sj_runtime.parse_arms("off,off")
+        self.assertEqual(sj_runtime.ARM_ENV["full"], ("1", "1"))
+        self.assertEqual(sj_scenes.scene_scripts("1504")["expected"], 1504)
+        self.assertEqual(sj_scenes.scene_scripts("1060")["expected"], 1060)
+        check = sj_scenes.parse_check_line(
+            "x SJ_CHECK 10 0 2 3 1.5 4 2.5 5 1 day", "1504")
+        self.assertEqual(check["alive"], 10)
+        self.assertEqual(check["phase"], "day")
+        check = sj_scenes.parse_check_line("SJ_CHECK 100 1 2 3 4 autumn", "1060")
+        self.assertEqual(check["alive"], 100)
+        self.assertEqual(check["frozen"], 4)
+        self.assertEqual(sj_scenes.parse_check_line("no marker", "1504"), {})
+
+    def test_starvejit_plugin_root_excludes_debug_profiler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mod = root / "Mod"
+            debug = mod / "plugins" / "plugin_debug_profiler"
+            debug.mkdir(parents=True)
+            (debug / "plugin.lua").write_text("debug", encoding="ascii")
+            core = mod / "plugins" / "core"
+            core.mkdir()
+            (core / "plugin.lua").write_text("core", encoding="ascii")
+            (mod / "deps").mkdir()
+            (mod / "deps" / "liblua51DS.so").write_bytes(b"vm")
+            (mod / "libInjector.so").write_bytes(b"injector")
+            plugins = sj_runtime.prepare_plugin_root(root / "work", mod_src=mod)
+            self.assertFalse((plugins / "plugin_debug_profiler").exists())
+            self.assertTrue((plugins / "core" / "plugin.lua").is_file())
+            self.assertTrue((plugins.parent / "deps").exists())
+            self.assertTrue((plugins.parent / "libInjector.so").exists())
+
+    def test_starvejit_base_world_seed_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "base"
+            self.assertFalse(sj_runtime.base_world_matches(base, 123))
+            save = (base / "DoNotStarveTogether" / sj_runtime.CLUSTER
+                    / sj_runtime.SHARD / "save")
+            save.mkdir(parents=True)
+            (base / ".world_seed").write_text("123\n", encoding="ascii")
+            self.assertTrue(sj_runtime.base_world_matches(base, 123))
+            self.assertFalse(sj_runtime.base_world_matches(base, 124))
+
+    def test_starvejit_result_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = [
+                {"label": "off", "arm": "off", "round": 0, "warmup": False,
+                 "success": True, "Update": 10.0},
+                {"label": "full", "arm": "full", "round": 0, "warmup": False,
+                 "success": True, "Update": 5.0},
+            ]
+            sj_runtime.write_benchmark_results(
+                root, {"tool": "test"}, records, ["off", "full"],
+                metrics=["Update"], columns=["label", "round", "Update"],
+                filename="r.json", csv_filename="r.csv")
+            payload = json.loads((root / "r.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema_version"], 1)
+            self.assertEqual(len(payload["runs"]), 2)
+            self.assertIn("full/off", payload["summary"]["comparisons"])
+            self.assertTrue((root / "r.csv").is_file())
 
     def test_summary_pairs_rounds_and_excludes_warmup_and_failures(self):
         def row(label, round_number, value, warmup=False, success=True):

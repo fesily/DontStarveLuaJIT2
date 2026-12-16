@@ -86,3 +86,16 @@ if(DS_TEST_GAME_PERFORMANCE)
         set_property(TEST game_performance_${_ds_perf_profile} APPEND PROPERTY LABELS performance)
     endforeach()
 endif()
+
+option(DS_TEST_STARVEJIT_PERFORMANCE
+    "Run StarveJIT direct-bridge/ccall performance smoke tests (Linux DST)." OFF)
+if(DS_TEST_STARVEJIT_PERFORMANCE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ds_add_game_runtime_test(game_performance starvejit_jit_check 600
+        performance/starvejit/jit_check.py)
+    ds_add_game_runtime_test(game_performance starvejit_smoke_direct 600
+        performance/starvejit/smoke_direct.py --ccall 1 --direct 1)
+    ds_add_game_runtime_test(game_performance starvejit_zone_off 1800
+        performance/starvejit/zone_profile.py --arms off --rounds 1 --window 10 --warmup 2)
+    set_property(TEST starvejit_jit_check starvejit_smoke_direct starvejit_zone_off
+        APPEND PROPERTY LABELS performance)
+endif()

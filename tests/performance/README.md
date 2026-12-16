@@ -536,3 +536,82 @@ Historical measurements and their binary identities live in `baselines/`.
 They describe the builds and dates stated in each report and do not claim to
 measure the current working tree. Standalone debugger watchers and semantic
 comparison helpers are separate investigation tools.
+
+## StarveJIT direct-bridge / ccall benchmarks
+
+`starvejit/` contains the Linux DST 765779 tools for the ported StarveJIT
+`sj_jit_ccall` (generic C-call JIT bridge) and `DirectBridge` (registered
+native leaf intrinsics) features. They are part of the performance framework:
+each arm runs through the same `tests/harness` `DedicatedExecutor` session
+layer, shares the `results.py` schema/summary/CSV writer, and records
+metadata alongside the per-round records.
+
+| Tool | Purpose |
+|---|---|
+| `starvejit/zone_profile.py` | Engine frame-profiler A/B (`TheSim:ToggleFrameProfiler()` -> `profile.json`); reports `Update`, `Simulation::luaUpdate`, `LuaBrain`, `updating components`, `scheduler`, `LuaSG`, `Physics` in ms/Update, plus initial/end stress-scene checks. |
+| `starvejit/feature_ab.py` | End-to-end A/B via `SJ_M_START` / `SJ_M_STOP`: updates/s, ticks/s, CPU ms/tick, CPU ms/update, frame max, >100 ms count, plus initial/end stress-scene checks. |
+| `starvejit/smoke_direct.py` | Boots the server with the chosen ccall/direct flags, spawns a prefab, runs a 200k-iteration Lua loop, and reports `direct bridge: registered N intrinsics` plus errors. |
+| `starvejit/jit_check.py` | Verifies JIT is actually enabled in the mod-installed setup (200M Lua loop). |
+| `starvejit/parse_profile.py` | Standalone parser for `profile.json` (`B`/`E` events -> per-Update zone averages). |
+| `starvejit/test_ccall_direct.c` | Standalone C test for generic ccall + direct bridge against `liblua51DS.so`. |
+
+Prerequisites: Linux DST 765779 dedicated server (`GAME_DIR` or harness
+discovery), repo `Mod/` built and staged, Python 3 stdlib and the repo
+`tests/harness` package. The tools install `Mod/` as game mod
+`workshop-3444078585`, write `modoverrides.lua`, disable `pause_when_empty`,
+and launch with `force_enable_mods=workshop-3444078585`; this is required for
+JIT to turn on (`EnabledJIT` is read from the installed game mod). A per-run
+`--vm PATH` selects an alternate VM through `GAME_LUA_MODULE_NAME` instead of
+mutating `Mod/deps/liblua51DS.so`. `zone_profile.py`/`feature_ab.py` copy
+`Mod/plugins` without `plugin_debug_profiler` (it shadows the frame profiler)
+and pass that plugin root as `DS_LUAJIT_PLUGIN_DIR`.
+
+Arms:
+
+| arm | `DS_LUAJIT_CCALL` | `DS_LUAJIT_DIRECT_BRIDGE` |
+|---|---:|---:|
+| `off` | 0 | 0 |
+| `direct` | 0 | 1 |
+| `ccall` | 1 | 0 |
+| `full` | 1 | 1 |
+
+Every arm boots a copy of one pre-generated world. If the base world is
+missing or `.world_seed` differs from `--world-seed` (default `123456`), it is
+generated once under `builds/starvejit-bench/base-world` (override with
+`--base-world`) using the test-only `sj_seed` mod.
+
+Scenes: `--scene 1504` (default) ports `spawn1504.lua` (1,504 entities,
+deterministic `math.randomseed(2026)`), `--scene 1060` ports `spawn1060.lua`
+(1,060 entities, `math.randomseed(1337)`). Both are adapted for a headless
+dedicated server and run `check1504.lua` / `check1060.lua` before and after
+measurement.
+
+```sh
+python tests/performance/starvejit/zone_profile.py --arms off,direct,ccall,full
+python tests/performance/starvejit/feature_ab.py --arms off,full --rounds 2 --window 15
+python tests/performance/starvejit/smoke_direct.py --ccall 1 --direct 1
+python tests/performance/starvejit/jit_check.py
+```
+
+Common options: `--game-dir`, `--base-world`, `--work-root`, `--vm`,
+`--scene`, `--world-seed`, `--rounds`, `--window`, `--warmup`. Results use the
+shared schema (`schema_version`, `metadata`, `runs`, `summary`) and are
+written under the work root as `zone_results.json`/`.csv` or
+`feature_results.json`/`.csv`.
+
+The standalone C test recipe:
+
+```sh
+gcc -O2 -I3rd/luajit/src -Ibuilds/rebuild-check/3rd/luajit/variants/default \
+  tests/performance/starvejit/test_ccall_direct.c \
+  -Lbuilds/rebuild-check/3rd/luajit/Release -llua51DS -lm \
+  -Wl,-rpath,"$PWD/builds/rebuild-check/3rd/luajit/Release" \
+  -o /tmp/test_ccall_direct
+DS_LUAJIT_CCALL=1 DS_LUAJIT_DIRECT_BRIDGE=1 /tmp/test_ccall_direct
+```
+
+Measurement notes: do not sum nested zones (`scheduler` contains
+`scheduler:OnTick`, `LuaSG` contains `events`/`updaters`, `Physics` appears
+twice under `Update`); the engine profiler is a ring buffer (a 20 s capture
+yields the last ~4-5 s); interleave arms (odd rounds reverse order); confirm
+JIT with `jit_check.py` before interpreting differences.

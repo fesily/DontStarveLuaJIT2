@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import pathlib
@@ -36,7 +37,9 @@ import run as perf  # noqa: E402
 import stress_startup as stress  # noqa: E402
 from crash_dumps import collect_dumps  # noqa: E402
 from harness import network  # noqa: E402
+from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
 from harness.game_dir import find_server_exe  # noqa: E402
+from session import executor_session  # noqa: E402
 
 DEFAULT_CLUSTER_SOURCE = os.environ.get("DS_CLUSTER_SOURCE")
 DEFAULT_BUILD = ROOT / "builds/game-performance-vm-etw-switch-release/luajit"
@@ -72,7 +75,7 @@ def prepare(source: pathlib.Path, persist: pathlib.Path, lua: pathlib.Path,
     for path in master.rglob("*"):
         if path.is_file():
             path.chmod(stat.S_IWRITE | stat.S_IREAD)
-    perf.write_offline_cluster(persist, cluster, server_port=port)
+    write_offline_cluster(persist, cluster, server_port=port)
     subprocess_run([str(lua), str(SELF / "prepare_startup_mods.lua"),
                     str(source / "Master/modoverrides.lua"),
                     str(master / "modoverrides.lua"),
@@ -85,7 +88,8 @@ def run_instance(index: int, args, game: pathlib.Path,
     tag = f"srv{index}"
     cluster = "DsPerformance"
     for round_no in range(args.rounds):
-        persist = pathlib.Path(tempfile.mkdtemp(prefix=f"ds_load_{index}_"))
+        work = pathlib.Path(tempfile.mkdtemp(prefix=f"ds_load_{index}_"))
+        persist = work / "persist"
         record = {"instance": index, "round": round_no, "success": False}
         server = None
         try:
@@ -105,47 +109,58 @@ def run_instance(index: int, args, game: pathlib.Path,
                                  encoding="utf-8") +
                              args.extra_lua,
             }
-            server = network.start_dedicated(game, cluster, persist, env)
-            record["pid"] = server.proc.pid
-            ok = network.wait_dedicated_ready(server, args.timeout)
-            record["ready"] = bool(ok) and not server.fatal
-            record["ready_seconds"] = server.elapsed_until(perf.READY)
-            record["save_loaded"] = next(
-                (line for line in server.lines
-                 if "[ds_perf] SAVE_LOADED " in line), None)
-            # The injector resolves GAME_LUA_MODULE_NAME through loadlib(); a
-            # relative path silently falls back to its bundled deps copy.
-            record["vm_confirmed"] = perf.module_confirmed(server.lines, args.vm)
-            if record["ready"]:
-                stress.verify_mode(server, args.vm, args.injector, args.jit, False)
-            record["success"] = (
-                record["ready"] and record["vm_confirmed"] and bool(record["save_loaded"]))
-            if record["ready"] and not record["vm_confirmed"]:
-                record["error"] = "requested VM was not attached"
+            with executor_session(game, cluster=cluster, work_dir=work,
+                                  server_port=port, stage_shell=False) as ex:
+                with ex.server(
+                        force_mods="ds_startup_probe", extra_env=env,
+                        shutdown_timeout=args.shutdown_timeout,
+                        shutdown_graceful=(
+                            "c_shutdown(true)" if args.stop_mode == "shutdown" else None),
+                ) as server:
+                    record["pid"] = server.proc.pid
+                    record["stop_mode"] = args.stop_mode
+                    ok = network.wait_dedicated_ready(server, args.timeout)
+                    record["ready"] = bool(ok) and not server.fatal
+                    record["ready_seconds"] = server.elapsed_until(perf.READY)
+                    record["save_loaded"] = next(
+                        (line for line in server.lines
+                         if "[ds_perf] SAVE_LOADED " in line), None)
+                    # The injector resolves GAME_LUA_MODULE_NAME through loadlib(); a
+                    # relative path silently falls back to its bundled deps copy.
+                    record["vm_confirmed"] = perf.module_confirmed(server.lines, args.vm)
+                    if record["ready"]:
+                        stress.verify_mode(server, args.vm, args.injector, args.jit, False)
+                    record["success"] = (
+                        record["ready"] and record["vm_confirmed"]
+                        and bool(record["save_loaded"]))
+                    if record["ready"] and not record["vm_confirmed"]:
+                        record["error"] = "requested VM was not attached"
+                    try:
+                        if args.stop_mode == "kill" and server.alive():
+                            server.proc.kill()
+                        record["exit_code"] = server.stop(
+                            graceful_lua=(
+                                "c_shutdown(true)" if args.stop_mode == "shutdown" else None),
+                            timeout=args.shutdown_timeout)
+                        if args.stop_mode == "shutdown" and record["exit_code"] != 0:
+                            record["success"] = False
+                            record.setdefault("error", "server failed during shutdown")
+                    except Exception as exc:
+                        record.update(success=False, error=f"server cleanup failed: {exc}")
+                        record["preserved_persist"] = str(work)
         except Exception as exc:  # keep other instances running
             record["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             if server is not None:
-                record["stop_mode"] = args.stop_mode
-                try:
-                    if args.stop_mode == "kill" and server.alive():
-                        server.proc.kill()
-                    record["exit_code"] = server.stop(
-                        graceful_lua="c_shutdown(true)" if args.stop_mode == "shutdown" else None,
-                        timeout=args.shutdown_timeout)
-                    if args.stop_mode == "shutdown" and record["exit_code"] != 0:
-                        record["success"] = False
-                        record.setdefault("error", "server failed during shutdown")
-                except Exception as exc:
-                    record.update(success=False, error=f"server cleanup failed: {exc}")
-                    record["preserved_persist"] = str(persist)
+                if "exit_code" not in record and hasattr(server, "exit_code"):
+                    record["exit_code"] = server.exit_code()
                 try:
                     args.log_dir.mkdir(parents=True, exist_ok=True)
                     (args.log_dir / f"{tag}-round-{round_no}.log").write_text(
                         "\n".join(server.lines) + "\n", encoding="utf-8")
                 except OSError as exc:
                     record.update(success=False, error=f"log collection failed: {exc}")
-                    record["preserved_persist"] = str(persist)
+                    record["preserved_persist"] = str(work)
             dumps, errors = collect_dumps(
                 persist, args.dump_dir / args.output.stem / f"{tag}-round-{round_no}")
             if dumps:
@@ -154,10 +169,10 @@ def run_instance(index: int, args, game: pathlib.Path,
                 log(tag, f"DUMP {dumps[0]}")
             if errors:
                 record["dump_collection_errors"] = errors
-                record["preserved_persist"] = str(persist)
+                record["preserved_persist"] = str(work)
                 record["success"] = False
             if "preserved_persist" not in record:
-                perf.remove_persist_tree(persist)
+                remove_persist_tree(work)
         _results.append(record)
         log(tag, json.dumps(record))
 
@@ -233,11 +248,14 @@ def main() -> int:
     threads = []
     _results.clear()
     started = time.perf_counter()
-    with perf.release_shell(game, args.injector), \
-            perf.runtime_config(game, args.injector), \
-            stress.workshop_mounts(game, inventory), \
-            perf.injected_mod(game, SELF / "startup_probe", "ds_startup_probe"), \
-            network.client_probe(game):
+    with ExitStack() as stack:
+        if not perf.stage_inject_shell(game, restore=stack):
+            parser.error("injector shell/real module missing (game is present)")
+        stack.enter_context(perf.release_shell(game, args.injector))
+        stack.enter_context(stress.workshop_mounts(game, inventory))
+        stack.enter_context(
+            perf.injected_mod(game, SELF / "startup_probe", "ds_startup_probe"))
+        stack.enter_context(network.client_probe(game))
         try:
             for index in range(args.instances):
                 thread = threading.Thread(target=run_instance,

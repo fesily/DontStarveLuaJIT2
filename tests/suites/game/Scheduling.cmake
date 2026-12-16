@@ -20,6 +20,9 @@ if(TEST signatures_up_to_date)
             game_lua_executor_puc51
             game_performance_worldgen
             game_performance_startup
+            starvejit_jit_check
+            starvejit_smoke_direct
+            starvejit_zone_off
             windows_signatures
             windows_signatures_cache)
         if(TEST ${_ds_sig_consumer})

@@ -183,6 +183,59 @@ class DedicatedExecutorTest(unittest.TestCase):
             stage.assert_called_once()
             self.assertFalse(executor.work_dir.exists())
 
+    def test_custom_work_dir_config_and_modoverrides(self) -> None:
+        custom = self.root / "custom"
+        with mock.patch("harness.executor.stage_inject_shell", return_value=True), \
+                mock.patch("harness.launch.build_inject_env", return_value={}), \
+                mock.patch("harness.launch.subprocess.Popen", side_effect=OSError("spawn failed")):
+            with self.assertRaises(OSError):
+                with dedicated_executor(
+                    "test", game_dir=self.game, work_dir=custom,
+                    server_port=12345, pause_when_empty=False,
+                    enabled_mods=("workshop-1",),
+                ) as executor:
+                    self.assertEqual(executor.server_port, 12345)
+                    cluster = executor.shard_log.parent.parent
+                    self.assertIn("pause_when_empty = false",
+                                  (cluster / "cluster.ini").read_text(encoding="utf-8"))
+                    self.assertIn("server_port = 12345",
+                                  (executor.shard_log.parent / "server.ini").read_text(
+                                      encoding="utf-8"))
+                    self.assertIn('["workshop-1"]={enabled=true}',
+                                  (cluster / "modoverrides.lua").read_text(encoding="utf-8"))
+                    with executor.server():
+                        self.fail("the server must not be yielded on spawn failure")
+        self.assertTrue(custom.exists())
+
+    def test_server_observations_and_timing(self) -> None:
+        popen = subprocess.Popen
+        script = (
+            "import sys; print('Telling Client our new session identifier', flush=True); "
+            "sys.stdin.readline(); print('shutdown complete', flush=True)"
+        )
+
+        def launch(command, **kwargs):
+            return popen([sys.executable, "-c", script], **kwargs)
+
+        seen = []
+        with mock.patch("harness.executor.stage_inject_shell", return_value=True), \
+                mock.patch("harness.launch.build_inject_env", return_value={}), \
+                mock.patch("harness.launch.subprocess.Popen", side_effect=launch):
+            with dedicated_executor("test", game_dir=self.game) as executor:
+                with executor.server(
+                    on_observe=lambda proc, at, line: seen.append((proc, at, line)),
+                ) as proc:
+                    self.assertTrue(proc.logs.wait_any(
+                        ["Telling Client"], 5, stop=lambda: not proc.alive()))
+                    self.assertTrue(proc.lines)
+                    elapsed = proc.elapsed_until("Telling Client")
+                    self.assertIsNotNone(elapsed)
+                    self.assertGreaterEqual(elapsed, 0)
+                    self.assertEqual(seen[0][0], proc)
+                    self.assertEqual(seen[0][2],
+                                     "Telling Client our new session identifier")
+                    self.assertEqual(proc.stop(), 0)
+
     def test_failed_launch_restores_mod_and_removes_work_tree(self) -> None:
         src = self.root / "fixture"
         src.mkdir()

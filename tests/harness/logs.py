@@ -55,14 +55,19 @@ def tail(text: str, limit: int = 8000) -> str:
 class LogWatcher:
     """Collect lines from a child's stdout and from appended log files."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_line: Callable[[str], None] | None = None) -> None:
         self.lines: List[str] = []
         self._lock = threading.Lock()
         self._offsets: dict[Path, int] = {}
         self._partial: dict[Path, bytes] = {}
+        self._on_line = on_line
 
-    def _emit(self, line: str) -> None:
+    def _emit(self, line: str, *, observe: bool = True) -> None:
         line = line.rstrip("\r\n")
+        # Performance observers track the process stdout stream only; log files
+        # may repeat the same line and must not double-count measurements.
+        if observe and self._on_line is not None:
+            self._on_line(line)
         with self._lock:
             self.lines.append(line)
         safe_print(f"[dst] {line}")
@@ -70,6 +75,9 @@ class LogWatcher:
     def _snapshot(self) -> List[str]:
         with self._lock:
             return list(self.lines)
+
+    def snapshot(self) -> List[str]:
+        return self._snapshot()
 
     def watch_file(self, path: Path) -> None:
         """Start tailing ``path`` (from its current end; 0 when missing)."""
@@ -121,7 +129,7 @@ class LogWatcher:
             for piece in pieces:
                 line = piece.decode("utf-8", errors="replace").rstrip("\r\n")
                 if line.strip():
-                    self._emit(line)
+                    self._emit(line, observe=False)
 
     def wait_any(
         self, patterns: Iterable[str], timeout: float, *, stop: Callable[[], bool] | None = None,
