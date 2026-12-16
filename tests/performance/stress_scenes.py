@@ -1,4 +1,4 @@
-"""Deterministic DST stress scenes and checks for the StarveJIT benchmark tools."""
+"""Deterministic DST stress scenes and checks for performance benchmarks."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ end
 sj_setup_world()
 '''
 
-# Port of StarveJIT tests/dst_gameplay/stress/spawn1504.lua adapted to a
-# headless dedicated server: the spawn point replaces dbg.player(), entities
+# 1,504-entity stress scene adapted to a headless dedicated server:
+# the spawn point replaces dbg.player(), entities
 # are forced awake (no client keeps them simulated), and no dbg helpers are
 # required.
 SCENE_1504 = (_SETUP_WORLD + r'''
@@ -110,7 +110,7 @@ rawset(_G, "_sj_s1504_catapults", catapults)
 print("SJ_SPAWNED", #spawned, #turrets, #catapults, #center_targets, wx, 0, wz)
 ''').replace("\n", " ").strip()
 
-# Port of StarveJIT tests/dst_gameplay/stress/spawn1060.lua (cold/warm burst).
+# 1,060-entity cold/warm burst stress scene.
 SCENE_1060 = (_SETUP_WORLD + r'''
 local wx,wy,wz = TheWorld.components.playerspawner:GetAnySpawnPoint()
 math.randomseed(1337)
@@ -149,7 +149,7 @@ rawset(_G, "_sj_s1060", spawned)
 print("SJ_SPAWNED", #spawned)
 ''').replace("\n", " ").strip()
 
-# Port of StarveJIT check1504.lua. The first nine fields are numeric; the last
+# Check for the 1,504-entity scene. The first nine fields are numeric; the last
 # field is the world phase.
 CHECK_1504 = r'''
 local list = rawget(_G, "_sj_s1504") or {}
@@ -192,7 +192,7 @@ print("SJ_CHECK", alive, missing, fighting, turret_targets, turret_time,
       TheWorld and TheWorld.state and TheWorld.state.phase or "?")
 '''.replace("\n", " ").strip()
 
-# Port of StarveJIT check1060.lua.
+# Check for the 1,060-entity burst scene.
 CHECK_1060 = r'''
 local missing, alive, lit, on, frozen = 0, 0, 0, 0, 0
 for _, e in ipairs(rawget(_G, "_sj_s1060") or {}) do
@@ -248,8 +248,7 @@ def scene_scripts(name: str) -> dict:
 
 
 MSTART = r'''
-local sj=rawget(_G,"starvejit")
-local function clk() if sj then return sj.profiler.clock_ns()/1e6 end return os.clock()*1000 end
+local function clk() return os.clock()*1000 end
 local M={frames={},rec=false,clk=clk}
 local cmp={}
 function cmp:OnWallUpdate(dt) if not M.rec then return end M.frames[#M.frames+1]={clk()-M.start,dt*1000} end
@@ -279,6 +278,18 @@ print("SJ_M_STOP",TheSim:GetTick()-M.k0,GetTime()-M.t0,n,s,mx,over,GetTime(),The
 WallUpdatingEnts[M.ent]=nil
 rawset(_G,"SJM",nil)
 '''.replace("\n", " ").strip()
+
+
+def run_check(proc, script: str, scene: str,
+              marker: str = "SJ_CHECK", timeout: float = 30.0) -> dict:
+    """Run a scene check script over the stdin console and parse its result."""
+    if marker != "SJ_CHECK":
+        script = script.replace("SJ_CHECK", marker, 1)
+    proc.send_lua(script)
+    if proc.logs.wait_any([marker + "\t"], timeout,
+                          stop=lambda: not proc.alive()) is None:
+        return {}
+    return parse_check_line(proc.logs.joined(), scene, marker)
 
 
 def parse_check_line(text: str, scene: str, marker: str = "SJ_CHECK") -> dict:

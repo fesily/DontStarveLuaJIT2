@@ -20,7 +20,7 @@ sys.path.insert(0, str(SELF))
 import build_release  # noqa: E402
 from process_clock import CLOCK_NAME, MapObservations  # noqa: E402
 from results import summarize, write_results  # noqa: E402
-from session import temporary_executor_session  # noqa: E402
+from session import module_confirmed, temporary_executor_session  # noqa: E402
 from harness import network  # noqa: E402
 from harness.game_dir import find_client_exe, find_server_exe, resolve_game_dir, repo_root  # noqa: E402
 from harness.inject_env import stage_inject_shell  # noqa: E402
@@ -32,7 +32,6 @@ MOD = "ds_performance_probe"
 READY = network.READY
 BEGIN = re.compile(r"\[ds_perf\] MAP_BEGIN attempt=(\d+) seed=(\d+) jit=(true|false)")
 END = re.compile(r"\[ds_perf\] MAP_END attempt=(\d+) ok=(true|false)")
-LOADED = re.compile(r"\[core\.vm\] (?:Attached Lua module \(loadlib\)|Loaded Lua module): (.+)$")
 PLUGIN_LOADED = re.compile(r"\[DynamicPluginLoader\] loaded: (.+)$")
 
 
@@ -46,18 +45,6 @@ def parse_vm(value: str) -> tuple[str, Path | None]:
     if not path.is_file():
         raise argparse.ArgumentTypeError(f"VM library does not exist: {path}")
     return label, path
-
-
-def module_confirmed(lines: list[str], module: Path) -> bool:
-    def normalize(value: str) -> str:
-        value = value.replace("\\", "/")
-        return value.lower() if sys.platform.startswith("win") else value
-
-    expected = normalize(str(module))
-    return any(
-        normalize(match.group(1).strip()) == expected
-        for line in lines if (match := LOADED.search(line))
-    )
 
 
 @contextmanager

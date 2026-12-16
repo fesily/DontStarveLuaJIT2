@@ -27,9 +27,10 @@ import server_load
 import run_report
 from harness import network
 from plugin_client import run_client_inject_smoke as smoke
-from starvejit import config as sj_config
-from starvejit import runtime as sj_runtime
-from starvejit import scenes as sj_scenes
+import ab
+import frame_profile
+import session as perf_session
+import stress_scenes
 
 
 class MeasurementTest(unittest.TestCase):
@@ -605,69 +606,27 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(result["workflow_to_ready_seconds"], 51)
         self.assertEqual(result["test_total_seconds"], 81)
 
-    def test_starvejit_arm_env_and_scene_contract(self):
-        self.assertEqual(sj_runtime.parse_arms("off,full"), ["off", "full"])
+    def test_stress_arm_env_and_scene_contract(self):
+        self.assertEqual(ab.parse_arms("off,full"), ["off", "full"])
         with self.assertRaises(ValueError):
-            sj_runtime.parse_arms("off,bogus")
+            ab.parse_arms("off,bogus")
         with self.assertRaises(ValueError):
-            sj_runtime.parse_arms("off,off")
-        self.assertEqual(sj_runtime.ARM_ENV["full"], ("1", "1"))
-        self.assertEqual(sj_config.ARM_ENV["full"], ("1", "1"))
-        self.assertEqual(sj_scenes.scene_scripts("1504")["expected"], 1504)
-        self.assertEqual(sj_scenes.scene_scripts("1060")["expected"], 1060)
-        check = sj_scenes.parse_check_line(
+            ab.parse_arms("off,off")
+        self.assertEqual(ab.ARM_ENV["full"], {
+            "DS_LUAJIT_CCALL": "1", "DS_LUAJIT_DIRECT_BRIDGE": "1",
+        })
+        self.assertEqual(stress_scenes.scene_scripts("1504")["expected"], 1504)
+        self.assertEqual(stress_scenes.scene_scripts("1060")["expected"], 1060)
+        check = stress_scenes.parse_check_line(
             "x SJ_CHECK 10 0 2 3 1.5 4 2.5 5 1 day", "1504")
         self.assertEqual(check["alive"], 10)
         self.assertEqual(check["phase"], "day")
-        check = sj_scenes.parse_check_line("SJ_CHECK 100 1 2 3 4 autumn", "1060")
+        check = stress_scenes.parse_check_line("SJ_CHECK 100 1 2 3 4 autumn", "1060")
         self.assertEqual(check["alive"], 100)
         self.assertEqual(check["frozen"], 4)
-        self.assertEqual(sj_scenes.parse_check_line("no marker", "1504"), {})
+        self.assertEqual(stress_scenes.parse_check_line("no marker", "1504"), {})
 
-    def test_starvejit_config_injects_switches_and_config_options(self):
-        vm = Path("/tmp/vm.so")
-        plugins = Path("/tmp/plugins")
-        config = sj_config.StarveJitConfig(
-            arm="full", enabled_jit=False, vm=vm, plugin_root=plugins,
-            config_options={"DisableJITWhenServer": False},
-        )
-        self.assertEqual((config.ccall, config.direct), ("1", "1"))
-        env = config.environment()
-        self.assertEqual(env["DS_LUAJIT_CCALL"], "1")
-        self.assertEqual(env["DS_LUAJIT_DIRECT_BRIDGE"], "1")
-        self.assertEqual(env["DS_LUAJIT_PLUGIN_DIR"], str(plugins))
-        self.assertEqual(env["GAME_LUA_MODULE_NAME"], str(vm))
-        self.assertEqual(env["log_level"], "info")
-        self.assertEqual(config.mod_config_options(), {
-            "EnabledJIT": False, "DisableJITWhenServer": False,
-        })
-        self.assertEqual(config.mod_options(), {
-            sj_config.FOLDER: {"EnabledJIT": False, "DisableJITWhenServer": False},
-        })
-        with self.assertRaises(ValueError):
-            sj_config.StarveJitConfig(arm="bogus")
-
-    def test_starvejit_probe_parsers(self):
-        self.assertTrue(sj_config.parse_probe_bool(
-            'RemoteCommandInput: print("SJ_CFG_JIT")\nSJ_CFG_JIT\ttrue\n',
-            "SJ_CFG_JIT",
-        ))
-        self.assertFalse(sj_config.parse_probe_bool(
-            "SJ_CFG_JIT\tfalse\n", "SJ_CFG_JIT"))
-        with self.assertRaises(RuntimeError):
-            sj_config.parse_probe_bool("no probe", "SJ_CFG_JIT")
-
-        class FakeLogs:
-            def poll_files(self):
-                pass
-
-            def joined(self):
-                return ("direct bridge: registered 0 intrinsics\n"
-                        "direct bridge: registered 17 intrinsics\n")
-
-        self.assertEqual(sj_config.registration_counts(FakeLogs()), [0, 17])
-
-    def test_starvejit_plugin_root_excludes_debug_profiler(self):
+    def test_plugin_root_excludes_debug_profiler(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mod = root / "Mod"
@@ -680,41 +639,75 @@ class MeasurementTest(unittest.TestCase):
             (mod / "deps").mkdir()
             (mod / "deps" / "liblua51DS.so").write_bytes(b"vm")
             (mod / "libInjector.so").write_bytes(b"injector")
-            plugins = sj_runtime.prepare_plugin_root(root / "work", mod_src=mod)
+            plugins = perf_session.prepare_plugin_root(root / "work", mod_src=mod)
             self.assertFalse((plugins / "plugin_debug_profiler").exists())
             self.assertTrue((plugins / "core" / "plugin.lua").is_file())
             self.assertTrue((plugins.parent / "deps").exists())
             self.assertTrue((plugins.parent / "libInjector.so").exists())
+            kept = perf_session.prepare_plugin_root(
+                root / "work2", mod_src=mod, exclude=())
+            self.assertTrue((kept / "plugin_debug_profiler").exists())
 
-    def test_starvejit_base_world_seed_check(self):
+    def test_base_world_seed_check(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "base"
-            self.assertFalse(sj_runtime.base_world_matches(base, 123))
-            save = (base / "DoNotStarveTogether" / sj_runtime.CLUSTER
-                    / sj_runtime.SHARD / "save")
+            self.assertFalse(perf_session.base_world_matches(base, 123))
+            save = (base / "DoNotStarveTogether" / perf_session.BENCH_CLUSTER
+                    / perf_session.BENCH_SHARD / "save")
             save.mkdir(parents=True)
             (base / ".world_seed").write_text("123\n", encoding="ascii")
-            self.assertTrue(sj_runtime.base_world_matches(base, 123))
-            self.assertFalse(sj_runtime.base_world_matches(base, 124))
+            self.assertTrue(perf_session.base_world_matches(base, 123))
+            self.assertFalse(perf_session.base_world_matches(base, 124))
 
-    def test_starvejit_result_schema(self):
+    def test_ab_wrapper_interleaves_rounds_and_records_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            records = [
-                {"label": "off", "arm": "off", "round": 0, "warmup": False,
-                 "success": True, "Update": 10.0},
-                {"label": "full", "arm": "full", "round": 0, "warmup": False,
-                 "success": True, "Update": 5.0},
-            ]
-            sj_runtime.write_benchmark_results(
-                root, {"tool": "test"}, records, ["off", "full"],
-                metrics=["Update"], columns=["label", "round", "Update"],
-                filename="r.json", csv_filename="r.csv")
+            seen = []
+
+            def run_arm(label, round_idx):
+                seen.append((label, round_idx))
+                if label == "full" and round_idx == 1:
+                    raise RuntimeError("boom")
+                return {
+                    "label": label, "arm": label, "round": round_idx,
+                    "warmup": False, "success": True,
+                    "Update": 10.0 if label == "off" else 5.0,
+                }
+
+            records = ab.run_ab(
+                ["off", "full"], 2, run_arm, output=root,
+                metadata={"tool": "test"}, metrics=["Update"],
+                columns=["label", "round", "Update"],
+                filename="r.json", csv_filename="r.csv",
+            )
             payload = json.loads((root / "r.json").read_text(encoding="utf-8"))
-            self.assertEqual(payload["schema_version"], 1)
-            self.assertEqual(len(payload["runs"]), 2)
-            self.assertIn("full/off", payload["summary"]["comparisons"])
-            self.assertTrue((root / "r.csv").is_file())
+            csv_exists = (root / "r.csv").is_file()
+        self.assertEqual(seen, [
+            ("off", 0), ("full", 0), ("full", 1), ("off", 1),
+        ])
+        self.assertEqual(len(records), 4)
+        self.assertFalse(payload["runs"][2]["success"])
+        self.assertEqual(payload["runs"][2]["error"], "boom")
+        self.assertEqual(
+            payload["summary"]["comparisons"]["full/off"]["Update"]["paired_samples"], 1)
+        self.assertTrue(csv_exists)
+
+    def test_frame_profile_metrics_parse_update_zones(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "profile.json"
+            profile.write_text(json.dumps({"traceEvents": [
+                {"ph": "B", "name": "Update", "ts": 0},
+                {"ph": "B", "name": "Simulation::luaUpdate", "ts": 1000},
+                {"ph": "E", "name": "Simulation::luaUpdate", "ts": 3000},
+                {"ph": "E", "name": "Update", "ts": 5000},
+            ]}), encoding="utf-8")
+            metrics = frame_profile.parse_metrics(profile)
+        self.assertEqual(metrics["frames"], 1)
+        self.assertEqual(metrics["Update"], 5.0)
+        self.assertEqual(metrics["luaUpdate"], 2.0)
+        self.assertEqual(metrics["Physics"], 0.0)
+        with self.assertRaises(RuntimeError):
+            frame_profile.parse_metrics(profile.with_name("missing.json"))
 
     def test_summary_pairs_rounds_and_excludes_warmup_and_failures(self):
         def row(label, round_number, value, warmup=False, success=True):

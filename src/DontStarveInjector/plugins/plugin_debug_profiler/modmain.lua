@@ -18,7 +18,7 @@ local injector = setmetatable({}, {
 
 local engine = GLOBAL
 
-local function EnableProfiler(mode)
+local function InstallProfilerRuntime(default_mode)
     local zone = require("jit.zone")
     local sim = getmetatable(TheSim).__index
     local old_profiler_push = sim.ProfilerPush
@@ -40,11 +40,14 @@ local function EnableProfiler(mode)
     engine.ProfilerJit = {
         start = function(m)
             enabled_profiler = true
-            profiler.start(m or mode, "unsafedata/profiler.txt")
+            profiler.start(m or default_mode, "unsafedata/profiler.txt")
         end,
         stop = function()
             enabled_profiler = false
             profiler.stop()
+        end,
+        is_running = function()
+            return enabled_profiler
         end,
     }
 end
@@ -95,11 +98,12 @@ end
 -- 1) GC reset + DisableForceFullGC / EnableFrameGC (former gc.policy)
 ApplyGcPolicy()
 
--- 2) EnableProfiler mode / EnableTracy
+-- 2) ProfilerJit runtime control is always available; config only picks the default mode.
 local mode = get_config("EnableProfiler")
-if mode ~= nil and tostring(mode) ~= "off" and tostring(mode) ~= "" then
-    EnableProfiler(mode)
+if mode == nil or tostring(mode) == "off" or tostring(mode) == "" then
+    mode = "fzvp"
 end
+InstallProfilerRuntime(mode)
 
 if tostring(get_config("EnableTracy") or "") == "on" then
     EnableTracy()

@@ -537,47 +537,38 @@ They describe the builds and dates stated in each report and do not claim to
 measure the current working tree. Standalone debugger watchers and semantic
 comparison helpers are separate investigation tools.
 
-## StarveJIT direct-bridge / ccall benchmarks
+## Stress scenes, A/B wrapper and frame profiler
 
-`starvejit/` contains the Linux DST 765779 tools for the ported StarveJIT
-`sj_jit_ccall` (generic C-call JIT bridge) and `DirectBridge` (registered
-native leaf intrinsics) features. They are part of the performance framework:
-each arm runs through the same `tests/harness` `DedicatedExecutor` session
-layer, shares the `results.py` schema/summary/CSV writer, and records
-metadata alongside the per-round records.
+The stress benchmark functionality lives directly in `tests/performance` and
+uses the same harness executor session layer and `results.py` schema/CSV
+writer as the other profiles.
 
-| Tool | Purpose |
+| Module | Purpose |
 |---|---|
-| `starvejit/zone_profile.py` | Engine frame-profiler A/B (`TheSim:ToggleFrameProfiler()` -> `profile.json`); reports `Update`, `Simulation::luaUpdate`, `LuaBrain`, `updating components`, `scheduler`, `LuaSG`, `Physics` in ms/Update, plus initial/end stress-scene checks. |
-| `starvejit/feature_ab.py` | End-to-end A/B via `SJ_M_START` / `SJ_M_STOP`: updates/s, ticks/s, CPU ms/tick, CPU ms/update, frame max, >100 ms count, plus initial/end stress-scene checks. |
-| `starvejit/config.py` | Run configuration layer: injects env switches + `modoverrides.lua` configuration options, then verifies env injection, VM confirmation, runtime JIT state and direct-bridge registration after boot. |
-| `starvejit/smoke_direct.py` | Boots the server with the chosen ccall/direct flags, spawns a prefab, runs a 200k-iteration Lua loop, and reports the verified direct-bridge registration counts plus errors. |
-| `starvejit/jit_check.py` | Verifies the `EnabledJIT` configuration option: injects it into `modoverrides.lua` and checks runtime `jit.status()` matches (`--enabled-jit 0|1`). |
-| `starvejit/parse_profile.py` | Standalone parser for `profile.json` (`B`/`E` events -> per-Update zone averages). |
-| `starvejit/test_ccall_direct.c` | Standalone C test for generic ccall + direct bridge against `liblua51DS.so`. |
+| `stress_scenes.py` | Deterministic DST stress scenes (`1504`, `1060`), check/clear scripts, `MSTART`/`MSTOP` measurement scripts, and `parse_check_line()` / `run_check()`. |
+| `ab.py` | Generic paired A/B wrapper: validates arms, runs interleaved rounds (odd rounds reverse arm order), records per-arm errors, and writes the shared `schema_version`/`metadata`/`runs`/`summary` output. `ARM_ENV` defines the stress arms. |
+| `stress_ab.py` | End-to-end A/B using stress scenes and `MSTART`/`MSTOP`: updates/s, ticks/s, CPU ms/tick, CPU ms/update, frame max, >100 ms count, plus initial/end scene checks. |
+| `stress_profile.py` | Engine frame-profiler A/B using `TheSim:ToggleFrameProfiler()` -> `profile.json`: `Update`, `Simulation::luaUpdate`, `LuaBrain`, `updating components`, `scheduler`, `LuaSG`, `Physics` in ms/Update, plus initial/end scene checks. |
+| `frame_profile.py` | `profile.json` parser (`B`/`E` events -> per-Update zone averages) plus `capture()` toggling the engine profiler around a measurement window. |
+
+`session.py` provides the shared benchmark helpers: `prepare_plugin_root()`
+(copies `Mod/plugins` into a run-local root, excluding `plugin_debug_profiler`
+by default because its native hook replaces the engine FrameProfiler path),
+`ensure_base_world()` / `prepare_seed_mod()` (fixed-seed base-world cache),
+`add_benchmark_arguments()` / `prepare_benchmark_run()`, `benchmark_env()`,
+and `modded_server_session()` (installs `Mod/` as game mod
+`workshop-3444078585`, disables `pause_when_empty`, optionally selects a VM
+through `GAME_LUA_MODULE_NAME`, and confirms the VM log). `modoverrides.lua`
+can carry per-mod `configuration_options` via the harness executor
+`mod_options` parameter.
 
 Prerequisites: Linux DST 765779 dedicated server (`GAME_DIR` or harness
 discovery), repo `Mod/` built and staged, Python 3 stdlib and the repo
-`tests/harness` package. The tools install `Mod/` as game mod
-`workshop-3444078585`, write `modoverrides.lua` with `configuration_options`
-(`EnabledJIT` and any extra options), disable `pause_when_empty`, and launch
-with `force_enable_mods=workshop-3444078585`; this is required for JIT to turn
-on (`EnabledJIT` is read from the installed game mod). A per-run `--vm PATH`
-selects an alternate VM through `GAME_LUA_MODULE_NAME` instead of mutating
-`Mod/deps/liblua51DS.so`. `zone_profile.py`/`feature_ab.py` copy `Mod/plugins`
-without `plugin_debug_profiler` (it shadows the frame profiler) and pass that
-plugin root as `DS_LUAJIT_PLUGIN_DIR`.
+`tests/harness` package. The stress tools install `Mod/` as a game mod and
+launch with `force_enable_mods=workshop-3444078585` so JIT is enabled through
+the installed game mod.
 
-Before each arm yields, `StarveJitConfig.verify()` checks the injected
-configuration: process environment switches (`DS_LUAJIT_CCALL`,
-`DS_LUAJIT_DIRECT_BRIDGE`, `DS_LUAJIT_PLUGIN_DIR`, `GAME_LUA_MODULE_NAME`,
-`log_level`) on Linux, requested VM confirmation in the server log, runtime
-`jit.status()` against `EnabledJIT`, and direct-bridge registration counts
-against `DS_LUAJIT_DIRECT_BRIDGE` (`direct=1` requires a positive count;
-`direct=0` requires none). Verification evidence is stored in each arm result
-under `verification`.
-
-Arms:
+Stress arms (`ab.ARM_ENV`):
 
 | arm | `DS_LUAJIT_CCALL` | `DS_LUAJIT_DIRECT_BRIDGE` |
 |---|---:|---:|
@@ -588,43 +579,25 @@ Arms:
 
 Every arm boots a copy of one pre-generated world. If the base world is
 missing or `.world_seed` differs from `--world-seed` (default `123456`), it is
-generated once under `builds/starvejit-bench/base-world` (override with
-`--base-world`) using the test-only `sj_seed` mod.
+generated once under `builds/perf-bench/base-world` (override with
+`--base-world`) using the test-only `perf_seed` mod.
 
-Scenes: `--scene 1504` (default) ports `spawn1504.lua` (1,504 entities,
-deterministic `math.randomseed(2026)`), `--scene 1060` ports `spawn1060.lua`
-(1,060 entities, `math.randomseed(1337)`). Both are adapted for a headless
-dedicated server and run `check1504.lua` / `check1060.lua` before and after
-measurement.
+Scenes: `--scene 1504` (default, 1,504 entities, deterministic
+`math.randomseed(2026)`) and `--scene 1060` (1,060 entities,
+`math.randomseed(1337)`). Both are adapted for a headless dedicated server and
+run their check scripts before and after measurement.
 
 ```sh
-python tests/performance/starvejit/zone_profile.py --arms off,direct,ccall,full
-python tests/performance/starvejit/feature_ab.py --arms off,full --rounds 2 --window 15
-python tests/performance/starvejit/smoke_direct.py --ccall 1 --direct 1
-python tests/performance/starvejit/jit_check.py
+python tests/performance/stress_profile.py --arms off,direct,ccall,full
+python tests/performance/stress_ab.py --arms off,full --rounds 2 --window 15
 ```
 
 Common options: `--game-dir`, `--base-world`, `--work-root`, `--vm`,
-`--scene`, `--world-seed`, `--rounds`, `--window`, `--warmup`. Results use the
-shared schema (`schema_version`, `metadata`, `runs`, `summary`) and are
+`--scene`, `--world-seed`, `--rounds`, `--window`, `--warmup`. Results are
 written under the work root as `zone_results.json`/`.csv` or
 `feature_results.json`/`.csv`.
-
-The standalone C test recipe:
-
-```sh
-gcc -O2 -I3rd/luajit/src -Ibuilds/rebuild-check/3rd/luajit/variants/default \
-  tests/performance/starvejit/test_ccall_direct.c \
-  -Lbuilds/rebuild-check/3rd/luajit/Release -llua51DS -lm \
-  -Wl,-rpath,"$PWD/builds/rebuild-check/3rd/luajit/Release" \
-  -o /tmp/test_ccall_direct
-DS_LUAJIT_CCALL=1 DS_LUAJIT_DIRECT_BRIDGE=1 /tmp/test_ccall_direct
-```
 
 Measurement notes: do not sum nested zones (`scheduler` contains
 `scheduler:OnTick`, `LuaSG` contains `events`/`updaters`, `Physics` appears
 twice under `Update`); the engine profiler is a ring buffer (a 20 s capture
-yields the last ~4-5 s); interleave arms (odd rounds reverse order); each arm
-now fails fast unless the configured JIT/direct-bridge state is verified.
-`jit_check.py` remains available for an isolated `EnabledJIT=0|1` config switch
-check.
+yields the last ~4-5 s); interleave arms (odd rounds reverse order).
