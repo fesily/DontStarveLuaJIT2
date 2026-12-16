@@ -635,6 +635,16 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(check["alive"], 100)
         self.assertEqual(check["frozen"], 4)
         self.assertEqual(stress_scenes.parse_check_line("no marker", "1504"), {})
+        payload = stress_scenes.parse_measure_payload(
+            "x DS_PERF_MEASURE_STOP frames=3 ticks=2 tick_delta=2 dt_sum_ms=100.5 "
+            "server_tps=19.9 wall_p99_ms=35.0 wall_over_30ms=1\n"
+        )
+        self.assertEqual(payload["frames"], 3)
+        self.assertEqual(payload["ticks"], 2)
+        self.assertAlmostEqual(payload["dt_sum_ms"], 100.5)
+        self.assertAlmostEqual(payload["server_tps"], 19.9)
+        self.assertEqual(payload["wall_over_30ms"], 1)
+        self.assertEqual(stress_scenes.parse_measure_payload("no marker"), {})
 
     def test_plugin_root_excludes_debug_profiler(self):
         with tempfile.TemporaryDirectory() as directory:

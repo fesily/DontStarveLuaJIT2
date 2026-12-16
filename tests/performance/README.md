@@ -545,9 +545,10 @@ writer as the other profiles.
 
 | Module | Purpose |
 |---|---|
-| `stress_scenes.py` | Deterministic DST stress scenes (`1504`, `1060`), check/clear scripts, `MEASURE_START`/`MEASURE_STOP` measurement scripts, and `parse_check_line()` / `run_check()`. |
+| `stress_scenes.py` | Deterministic DST stress scenes (`1504`, `1060`), check/clear scripts, `MEASURE_START`/`MEASURE_STOP` measurement scripts, `parse_measure_payload()`, and `parse_check_line()` / `run_check()`. |
 | `ab.py` | Generic paired A/B wrapper: validates arms, runs interleaved rounds (odd rounds reverse arm order), records per-arm errors, and writes the shared `schema_version`/`metadata`/`runs`/`summary` output. No feature-specific switches are built in; arms are injected with `--arm-env`. |
-| `stress_ab.py` | End-to-end A/B using stress scenes and `MEASURE_START`/`MEASURE_STOP`: updates/s, ticks/s, CPU ms/tick, CPU ms/update, frame max, >100 ms count, plus initial/end scene checks. |
+| `stress_ab.py` | End-to-end A/B using stress scenes and `MEASURE_START`/`MEASURE_STOP`: `server_tps` (StarveJIT semantics: tick delta / sum of game `dt`), WallUpdate `dt` and monotonic-wall interval distributions (`mean/p95/p99/max/over_30ms/over_100ms`), server tick callback interval distribution, CPU ms/tick and CPU ms/update, plus initial/end scene checks. With `--client` it also launches a visible client (`stress_client_mod/`) and records `client_fps`, client `dt`/wall interval distributions and overruns. |
+| `stress_client_mod/` | Client-side probe mod for `stress_ab.py --client`; hooks `WallUpdatingEnts` and emits `DS_PERF_CLIENT_MEASURE_STOP` metrics through the `plugin_lc_probe` token channel. |
 | `stress_profile.py` | Engine frame-profiler A/B using `TheSim:ToggleFrameProfiler()` -> `profile.json`: `Update`, `Simulation::luaUpdate`, `LuaBrain`, `updating components`, `scheduler`, `LuaSG`, `Physics` in ms/Update, plus initial/end scene checks. |
 | `frame_profile.py` | `profile.json` parser (`B`/`E` events -> per-Update zone averages) plus `capture()` toggling the engine profiler around a measurement window. |
 
@@ -591,16 +592,21 @@ run their check scripts before and after measurement.
 ```sh
 python tests/performance/stress_profile.py
 python tests/performance/stress_ab.py --rounds 2 --window 15
+python tests/performance/stress_ab.py --rounds 2 --window 15 --client
 python tests/performance/stress_ab.py --arms baseline,alt \
   --arm-env alt=FOO=1,BAR=2
 ```
 
 Common options: `--game-dir`, `--base-world`, `--work-root`, `--vm`,
-`--scene`, `--world-seed`, `--rounds`, `--window`, `--warmup`. Results are
-written under the work root as `zone_results.json`/`.csv` or
-`feature_results.json`/`.csv`.
+`--scene`, `--world-seed`, `--rounds`, `--window`, `--warmup`; `stress_ab.py`
+also accepts `--client` and `--client-timeout`. Results are written under the
+work root as `zone_results.json`/`.csv` or `feature_results.json`/`.csv`.
 
-Measurement notes: do not sum nested zones (`scheduler` contains
-`scheduler:OnTick`, `LuaSG` contains `events`/`updaters`, `Physics` appears
-twice under `Update`); the engine profiler is a ring buffer (a 20 s capture
-yields the last ~4-5 s); interleave arms (odd rounds reverse order).
+Measurement notes: `server_tps` follows StarveJIT's definition (tick progress
+over summed game `dt`), while `wall_*` uses the monotonic wall interval between
+consecutive `OnWallUpdate` callbacks and includes C/C++ engine work plus
+pacing/OS scheduling; `dt_*` is the game simulation `dt` and is not a processing
+duration. Do not sum nested zones (`scheduler` contains `scheduler:OnTick`,
+`LuaSG` contains `events`/`updaters`, `Physics` appears twice under `Update`);
+the engine profiler is a ring buffer (a 20 s capture yields the last ~4-5 s);
+interleave arms (odd rounds reverse order).

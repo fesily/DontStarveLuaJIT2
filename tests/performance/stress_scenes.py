@@ -244,38 +244,145 @@ def scene_scripts(name: str) -> dict:
     return SCENES[name]
 
 
-MEASURE_START = r'''
-local function clk() return os.clock()*1000 end
-local M={frames={},rec=false,clk=clk}
+MEASURE_START = r"""
+local function now_ms()
+  local w=rawget(_G,"walltime")
+  if w then return w()*1000 end
+  return os.clock()*1000
+end
+local M={frames={},ticks={},rec=false}
 local cmp={}
-function cmp:OnWallUpdate(dt) if not M.rec then return end M.frames[#M.frames+1]={clk()-M.start,dt*1000} end
+function cmp:OnWallUpdate(dt)
+  if not M.rec then return end
+  local now=now_ms()
+  if M.prev then
+    M.frames[#M.frames+1]={dt*1000,now-M.prev,TheSim:GetTick()}
+  end
+  M.prev=now
+end
 local ent={wallupdatecomponents={[cmp]=true}}
 WallUpdatingEnts[ent]=ent
 M.ent=ent
-M.start=clk()
-M.t0=GetTime()
-M.k0=TheSim:GetTick()
-M.w0=os.time()
-M.c0=clk()
+M.start=now_ms()
 M.cpu0=os.clock()
+M.k0=TheSim:GetTick()
 M.rec=true
+local world=rawget(_G,"TheWorld")
+if world and world.DoPeriodicTask then
+  local interval=rawget(_G,"FRAMES") or (1/30)
+  M.task=world:DoPeriodicTask(interval,function()
+    if M.rec then M.ticks[#M.ticks+1]={TheSim:GetTick(),now_ms()} end
+  end)
+end
 rawset(_G,"DS_PERF_MEASURE",M)
-print("DS_PERF_MEASURE_START",M.t0,M.k0)
-'''.replace("\n", " ").strip()
+print("DS_PERF_MEASURE_START",M.k0)
+""".replace("\n", " ").strip()
 
-MEASURE_STOP = r'''
+MEASURE_STOP = r"""
 local M=rawget(_G,"DS_PERF_MEASURE")
+if not M then
+  print("DS_PERF_MEASURE_STOP_ERROR","missing measurement state")
+  return
+end
 M.rec=false
-local n=#M.frames
-local s=0
-local mx=0
-local over=0
-for i=1,n do local d=M.frames[i][2] s=s+d if d>mx then mx=d end if d>=100 then over=over+1 end end
-print("DS_PERF_MEASURE_STOP",TheSim:GetTick()-M.k0,GetTime()-M.t0,n,s,mx,over,GetTime(),TheSim:GetTick(),os.time()-M.w0,M.clk()-M.c0,M.frames[n][1],os.clock()-M.cpu0)
-WallUpdatingEnts[M.ent]=nil
+if M.task then M.task:Cancel() M.task=nil end
+if M.ent and WallUpdatingEnts then WallUpdatingEnts[M.ent]=nil end
+local function now_ms()
+  local w=rawget(_G,"walltime")
+  if w then return w()*1000 end
+  return os.clock()*1000
+end
+local function stats(arr)
+  local n=#arr
+  if n==0 then return {n=0,mean=0,p95=0,p99=0,max=0,over30=0,over100=0} end
+  local sorted={}
+  local sum=0
+  local over30=0
+  local over100=0
+  for i=1,n do
+    local v=arr[i]
+    sorted[i]=v
+    sum=sum+v
+    if v>=30 then over30=over30+1 end
+    if v>=100 then over100=over100+1 end
+  end
+  table.sort(sorted)
+  local function pct(p)
+    local idx=math.ceil(p*n)
+    if idx<1 then idx=1 elseif idx>n then idx=n end
+    return sorted[idx]
+  end
+  return {n=n,mean=sum/n,p95=pct(0.95),p99=pct(0.99),max=sorted[n],over30=over30,over100=over100}
+end
+local function put(prefix,st,parts)
+  parts[#parts+1]=string.format(
+    "%s_n=%d %s_mean_ms=%.6f %s_p95_ms=%.6f %s_p99_ms=%.6f %s_max_ms=%.6f %s_over_30ms=%d %s_over_100ms=%d",
+    prefix,st.n,prefix,st.mean,prefix,st.p95,prefix,st.p99,prefix,st.max,prefix,st.over30,prefix,st.over100)
+end
+local dts={}
+local walls={}
+for i=1,#M.frames do
+  local f=M.frames[i]
+  dts[i]=f[1]
+  walls[i]=f[2]
+end
+local tick_ints={}
+for i=2,#M.ticks do
+  tick_ints[#tick_ints+1]=M.ticks[i][2]-M.ticks[i-1][2]
+end
+local ds=stats(dts)
+local ws=stats(walls)
+local ts=stats(tick_ints)
+local first=M.frames[1]
+local last=M.frames[#M.frames]
+local tick_delta=0
+if first and last then tick_delta=last[3]-first[3] end
+local dt_sum=0
+for i=1,#dts do dt_sum=dt_sum+dts[i] end
+local tps_dt_sum=0
+for i=2,#dts do tps_dt_sum=tps_dt_sum+dts[i] end
+local wall_s=(now_ms()-M.start)/1000
+local cpu_s=os.clock()-M.cpu0
+local server_tps=0
+if tps_dt_sum>0 then server_tps=tick_delta/(tps_dt_sum/1000) end
+local updates_per_s=0
+if wall_s>0 then updates_per_s=ds.n/wall_s end
+local ticks_per_s=0
+if wall_s>0 then ticks_per_s=tick_delta/wall_s end
+local cpu_ms_per_tick=0
+if tick_delta>0 then cpu_ms_per_tick=cpu_s*1000/tick_delta end
+local cpu_ms_per_update=0
+if ds.n>0 then cpu_ms_per_update=cpu_s*1000/ds.n end
+local parts={string.format(
+  "frames=%d ticks=%d tick_delta=%d dt_sum_ms=%.6f wall_s=%.6f cpu_s=%.6f server_tps=%.6f updates_per_s=%.6f ticks_per_s=%.6f cpu_ms_per_tick=%.6f cpu_ms_per_update=%.6f",
+  ds.n,#M.ticks,tick_delta,dt_sum,wall_s,cpu_s,server_tps,updates_per_s,ticks_per_s,cpu_ms_per_tick,cpu_ms_per_update)}
+put("dt",ds,parts)
+put("wall",ws,parts)
+put("tick",ts,parts)
+print("DS_PERF_MEASURE_STOP",table.concat(parts," "))
 rawset(_G,"DS_PERF_MEASURE",nil)
-'''.replace("\n", " ").strip()
+""".replace("\n", " ").strip()
 
+
+def parse_measure_payload(text: str, marker: str = "DS_PERF_MEASURE_STOP") -> dict:
+    """Parse key=value metric tokens from a measurement stop line."""
+    import re
+    for line in reversed(text.splitlines()):
+        if marker not in line or "RemoteCommandInput" in line:
+            continue
+        tail = line.split(marker, 1)[1].strip()
+        values: dict = {}
+        for token in tail.split():
+            if "=" not in token:
+                continue
+            key, value = token.split("=", 1)
+            try:
+                values[key] = int(value) if re.fullmatch(r"-?\d+", value) else float(value)
+            except ValueError:
+                values[key] = value
+        if values:
+            return values
+    return {}
 
 def run_check(proc, script: str, scene: str,
               marker: str = "DS_PERF_CHECK", timeout: float = 30.0) -> dict:
