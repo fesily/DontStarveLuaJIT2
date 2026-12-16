@@ -97,6 +97,7 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
         "avg_frame_ms": total_ms / frames if frames else 0.0,
         "max_frame_ms": max_ms,
         "over_100ms": int(over100),
+        "verification": run.verification,
         "success": True,
     })
     return result

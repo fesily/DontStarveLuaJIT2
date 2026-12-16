@@ -53,7 +53,7 @@ def main() -> int:
             time.sleep(1)
             proc.send_lua("c_shutdown(false)")
             time.sleep(2)
-            regs = runtime.registration_counts(proc.logs)
+            regs = run.verification.get("direct_bridge_registered", [])
             print("direct_bridge_registered:", regs, flush=True)
             exit_code = proc.exit_code()
             text = proc.logs.joined()

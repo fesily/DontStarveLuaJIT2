@@ -19,3 +19,10 @@ python tests/performance/starvejit/jit_check.py
 modify `Mod/deps/liblua51DS.so`. Results are written as
 `zone_results.json`/`.csv` and `feature_results.json`/`.csv` with the shared
 `schema_version`/`metadata`/`runs`/`summary` layout.
+
+`config.py` owns switch injection and post-boot verification: env switches
+(`DS_LUAJIT_CCALL`, `DS_LUAJIT_DIRECT_BRIDGE`, `DS_LUAJIT_PLUGIN_DIR`,
+`GAME_LUA_MODULE_NAME`), `modoverrides.lua` configuration options
+(`EnabledJIT`), VM confirmation, runtime `jit.status()`, and direct-bridge
+registration counts. `jit_check.py --enabled-jit 0|1` exercises the
+`EnabledJIT` configuration switch directly.

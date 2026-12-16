@@ -24,22 +24,20 @@ from harness.executor import dedicated_executor  # noqa: E402
 from harness.game_dir import resolve_game_dir  # noqa: E402
 from results import write_results  # noqa: E402
 from session import executor_session, wait_for  # noqa: E402
+from starvejit.config import (  # noqa: E402
+    ARM_ENV,
+    FOLDER,
+    StarveJitConfig,
+    registration_counts,
+)
 from starvejit.scenes import parse_check_line  # noqa: E402
 
 MOD_SRC = REPO_ROOT / "Mod"
-FOLDER = "workshop-3444078585"
 CLUSTER = "SjStress"
 SHARD = "Master"
 DEFAULT_BASE_WORLD = REPO_ROOT / "builds" / "starvejit-bench" / "base-world"
 DEFAULT_WORK_ROOT = REPO_ROOT / "builds" / "starvejit-bench"
 DEFAULT_WORLD_SEED = 123456
-
-ARM_ENV = {
-    "off": ("0", "0"),
-    "direct": ("0", "1"),
-    "ccall": ("1", "0"),
-    "full": ("1", "1"),
-}
 
 
 @dataclass
@@ -52,6 +50,8 @@ class ArmRun:
     round: int
     ccall: str
     direct: str
+    config: StarveJitConfig
+    verification: dict
 
 
 def game_dir(cli: Path | None = None) -> Path:
@@ -181,16 +181,6 @@ def ensure_base_world(base_world: Path, game: Path,
     return base_world
 
 
-def registration_counts(logs) -> list[int]:
-    logs.poll_files()
-    return [
-        int(m)
-        for m in re.findall(
-            r"direct bridge: registered (\d+) intrinsics", logs.joined()
-        )
-    ]
-
-
 def run_check(proc, script: str, scene: str,
               marker: str = "SJ_CHECK", timeout: float = 30.0) -> dict:
     """Run a check script over the stdin console and parse its printed result."""
@@ -241,25 +231,30 @@ def prepare_run(args, subdir: str):
     return game, base_world, work_root, plugin_root, vm
 
 
-def arm_env(arm: str, plugin_root: Path, vm: Path | None = None) -> tuple[str, str, dict]:
-    ccall, direct = ARM_ENV[arm]
-    env = {
-        "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
-        "DS_LUAJIT_CCALL": ccall,
-        "DS_LUAJIT_DIRECT_BRIDGE": direct,
-        "log_level": "info",
-    }
-    if vm is not None:
-        env["GAME_LUA_MODULE_NAME"] = str(vm)
-    return ccall, direct, env
+def arm_env(
+    arm: str, plugin_root: Path, vm: Path | None = None, *,
+    enabled_jit: bool = True, config_options: dict | None = None,
+) -> tuple[str, str, dict]:
+    config = StarveJitConfig(
+        arm=arm, enabled_jit=enabled_jit, vm=vm, plugin_root=plugin_root,
+        config_options=config_options or {},
+    )
+    return config.ccall, config.direct, config.environment()
 
 
 @contextmanager
 def arm_session(
     game: Path, base_world: Path, plugin_root: Path, work_root: Path,
     arm: str, round_idx: int, tag: str, *, vm: Path | None = None,
+    enabled_jit: bool = True, config_options: dict | None = None,
+    verify_jit: bool = True, verify_direct: bool = True,
 ) -> Iterator[ArmRun]:
-    ccall, direct, env = arm_env(arm, plugin_root, vm)
+    config = StarveJitConfig(
+        arm=arm, enabled_jit=enabled_jit, vm=vm, plugin_root=plugin_root,
+        config_options=config_options or {},
+        verify_jit=verify_jit, verify_direct=verify_direct,
+    )
+    env = config.environment()
     work = reset_dir(work_root / f"{tag}-{round_idx}-{arm}")
     persist = work / "persist"
     shutil.copytree(base_world, persist)
@@ -268,20 +263,17 @@ def arm_session(
     with executor_session(
         game, cluster=CLUSTER, shard=SHARD, work_dir=work,
         pause_when_empty=False, enabled_mods=(FOLDER,),
+        mod_options=config.mod_options(),
     ) as ex:
         ex.install_mod(MOD_SRC, FOLDER)
         with ex.server(force_mods=FOLDER, extra_env=env) as proc:
             wait_for(proc, "Skipping portal[", 300, "boot timeout")
-            if vm is not None:
-                expected = str(vm)
-                if not any(
-                    expected in line and (
-                        "Attached Lua module" in line or "Loaded Lua module" in line)
-                    for line in proc.lines
-                ):
-                    raise RuntimeError(f"requested VM was not confirmed in the server log: {expected}")
             time.sleep(2)
-            yield ArmRun(ex, proc, work, env, arm, round_idx, ccall, direct)
+            verification = config.verify(proc)
+            yield ArmRun(
+                ex, proc, work, env, arm, round_idx, config.ccall, config.direct,
+                config, verification,
+            )
 
 
 def write_benchmark_results(

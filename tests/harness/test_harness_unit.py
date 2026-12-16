@@ -207,6 +207,19 @@ class DedicatedExecutorTest(unittest.TestCase):
                         self.fail("the server must not be yielded on spawn failure")
         self.assertTrue(custom.exists())
 
+    def test_modoverrides_include_configuration_options(self) -> None:
+        custom = self.root / "mod-options"
+        with dedicated_executor(
+            "test", game_dir=self.game, work_dir=custom,
+            enabled_mods=("workshop-1",),
+            mod_options={"workshop-1": {"EnabledJIT": False, "LuaVmType": "jit"}},
+        ) as executor:
+            text = (executor.shard_log.parent.parent / "modoverrides.lua").read_text(
+                encoding="utf-8")
+        self.assertIn('["workshop-1"]={enabled=true,configuration_options={', text)
+        self.assertIn('["EnabledJIT"]=false', text)
+        self.assertIn('["LuaVmType"]="jit"', text)
+
     def test_server_observations_and_timing(self) -> None:
         popen = subprocess.Popen
         script = (

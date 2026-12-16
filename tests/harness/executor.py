@@ -36,6 +36,7 @@ class DedicatedExecutor:
         self, game_dir: Path, work_dir: Path, cluster: str, shard: str, cleanup: ExitStack,
         *, server_port: int | None = None, pause_when_empty: bool = True,
         enabled_mods: tuple[str, ...] = (), stage_shell: bool = True,
+        mod_options: dict[str, dict[str, object]] | None = None,
     ) -> None:
         self.game_dir = game_dir
         self.work_dir = work_dir
@@ -50,7 +51,8 @@ class DedicatedExecutor:
             pause_when_empty=pause_when_empty,
         )
         if enabled_mods:
-            write_modoverrides(self.persist_root, cluster, enabled_mods)
+            write_modoverrides(
+                self.persist_root, cluster, enabled_mods, options=mod_options)
         self._cleanup = cleanup
         self._stage_shell = stage_shell
         self._staged = False
@@ -102,6 +104,7 @@ def dedicated_executor(
     work_dir: Path | str | None = None, server_port: int | None = None,
     pause_when_empty: bool = True, enabled_mods: tuple[str, ...] = (),
     stage_shell: bool = True,
+    mod_options: dict[str, dict[str, object]] | None = None,
 ) -> Iterator[DedicatedExecutor]:
     """Prepare an isolated shard. Keep its saves available between server boots.
 
@@ -128,6 +131,7 @@ def dedicated_executor(
             game_dir, owned, cluster, shard, cleanup,
             server_port=server_port, pause_when_empty=pause_when_empty,
             enabled_mods=enabled_mods, stage_shell=stage_shell,
+            mod_options=mod_options,
         )
 
 

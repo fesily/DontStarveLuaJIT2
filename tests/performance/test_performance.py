@@ -27,6 +27,7 @@ import server_load
 import run_report
 from harness import network
 from plugin_client import run_client_inject_smoke as smoke
+from starvejit import config as sj_config
 from starvejit import runtime as sj_runtime
 from starvejit import scenes as sj_scenes
 
@@ -611,6 +612,7 @@ class MeasurementTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sj_runtime.parse_arms("off,off")
         self.assertEqual(sj_runtime.ARM_ENV["full"], ("1", "1"))
+        self.assertEqual(sj_config.ARM_ENV["full"], ("1", "1"))
         self.assertEqual(sj_scenes.scene_scripts("1504")["expected"], 1504)
         self.assertEqual(sj_scenes.scene_scripts("1060")["expected"], 1060)
         check = sj_scenes.parse_check_line(
@@ -621,6 +623,49 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(check["alive"], 100)
         self.assertEqual(check["frozen"], 4)
         self.assertEqual(sj_scenes.parse_check_line("no marker", "1504"), {})
+
+    def test_starvejit_config_injects_switches_and_config_options(self):
+        vm = Path("/tmp/vm.so")
+        plugins = Path("/tmp/plugins")
+        config = sj_config.StarveJitConfig(
+            arm="full", enabled_jit=False, vm=vm, plugin_root=plugins,
+            config_options={"DisableJITWhenServer": False},
+        )
+        self.assertEqual((config.ccall, config.direct), ("1", "1"))
+        env = config.environment()
+        self.assertEqual(env["DS_LUAJIT_CCALL"], "1")
+        self.assertEqual(env["DS_LUAJIT_DIRECT_BRIDGE"], "1")
+        self.assertEqual(env["DS_LUAJIT_PLUGIN_DIR"], str(plugins))
+        self.assertEqual(env["GAME_LUA_MODULE_NAME"], str(vm))
+        self.assertEqual(env["log_level"], "info")
+        self.assertEqual(config.mod_config_options(), {
+            "EnabledJIT": False, "DisableJITWhenServer": False,
+        })
+        self.assertEqual(config.mod_options(), {
+            sj_config.FOLDER: {"EnabledJIT": False, "DisableJITWhenServer": False},
+        })
+        with self.assertRaises(ValueError):
+            sj_config.StarveJitConfig(arm="bogus")
+
+    def test_starvejit_probe_parsers(self):
+        self.assertTrue(sj_config.parse_probe_bool(
+            'RemoteCommandInput: print("SJ_CFG_JIT")\nSJ_CFG_JIT\ttrue\n',
+            "SJ_CFG_JIT",
+        ))
+        self.assertFalse(sj_config.parse_probe_bool(
+            "SJ_CFG_JIT\tfalse\n", "SJ_CFG_JIT"))
+        with self.assertRaises(RuntimeError):
+            sj_config.parse_probe_bool("no probe", "SJ_CFG_JIT")
+
+        class FakeLogs:
+            def poll_files(self):
+                pass
+
+            def joined(self):
+                return ("direct bridge: registered 0 intrinsics\n"
+                        "direct bridge: registered 17 intrinsics\n")
+
+        self.assertEqual(sj_config.registration_counts(FakeLogs()), [0, 17])
 
     def test_starvejit_plugin_root_excludes_debug_profiler(self):
         with tempfile.TemporaryDirectory() as directory:

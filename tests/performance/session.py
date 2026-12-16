@@ -44,6 +44,7 @@ def temporary_executor_session(
     game: Path, *, cluster: str, shard: str = "Master",
     server_port: int | None = None, pause_when_empty: bool = True,
     enabled_mods: tuple[str, ...] = (), stage_shell: bool = True,
+    mod_options: dict[str, dict[str, object]] | None = None,
     prefix: str = "ds_perf_",
 ) -> Iterator[DedicatedExecutor]:
     work = temporary_work_dir(prefix)
@@ -52,6 +53,7 @@ def temporary_executor_session(
             game, cluster=cluster, work_dir=work, shard=shard,
             server_port=server_port, pause_when_empty=pause_when_empty,
             enabled_mods=enabled_mods, stage_shell=stage_shell,
+            mod_options=mod_options,
         ) as executor:
             yield executor
     finally:
@@ -63,12 +65,14 @@ def executor_session(
     game: Path, *, cluster: str, work_dir: Path, shard: str = "Master",
     server_port: int | None = None, pause_when_empty: bool = True,
     enabled_mods: tuple[str, ...] = (), stage_shell: bool = True,
+    mod_options: dict[str, dict[str, object]] | None = None,
 ) -> Iterator[DedicatedExecutor]:
     with ExitStack() as stack:
         executor = stack.enter_context(dedicated_executor(
             cluster, shard=shard, game_dir=game, work_dir=work_dir,
             server_port=server_port, pause_when_empty=pause_when_empty,
             enabled_mods=enabled_mods, stage_shell=stage_shell,
+            mod_options=mod_options,
         ))
         yield executor
 

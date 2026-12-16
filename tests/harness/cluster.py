@@ -82,14 +82,42 @@ def write_offline_cluster(
     return shard_dir / "server_log.txt"
 
 
+def _lua_literal(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        escaped = (value.replace("\\", "\\\\").replace('"', '\\"')
+                   .replace("\n", "\\n").replace("\r", "\\r").replace("\0", "\\0"))
+        return f'"{escaped}"'
+    if isinstance(value, dict):
+        rows = [f"[{_lua_literal(key)}]={_lua_literal(item)}"
+                for key, item in value.items()]
+        return "{" + ",".join(rows) + "}"
+    if isinstance(value, (list, tuple)):
+        return "{" + ",".join(_lua_literal(item) for item in value) + "}"
+    raise TypeError(f"unsupported Lua literal type: {type(value).__name__}")
+
+
 def write_modoverrides(
     persist_root: Path, cluster: str, folders: tuple[str, ...] | list[str],
+    *, options: dict[str, dict[str, object]] | None = None,
 ) -> Path:
     """Write ``modoverrides.lua`` enabling the given mod folders."""
-    entries = ",".join(f'["{folder}"]={{enabled=true}}' for folder in folders)
+    entries = []
+    for folder in folders:
+        settings = (options or {}).get(folder)
+        if settings:
+            entries.append(
+                f'["{folder}"]={{enabled=true,'
+                f"configuration_options={_lua_literal(settings)}}}"
+            )
+        else:
+            entries.append(f'["{folder}"]={{enabled=true}}')
     path = persist_root / "DoNotStarveTogether" / cluster / "modoverrides.lua"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"return {{{entries}}}\n", encoding="utf-8")
+    path.write_text(f"return {{{','.join(entries)}}}\n", encoding="utf-8")
     return path
 
 

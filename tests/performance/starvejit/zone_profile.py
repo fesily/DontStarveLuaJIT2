@@ -101,6 +101,7 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
             raise RuntimeError(f"profile.json missing: {profile}")
         result.update(parse_metrics(profile))
         result["profile"] = str(profile)
+        result["verification"] = run.verification
         result["success"] = True
     return result
 

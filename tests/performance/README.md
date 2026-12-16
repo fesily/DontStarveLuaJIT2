@@ -550,21 +550,32 @@ metadata alongside the per-round records.
 |---|---|
 | `starvejit/zone_profile.py` | Engine frame-profiler A/B (`TheSim:ToggleFrameProfiler()` -> `profile.json`); reports `Update`, `Simulation::luaUpdate`, `LuaBrain`, `updating components`, `scheduler`, `LuaSG`, `Physics` in ms/Update, plus initial/end stress-scene checks. |
 | `starvejit/feature_ab.py` | End-to-end A/B via `SJ_M_START` / `SJ_M_STOP`: updates/s, ticks/s, CPU ms/tick, CPU ms/update, frame max, >100 ms count, plus initial/end stress-scene checks. |
-| `starvejit/smoke_direct.py` | Boots the server with the chosen ccall/direct flags, spawns a prefab, runs a 200k-iteration Lua loop, and reports `direct bridge: registered N intrinsics` plus errors. |
-| `starvejit/jit_check.py` | Verifies JIT is actually enabled in the mod-installed setup (200M Lua loop). |
+| `starvejit/config.py` | Run configuration layer: injects env switches + `modoverrides.lua` configuration options, then verifies env injection, VM confirmation, runtime JIT state and direct-bridge registration after boot. |
+| `starvejit/smoke_direct.py` | Boots the server with the chosen ccall/direct flags, spawns a prefab, runs a 200k-iteration Lua loop, and reports the verified direct-bridge registration counts plus errors. |
+| `starvejit/jit_check.py` | Verifies the `EnabledJIT` configuration option: injects it into `modoverrides.lua` and checks runtime `jit.status()` matches (`--enabled-jit 0|1`). |
 | `starvejit/parse_profile.py` | Standalone parser for `profile.json` (`B`/`E` events -> per-Update zone averages). |
 | `starvejit/test_ccall_direct.c` | Standalone C test for generic ccall + direct bridge against `liblua51DS.so`. |
 
 Prerequisites: Linux DST 765779 dedicated server (`GAME_DIR` or harness
 discovery), repo `Mod/` built and staged, Python 3 stdlib and the repo
 `tests/harness` package. The tools install `Mod/` as game mod
-`workshop-3444078585`, write `modoverrides.lua`, disable `pause_when_empty`,
-and launch with `force_enable_mods=workshop-3444078585`; this is required for
-JIT to turn on (`EnabledJIT` is read from the installed game mod). A per-run
-`--vm PATH` selects an alternate VM through `GAME_LUA_MODULE_NAME` instead of
-mutating `Mod/deps/liblua51DS.so`. `zone_profile.py`/`feature_ab.py` copy
-`Mod/plugins` without `plugin_debug_profiler` (it shadows the frame profiler)
-and pass that plugin root as `DS_LUAJIT_PLUGIN_DIR`.
+`workshop-3444078585`, write `modoverrides.lua` with `configuration_options`
+(`EnabledJIT` and any extra options), disable `pause_when_empty`, and launch
+with `force_enable_mods=workshop-3444078585`; this is required for JIT to turn
+on (`EnabledJIT` is read from the installed game mod). A per-run `--vm PATH`
+selects an alternate VM through `GAME_LUA_MODULE_NAME` instead of mutating
+`Mod/deps/liblua51DS.so`. `zone_profile.py`/`feature_ab.py` copy `Mod/plugins`
+without `plugin_debug_profiler` (it shadows the frame profiler) and pass that
+plugin root as `DS_LUAJIT_PLUGIN_DIR`.
+
+Before each arm yields, `StarveJitConfig.verify()` checks the injected
+configuration: process environment switches (`DS_LUAJIT_CCALL`,
+`DS_LUAJIT_DIRECT_BRIDGE`, `DS_LUAJIT_PLUGIN_DIR`, `GAME_LUA_MODULE_NAME`,
+`log_level`) on Linux, requested VM confirmation in the server log, runtime
+`jit.status()` against `EnabledJIT`, and direct-bridge registration counts
+against `DS_LUAJIT_DIRECT_BRIDGE` (`direct=1` requires a positive count;
+`direct=0` requires none). Verification evidence is stored in each arm result
+under `verification`.
 
 Arms:
 
@@ -613,5 +624,7 @@ DS_LUAJIT_CCALL=1 DS_LUAJIT_DIRECT_BRIDGE=1 /tmp/test_ccall_direct
 Measurement notes: do not sum nested zones (`scheduler` contains
 `scheduler:OnTick`, `LuaSG` contains `events`/`updaters`, `Physics` appears
 twice under `Update`); the engine profiler is a ring buffer (a 20 s capture
-yields the last ~4-5 s); interleave arms (odd rounds reverse order); confirm
-JIT with `jit_check.py` before interpreting differences.
+yields the last ~4-5 s); interleave arms (odd rounds reverse order); each arm
+now fails fast unless the configured JIT/direct-bridge state is verified.
+`jit_check.py` remains available for an isolated `EnabledJIT=0|1` config switch
+check.
