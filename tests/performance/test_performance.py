@@ -607,14 +607,28 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(result["test_total_seconds"], 81)
 
     def test_stress_arm_env_and_scene_contract(self):
-        self.assertEqual(ab.parse_arms("off,full"), ["off", "full"])
+        self.assertEqual(ab.parse_arms("off,direct"), ["off", "direct"])
+        self.assertEqual(ab.DEFAULT_ARM_ENV, {
+            "off": {"DS_LUAJIT_DIRECT_BRIDGE": "0"},
+            "direct": {"DS_LUAJIT_DIRECT_BRIDGE": "1"},
+        })
         with self.assertRaises(ValueError):
             ab.parse_arms("off,bogus")
         with self.assertRaises(ValueError):
             ab.parse_arms("off,off")
-        self.assertEqual(ab.ARM_ENV["full"], {
+        arm_env = ab.parse_arm_envs([
+            "full=DS_LUAJIT_CCALL=1,DS_LUAJIT_DIRECT_BRIDGE=1",
+            "empty=",
+        ])
+        self.assertEqual(arm_env["full"], {
             "DS_LUAJIT_CCALL": "1", "DS_LUAJIT_DIRECT_BRIDGE": "1",
         })
+        self.assertEqual(arm_env["empty"], {})
+        self.assertEqual(ab.parse_arms("full,empty", arm_env), ["full", "empty"])
+        with self.assertRaises(ValueError):
+            ab.parse_arm_envs(["missing_separator"])
+        with self.assertRaises(ValueError):
+            ab.parse_arm_envs(["label=NOT_AN_ASSIGNMENT"])
         self.assertEqual(stress_scenes.scene_scripts("1504")["expected"], 1504)
         self.assertEqual(stress_scenes.scene_scripts("1060")["expected"], 1060)
         check = stress_scenes.parse_check_line(
@@ -664,8 +678,8 @@ class MeasurementTest(unittest.TestCase):
             root = Path(directory)
             seen = []
 
-            def run_arm(label, round_idx):
-                seen.append((label, round_idx))
+            def run_arm(label, round_idx, env):
+                seen.append((label, round_idx, env))
                 if label == "full" and round_idx == 1:
                     raise RuntimeError("boom")
                 return {
@@ -674,17 +688,22 @@ class MeasurementTest(unittest.TestCase):
                     "Update": 10.0 if label == "off" else 5.0,
                 }
 
+            arm_env = ab.parse_arm_envs(
+                ["full=DS_LUAJIT_CCALL=1,DS_LUAJIT_DIRECT_BRIDGE=1"])
             records = ab.run_ab(
-                ["off", "full"], 2, run_arm, output=root,
+                ["off", "full"], 2, run_arm, arm_env=arm_env, output=root,
                 metadata={"tool": "test"}, metrics=["Update"],
                 columns=["label", "round", "Update"],
                 filename="r.json", csv_filename="r.csv",
             )
             payload = json.loads((root / "r.json").read_text(encoding="utf-8"))
             csv_exists = (root / "r.csv").is_file()
-        self.assertEqual(seen, [
+        self.assertEqual([(label, round_idx) for label, round_idx, _ in seen], [
             ("off", 0), ("full", 0), ("full", 1), ("off", 1),
         ])
+        self.assertEqual(seen[1][2], {
+            "DS_LUAJIT_CCALL": "1", "DS_LUAJIT_DIRECT_BRIDGE": "1",
+        })
         self.assertEqual(len(records), 4)
         self.assertFalse(payload["runs"][2]["success"])
         self.assertEqual(payload["runs"][2]["error"], "boom")

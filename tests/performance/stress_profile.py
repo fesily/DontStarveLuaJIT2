@@ -30,7 +30,7 @@ ZONE_COLUMNS = (
 
 
 def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Path,
-            vm: Path | None, label: str, round_idx: int) -> dict:
+            vm: Path | None, label: str, round_idx: int, env: dict[str, str]) -> dict:
     scene = stress_scenes.scene_scripts(args.scene)
     result = {
         "label": label,
@@ -44,7 +44,7 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
     with session.modded_server_session(
         game, base_world, plugin_root, work_root,
         tag="zone", round_idx=round_idx, label=label,
-        extra_env=ab.ARM_ENV[label], vm=vm,
+        extra_env=env, vm=vm,
     ) as (_ex, proc, _work, persist):
         proc.send_lua(scene["spawn"])
         session.wait_for(proc, "SJ_SPAWNED\t", 300, "spawn timeout")
@@ -67,8 +67,11 @@ def run_arm(args, game: Path, base_world: Path, plugin_root: Path, work_root: Pa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     session.add_benchmark_arguments(parser)
-    parser.add_argument("--arms", default="off,direct,ccall,full",
-                        help="comma list of off,direct,ccall,full")
+    parser.add_argument("--arms", default="off,direct",
+                        help="comma list of arm labels (default: off,direct)")
+    parser.add_argument("--arm-env", action="append", default=[],
+                        metavar="LABEL=KEY=VALUE[,KEY=VALUE]",
+                        help="add or override an arm's environment variables")
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--window", type=float, default=20.0,
                         help="frame-profiler capture window seconds")
@@ -78,7 +81,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        arms = ab.parse_arms(args.arms)
+        arm_env = ab.parse_arm_envs(args.arm_env)
+        arms = ab.parse_arms(args.arms, arm_env)
     except ValueError as exc:
         parser.error(str(exc))
     game, base_world, work_root, plugin_root, vm = session.prepare_benchmark_run(args, "zone")
@@ -88,6 +92,7 @@ def main() -> int:
         "scene": args.scene,
         "world_seed": args.world_seed,
         "arms": arms,
+        "arm_env": {label: arm_env[label] for label in arms},
         "rounds": args.rounds,
         "window": args.window,
         "warmup": args.warmup,
@@ -104,9 +109,9 @@ def main() -> int:
 
     results = ab.run_ab(
         arms, args.rounds,
-        lambda label, round_idx: run_arm(
-            args, game, base_world, plugin_root, work_root, vm, label, round_idx),
-        output=work_root, metadata=metadata,
+        lambda label, round_idx, env: run_arm(
+            args, game, base_world, plugin_root, work_root, vm, label, round_idx, env),
+        arm_env=arm_env, output=work_root, metadata=metadata,
         metrics=ZONE_METRICS, columns=ZONE_COLUMNS,
         filename="zone_results.json", csv_filename="zone_results.csv",
     )
