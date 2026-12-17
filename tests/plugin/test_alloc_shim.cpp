@@ -165,13 +165,30 @@ TEST_CASE("alloc_shim/zero-size realloc frees and returns null") {
     ds::alloc::detail::set_stats_enabled(true);
     ds::alloc::provider_slot(2).realloc_fn = &crt_realloc;
 
+    // Windows CRT frees and returns null for realloc(p, 0). POSIX leaves it implementation-
+    // defined (mimalloc hands back a minimal block), so the contract there is only "the old
+    // block is gone and whatever comes back is freeable".
     void *own = mi_malloc(64);
     REQUIRE_NE(own, nullptr);
-    CHECK_EQ(entry<ReallocFn>(0, ds::alloc::SlotKind::Realloc)(own, 0), nullptr);
+    void *shrunk_own = entry<ReallocFn>(0, ds::alloc::SlotKind::Realloc)(own, 0);
+#ifdef _WIN32
+    CHECK_EQ(shrunk_own, nullptr);
+#else
+    if (shrunk_own != nullptr) {
+        crt_free(shrunk_own);
+    }
+#endif
 
     void *foreign = crt_malloc(64);
     REQUIRE_NE(foreign, nullptr);
-    CHECK_EQ(entry<ReallocFn>(2, ds::alloc::SlotKind::Realloc)(foreign, 0), nullptr);
+    void *shrunk_foreign = entry<ReallocFn>(2, ds::alloc::SlotKind::Realloc)(foreign, 0);
+#ifdef _WIN32
+    CHECK_EQ(shrunk_foreign, nullptr);
+#else
+    if (shrunk_foreign != nullptr) {
+        crt_free(shrunk_foreign);
+    }
+#endif
 }
 
 TEST_CASE("alloc_shim/malloc and calloc of zero are allocatable") {

@@ -4,6 +4,11 @@
 
 #include "ProviderDesc.hpp"
 
+// Mirrors DS_SIG_HAVE_INJECTOR in InjectorSignatures.hpp: the L0 provider only
+// exists where the injector owns patterns (Windows/Linux). Without the gate the
+// TU still references injector_provider_desc(), which is not compiled on macOS.
+#if defined(DS_SIG_HAVE_INJECTOR)
+
 namespace ds::sig {
 
 bool register_injector_provider(std::string *detail) {
@@ -20,3 +25,4 @@ bool register_injector_provider(std::string *detail) {
 }
 
 } // namespace ds::sig
+#endif // DS_SIG_HAVE_INJECTOR

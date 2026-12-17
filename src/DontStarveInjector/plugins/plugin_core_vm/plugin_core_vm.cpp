@@ -165,8 +165,18 @@ ds::core_vm::BootstrapVm run_signature_and_replace(const ds::core_vm::BootstrapA
     }
     ProcessMutex mtx("DontStarveInjectorSignature");
     std::lock_guard guard{mtx};
-    const uintptr_t lua_base =
+    const uintptr_t lua_base_anchor =
         args.lua_module_base != 0 ? args.lua_module_base : static_cast<uintptr_t>(lua_anchor.target_va);
+    // Same rule tools/Creater uses, so the shipped DB offsets address the same bytes (macOS
+    // anchors inside the image and wins a bounded window; see lua_signature_base). A zero base
+    // means the window could not be computed -- refuse rather than silently switch domains.
+    std::string base_detail;
+    const uintptr_t lua_base =
+            ds::core_vm::lua_signature_base(lua_base_anchor, mainPath.c_str(), &base_detail);
+    if (lua_base == 0) {
+        showError(base_detail.empty() ? "cannot compute the Lua signature base" : base_detail.c_str());
+        return ds::core_vm::BootstrapVm::Unavailable;
+    }
     ds::core_vm::set_lua_module_base(lua_base);
     auto res = SignatureUpdater::create_or_update(args.is_client, lua_base);
     if (!res) {

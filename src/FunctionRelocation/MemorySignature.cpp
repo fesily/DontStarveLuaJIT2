@@ -161,6 +161,16 @@ uintptr_t MemorySignature::scan_function(const char *module_name) {
 uintptr_t MemorySignature::scan(uintptr_t address, size_t size) {
     target_address = 0;
     targets.clear();
+    // A wrapped (address+size overflowing) or empty span would turn the page-walk below into an
+    // effectively infinite probe loop; callers derive the span from section metadata, so a bad
+    // one means the caller's arithmetic is wrong, not that there is anything to scan.
+    if (address == 0 || size == 0 || address + size < address) {
+        if (auto logger = spdlog::get(logger_name)) {
+            logger->error("MemorySignature::scan: bad span [{:#x}, +{:#x})", address, size);
+        }
+        if (audit_enabled(*this)) log_scan_failure(*this, "bad_range", "<scan range>", 0);
+        return 0;
+    }
     const std::string normalized = normalize_gum_pattern(pattern);
     if (normalized.empty()) {
         if (auto logger = spdlog::get(logger_name)) {
@@ -184,7 +194,32 @@ uintptr_t MemorySignature::scan(uintptr_t address, size_t size) {
         }
     }
     GumMemoryRange range{address, size};
-    gum_memory_scan(&range, match_pattern, sacnBaseAddrCb, (void*)this);
+    // A logical .text span can contain a page that is not mapped (Mach-O loads
+    // the reference image in more than one protection run), and gum_memory_scan
+    // reads straight through it. Scan each readable run instead of the raw span.
+    {
+        const size_t page = 4096;
+        size_t offset = 0;
+        while (offset < size) {
+            const uintptr_t chunk = address + offset;
+            const size_t left = size - offset;
+            if (!gum_memory_is_readable(reinterpret_cast<gconstpointer>(chunk), 1)) {
+                offset += page - (chunk % page);
+                continue;
+            }
+            size_t run = (std::min)(left, page - (chunk % page));
+            while (offset + run < size &&
+                   gum_memory_is_readable(reinterpret_cast<gconstpointer>(chunk + run), 1)) {
+                run += (std::min)(size - offset - run, page);
+            }
+            const size_t needle = gum_match_pattern_get_size(match_pattern);
+            if (run >= needle) { // shorter runs underflow gum's `size - pattern + 1`
+                GumMemoryRange part{chunk, run};
+                gum_memory_scan(&part, match_pattern, sacnBaseAddrCb, (void *) this);
+            }
+            offset += run;
+        }
+    }
     gum_match_pattern_unref(match_pattern);
     if (only_one && targets.size() != 1) {
         target_address = 0;

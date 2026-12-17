@@ -107,6 +107,23 @@ ExecutionErrorStorage decode_execution_error_storage(uintptr_t helper) {
     return storage;
 }
 
+uintptr_t decode_rip_lea_target(uintptr_t code) {
+    if (code == 0) {
+        return 0;
+    }
+    auto insn = function_relocation::disasm::get_insn(reinterpret_cast<void *>(code), 16);
+    if (!insn || insn->id != X86_INS_LEA || insn->detail->x86.op_count != 2) {
+        return 0;
+    }
+    const auto &x86 = insn->detail->x86;
+    if (x86.operands[0].type != X86_OP_REG || x86.operands[1].type != X86_OP_MEM ||
+        !function_relocation::reg_is_ip(x86.operands[1].mem.base)) {
+        return 0;
+    }
+    return static_cast<uintptr_t>(static_cast<int64_t>(insn->address + insn->size) +
+                                  static_cast<int64_t>(x86.operands[1].mem.disp));
+}
+
 } // namespace ds::core_vm::detail
 
 namespace ds::core_vm {
@@ -237,11 +254,23 @@ bool verify_macos_version(const ds::sig::EntryDef &, const ds::sig::ContextView 
         std::snprintf(detail, detail_cap, "module sections unavailable");
         return false;
     }
-    if (!module.in_rodata(target) || !gum_memory_is_readable(reinterpret_cast<gpointer>(target), 7)) {
-        std::snprintf(detail, detail_cap, "candidate is not a readable .rodata lea target");
+    // The resolver hands back the accessor's address (hit + pattern_offset); the version string
+    // is the operand of its `lea rax, [rip + disp]`. The string lives in a read-only data
+    // section, so accept any in-image address for it and let "6 digits + NUL" decide.
+    const uintptr_t string_va = ds::core_vm::detail::decode_rip_lea_target(target);
+    if (string_va == 0) {
+        std::snprintf(detail, detail_cap, "candidate is not a rip-relative lea");
         return false;
     }
-    const auto *text = reinterpret_cast<const char *>(target);
+    const auto &image = module.details.range;
+    const bool in_image = module.in_text(string_va) || module.in_rodata(string_va) ||
+                          module.in_named_section("__cstring", string_va) ||
+                          (image.base_address <= string_va && string_va - image.base_address < image.size);
+    if (!in_image || !gum_memory_is_readable(reinterpret_cast<gpointer>(string_va), 7)) {
+        std::snprintf(detail, detail_cap, "candidate lea target is not a readable in-image address");
+        return false;
+    }
+    const auto *text = reinterpret_cast<const char *>(string_va);
     if (std::strlen(text) != 6) {
         std::snprintf(detail, detail_cap, "candidate version string is not 6 characters");
         return false;
@@ -451,8 +480,10 @@ ds::sig::EntryDef g_entries[] = {
         {
                 .owner = "core.vm",
                 .name = "core.vm.register_debug_getsize",
-                .description = "Engine debug.getsize registration helper (macos)",
-                .patterns = {"53 48 8B 47 18 8B 48 08 FF C9 83 F9 08"},
+                .description =
+                        "Engine debug.getsize registration helper (macos: push rbx; lea rdx,\"debug\"; "
+                        "mov esi,LUA_GLOBALSINDEX)",
+                .patterns = {"53 48 89 FB 48 8D 15 ?? ?? ?? ?? BE EE D8 FF FF"},
                 .pattern_offset = 0,
                 .platform_mask = ds::sig::kPlatformMacosX64,
                 .prot_flag = 0,
@@ -468,9 +499,13 @@ ds::sig::EntryDef g_entries[] = {
         {
                 .owner = "core.vm",
                 .name = "core.vm.macos_version",
-                .description = "macOS embedded version-string accessor (6-character .rodata lea)",
-                .patterns = {"48 8D 05 ?? ?? ?? ?? C3"},
-                .pattern_offset = 0,
+                // The build number appears twice in one constant-getter table: `mov eax,<n>; ret`
+                // (int form) immediately followed by `lea rax,[rip+str]; ret` (string form). The
+                // string getter alone matches ~280 identical siblings, so pin the pair and offset
+                // to the lea; the verifier then keeps only the one whose target is 6 digits.
+                .description = "macOS embedded version-string accessor (int getter + string getter pair)",
+                .patterns = {"B8 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3"},
+                .pattern_offset = 6,
                 .platform_mask =
 #if defined(DS_SIG_TARGET_MACOS_ARM64)
                         ds::sig::kPlatformMacosArm64,
@@ -509,6 +544,46 @@ namespace {
 std::atomic<uintptr_t> g_lua_module_base{0};
 } // namespace
 
+uintptr_t lua_signature_base(uintptr_t anchor, const char *module_path, std::string *detail) {
+#if defined(__APPLE__)
+    // macOS links Lua statically into the game image, so `core.vm.lua_module` is a body anchor
+    // *inside* that image. Offsets must therefore start below the Lua block (all resolved entries
+    // sit at anchor+0x16..anchor+0x1c331 on the client) while the scan floor must stay above the
+    // engine code, which would otherwise be scanned (~4.8 MB) and invite false matches.
+    // The real constraint is: Lua block span + 0x16 <= kBelowAnchor. Measured headroom today is
+    // 0x1c31b of 0x20000 on the client (87%) and 0x10aa2 on the server -- a build whose Lua
+    // block grows past 128 KB leaves exports below the base, which fails loudly in
+    // signature generation ("unresolved Lua functions") rather than mis-resolving.
+    constexpr uintptr_t kBelowAnchor = 0x20000;
+    if (anchor == 0 || module_path == nullptr) {
+        return anchor;
+    }
+    function_relocation::ModuleSections main_sections{};
+    if (!function_relocation::get_module_sections(module_path, main_sections) ||
+        main_sections.text.base_address == 0) {
+        // The window is the whole contract: the bare anchor is a different offset domain, and
+        // every stored entry would be off by kBelowAnchor. Fail closed (0) instead.
+        if (detail != nullptr) {
+            *detail = "macOS signature base: cannot resolve the module's __text for '" +
+                      std::string{module_path} + "'";
+        }
+        return 0;
+    }
+    const uintptr_t text_lo = main_sections.text.base_address;
+    uintptr_t base = anchor > kBelowAnchor ? anchor - kBelowAnchor : text_lo;
+    if (base < text_lo) {
+        base = text_lo;
+    }
+    spdlog::info("macos: lua signature base {:#x} (anchor {:#x}, text [{:#x},{:#x}))", base, anchor, text_lo,
+                 text_lo + main_sections.text.size);
+    return base;
+#else
+    (void) module_path;
+    (void) detail;
+    return anchor;
+#endif
+}
+
 uintptr_t lua_module_base() {
     return g_lua_module_base.load(std::memory_order_acquire);
 }
@@ -522,6 +597,17 @@ intptr_t read_game_version_from_memory() {
     ds::sig::ContextView ctx{};
     ctx.platform = ds::sig::host_platform();
     ctx.is_client = 1;
+    // A zeroed view cannot resolve anything: the entry scan and the verifier both need the
+    // target module (macOS has no version.txt, so this probe is the only version source).
+    // `main_sections` must outlive the resolve below -- ctx.module_path points into it.
+    function_relocation::ModuleSections main_sections{};
+    if (!ds::sig::module_sections_for(ctx, main_sections)) {
+        spdlog::warn("[core.vm] macOS version probe failed: main module sections unavailable");
+        return -1;
+    }
+    ctx.module_path = main_sections.details.path.empty() ? nullptr : main_sections.details.path.c_str();
+    ctx.module_base = main_sections.details.range.base_address;
+    ctx.module_size = main_sections.details.range.size;
     ds::sig::ProviderV1 table{};
     if (!ds::sig::make_provider(&g_desc, &table)) {
         return -1;
@@ -531,7 +617,11 @@ intptr_t read_game_version_from_memory() {
         spdlog::warn("[core.vm] macOS version probe failed: {}", report.detail);
         return -1;
     }
-    const auto *text = reinterpret_cast<const char *>(report.target_va);
+    const uintptr_t string_va = ds::core_vm::detail::decode_rip_lea_target(report.target_va);
+    if (string_va == 0) {
+        return -1;
+    }
+    const auto *text = reinterpret_cast<const char *>(string_va);
     uintptr_t version = 0;
     const auto parsed = std::from_chars(text, text + 6, version);
     if (parsed.ec != std::errc{}) {

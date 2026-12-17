@@ -1,3 +1,7 @@
+#if defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#  include <climits>
+#endif
 // Workshop layout gate: modules are published as "<name>.pkg" so the mapped filename is
 // never in the item manifest; the runtime materializes the canonical name before load.
 #include "core/PackagedModule.hpp"
@@ -170,6 +174,12 @@ static fs::path self_image() {
     REQUIRE_NE(n, 0);
     REQUIRE_LT(n, MAX_PATH);
     return fs::path(buf);
+#elif defined(__APPLE__)
+    // macOS has no /proc; _NSGetExecutablePath returns the (possibly relative) image path.
+    char buf[PATH_MAX] = {};
+    uint32_t size = sizeof(buf);
+    REQUIRE_EQ(_NSGetExecutablePath(buf, &size), 0);
+    return fs::weakly_canonical(fs::path(buf));
 #else
     return fs::path("/proc/self/exe");
 #endif

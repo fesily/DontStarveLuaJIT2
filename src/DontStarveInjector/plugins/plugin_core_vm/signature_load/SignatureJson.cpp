@@ -10,6 +10,7 @@
 #include "util/PathText.hpp"
 
 #include <spdlog/spdlog.h>
+#include <atomic>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
@@ -230,15 +231,27 @@ const char *SignatureJson::version_path = "../version.txt";
 
 intptr_t SignatureJson::current_version() {
     // macOS keeps no version.txt: the embedded 6-character string (decoded by the
-    // core.vm.macos_version entry) is the only source there.
-    static auto v =
+    // core.vm.macos_version entry) is the only source there. That decode scans the target
+    // module, which can miss while the process is still coming up, so cache only a *positive*
+    // answer -- a later call retries instead of pinning the whole run to "unknown". Windows and
+    // Linux read version.txt, which is idempotent and cheap.
+    static std::atomic<intptr_t> cached{0};
+    const auto known = cached.load(std::memory_order_acquire);
+    if (known > 0) {
+        return known;
+    }
+    // Explicit version files win everywhere (tools/tests set `version_path`; a dev tree can
+    // pin it). macOS only falls back to the embedded string when no file is present.
+    intptr_t probed = readGameVersion(version_path);
 #ifdef __APPLE__
-            ds::core_vm::read_game_version_from_memory()
-#else
-            readGameVersion(version_path)
+    if (probed <= 0) {
+        probed = ds::core_vm::read_game_version_from_memory();
+    }
 #endif
-            ;
-    return v;
+    if (probed > 0) {
+        cached.store(probed, std::memory_order_release);
+    }
+    return probed;
 }
 
 const char *SignatureJson::platform_name() {

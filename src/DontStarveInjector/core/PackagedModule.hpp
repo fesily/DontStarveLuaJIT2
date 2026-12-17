@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -209,9 +210,99 @@ inline bool looks_complete(const std::filesystem::path &p) {
         return static_cast<bool>(in);
     };
     unsigned char ident[16] = {};
-    if (!read_at(0, ident, sizeof(ident)) || ident[0] != 0x7f || ident[1] != 'E' ||
-        ident[2] != 'L' || ident[3] != 'F') {
-        return true; // not ELF (e.g. Mach-O): nothing to validate
+    if (total < sizeof(ident)) {
+        return true; // smaller than any image header: nothing a validator could refuse
+    }
+    if (!read_at(0, ident, sizeof(ident))) {
+        return false;
+    }
+    const auto be32 = [&](std::uint64_t offset) {
+        std::uint32_t value = 0;
+        return read_at(offset, &value, sizeof(value)) ? value : 0xFFFFFFFFu;
+    };
+    // Mach-O (macOS game/module images): every segment and section payload, and every fat slice,
+    // must lie inside the file. Without this a half-written .pkg twin was published over a working
+    // module on macOS (the PE/ELF branches below returned "nothing to validate").
+    const auto macho_complete = [&]() -> std::optional<bool> {
+        const bool thin64 = ident[0] == 0xCF && ident[1] == 0xFA && ident[2] == 0xED && ident[3] == 0xFE;
+        const bool thin32 = ident[0] == 0xCE && ident[1] == 0xFA && ident[2] == 0xED && ident[3] == 0xFE;
+        const bool fat = (ident[0] == 0xCA && ident[1] == 0xFE && ident[2] == 0xBA && ident[3] == 0xBE) ||
+                         (ident[0] == 0xBE && ident[1] == 0xBA && ident[2] == 0xFE && ident[3] == 0xCA);
+        if (!thin64 && !thin32 && !fat) {
+            return std::nullopt;
+        }
+        if (fat) {
+            const auto count = be32(4);
+            if (count == 0 || count > 32 || 8 + static_cast<std::uint64_t>(count) * 20 > total) {
+                return false;
+            }
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto base = 8 + static_cast<std::uint64_t>(i) * 20;
+                const auto offset = be32(base + 8);
+                const auto size = be32(base + 12);
+                if (offset == 0xFFFFFFFFu || size == 0xFFFFFFFFu || offset > total ||
+                    size > total - offset) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        const std::uint64_t header = thin64 ? 32 : 28;
+        if (header > total) {
+            return false;
+        }
+        const auto ncmds = be32(16);
+        const auto sizeofcmds = be32(20);
+        if (ncmds == 0xFFFFFFFFu || sizeofcmds == 0xFFFFFFFFu ||
+            header + sizeofcmds > total) {
+            return false;
+        }
+        std::uint64_t cursor = header;
+        const auto end = header + sizeofcmds;
+        for (std::uint32_t i = 0; i < ncmds; ++i) {
+            if (cursor + 8 > end) {
+                return false;
+            }
+            const auto cmd = be32(cursor);
+            const auto cmdsize = be32(cursor + 4);
+            if (cmd == 0xFFFFFFFFu || cmdsize < 8 || cursor + cmdsize > end) {
+                return false;
+            }
+            if (thin64 && cmd == 0x19 /* LC_SEGMENT_64 */) {
+                const auto fileoff = static_cast<std::uint64_t>(be32(cursor + 40)) |
+                                     (static_cast<std::uint64_t>(be32(cursor + 44)) << 32);
+                const auto filesize = static_cast<std::uint64_t>(be32(cursor + 48)) |
+                                      (static_cast<std::uint64_t>(be32(cursor + 52)) << 32);
+                const auto nsects = be32(cursor + 64);
+                if (fileoff == 0xFFFFFFFFFFFFFFFFull || filesize == 0xFFFFFFFFFFFFFFFFull ||
+                    fileoff > total || filesize > total - fileoff ||
+                    (nsects != 0 && 72 + static_cast<std::uint64_t>(nsects) * 80 > cmdsize)) {
+                    return false;
+                }
+                for (std::uint32_t k = 0; k < nsects; ++k) {
+                    const auto sect = cursor + 72 + static_cast<std::uint64_t>(k) * 80;
+                    const auto sect_size = static_cast<std::uint64_t>(be32(sect + 40)) |
+                                           (static_cast<std::uint64_t>(be32(sect + 44)) << 32);
+                    const auto sect_off = be32(sect + 48);
+                    if (sect_size == 0xFFFFFFFFFFFFFFFFull || sect_off == 0xFFFFFFFFu) {
+                        return false;
+                    }
+                    // Zerofill sections carry no file bytes (offset 0) but may declare a size.
+                    if (sect_size != 0 && sect_off != 0 &&
+                        (sect_off > total || sect_size > total - sect_off)) {
+                        return false;
+                    }
+                }
+            }
+            cursor += cmdsize;
+        }
+        return true;
+    };
+    if (const auto macho = macho_complete(); macho.has_value()) {
+        return *macho;
+    }
+    if (ident[0] != 0x7f || ident[1] != 'E' || ident[2] != 'L' || ident[3] != 'F') {
+        return true; // not ELF or Mach-O: nothing to validate
     }
     if (ident[4] != 2 /* ELFCLASS64 */ || ident[5] != 1 /* ELFDATA2LSB */) {
         return true; // format we cannot validate here

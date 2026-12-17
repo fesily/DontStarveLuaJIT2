@@ -835,6 +835,20 @@ namespace function_relocation {
                 log_skip("no_train_text");
                 return nullptr;
             }
+            // A train address outside the analysed image is a wild pointer (a
+            // wrong image-base guess on Mach-O shows up here first); reading
+            // the leaf out of it is a guaranteed SIGSEGV.
+            const auto train_addr = static_cast<uintptr_t>(original->address);
+            if (train_addr < train_text.base_address ||
+                train_addr - train_text.base_address >= train_text.size) {
+                if (auto logger = spdlog::get(logger_name)) {
+                    logger->error(
+                            "scan_by_short_body: {} train addr {:#x} outside text [{:#x},{:#x})",
+                            original->name, train_addr, train_text.base_address,
+                            train_text.base_address + train_text.size);
+                }
+                return nullptr;
+            }
             if (limit_address <= target->text.base_address) {
                 log_skip("bad_limit");
                 return nullptr;
@@ -850,6 +864,11 @@ namespace function_relocation {
                 size_t try_sz;
             };
             std::vector<PatTry> tries;
+            if (auto logger = spdlog::get(logger_name)) {
+                logger->info("scan_by_short_body: {} enter addr={:#x} size={} leaf={}",
+                             original->name, static_cast<uintptr_t>(original->address),
+                             original->size, leaf);
+            }
             {
                 const auto *p = reinterpret_cast<const uint8_t *>(original->address);
                 std::string exact;
@@ -886,6 +905,9 @@ namespace function_relocation {
                 }
             }
 
+            if (auto logger = spdlog::get(logger_name)) {
+                logger->info("scan_by_short_body: {} tries={}", original->name, tries.size());
+            }
             for (const auto &tr: tries) {
                 const auto &pattern = tr.pattern;
                 bool any_fixed = false;
@@ -899,6 +921,12 @@ namespace function_relocation {
 
                 MemorySignature train_scan(pattern.c_str(), tr.train_po, false);
                 train_scan.log = false;
+                if (auto logger = spdlog::get(logger_name)) {
+                    logger->info("scan_by_short_body: {} train scan pattern_len={} po={} text=[{:#x},{:#x})",
+                                 original->name, pattern.size(), tr.train_po,
+                                 train_text.base_address,
+                                 train_text.base_address + train_text.size);
+                }
                 train_scan.scan(train_text.base_address, train_text.size);
                 if (train_scan.targets.empty()) continue;
                 const uint64_t train_entry = original->address;
@@ -916,22 +944,43 @@ namespace function_relocation {
 
                 MemorySignature tgt_scan(pattern.c_str(), 0, false);
                 tgt_scan.log = false;
+                if (auto logger = spdlog::get(logger_name)) {
+                    logger->info("scan_by_short_body: {} target scan limit={:#x} text=[{:#x},{:#x})",
+                                 original->name, limit_address, target->text.base_address,
+                                 target->text.base_address + target->text.size);
+                }
                 tgt_scan.scan(limit_address,
                               target->text.size - (limit_address - target->text.base_address));
                 if (tgt_scan.targets.empty()) continue;
 
                 std::unordered_map<uint64_t, uintptr_t> entry_earliest;
+                if (auto logger = spdlog::get(logger_name)) {
+                    logger->info("scan_by_short_body: {} tgt hits={}", original->name,
+                                 tgt_scan.targets.size());
+                }
                 for (auto m: tgt_scan.targets) {
                     if (m < limit_address) continue;
                     const uint64_t e = target->function_table.containing(m);
+                    if (auto logger = spdlog::get(logger_name)) {
+                        logger->info("scan_by_short_body: {} hit {:#x} entry {:#x}",
+                                     original->name, m, e);
+                    }
                     if (e == 0 || e < limit_address) continue;
                     bool claimed = false;
+                    if (auto logger = spdlog::get(logger_name)) {
+                        logger->info("scan_by_short_body: {} claimed scan n={}",
+                                     original->name, target->known_functions.size());
+                    }
                     for (const auto &[name, fn]: target->known_functions) {
                         (void) name;
                         if (fn && fn->address == e) {
                             claimed = true;
                             break;
                         }
+                    }
+                    if (auto logger = spdlog::get(logger_name)) {
+                        logger->info("scan_by_short_body: {} claimed done={}", original->name,
+                                     claimed);
                     }
                     if (claimed) continue;
                     auto it = entry_earliest.find(e);
@@ -951,8 +1000,17 @@ namespace function_relocation {
                     int ties = 0;
                     for (const auto &[e, m]: entry_earliest) {
                         auto *fn = target->find_function(e);
+                        if (auto logger = spdlog::get(logger_name)) {
+                            logger->info("scan_by_short_body: {} cand entry {:#x} fn={} size={}",
+                                         original->name, e, fn != nullptr,
+                                         fn ? fn->size : 0);
+                        }
                         if (!fn || fn->size == 0) continue;
                         const size_t tgt_leaf = effective_leaf_size(*fn);
+                        if (auto logger = spdlog::get(logger_name)) {
+                            logger->info("scan_by_short_body: {} cand leaf={}", original->name,
+                                         tgt_leaf);
+                        }
                         if (tgt_leaf == 0) continue;
                         const int diff = std::abs(static_cast<int>(tgt_leaf) -
                                                   static_cast<int>(leaf));
@@ -1079,6 +1137,10 @@ namespace function_relocation {
                 };
 
                 for (size_t len = 12; len >= 6; --len) {
+                    // A body shorter than the needle gives `n - len + 1` a
+                    // negative value in size_t — the off loop then runs ~2^64
+                    // times and reads off the end of the mapping (SIGSEGV).
+                    if (len > n) continue;
                     // Prefer mid/late needles over shared prologues.
                     for (size_t off = n - len + 1; off-- > 0; ) {
                         size_t nonzero = 0;

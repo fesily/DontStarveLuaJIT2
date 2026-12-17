@@ -213,8 +213,16 @@ TEST_CASE("test_plugin_path/configure_dll_search_idempotent") {
     // so it must hold the roots the caller got a module from: <mod>/deps (canonical)
     // and the plugins root itself. plugins/deps does not exist here -> not listed.
     auto roots = plugin_dll_search_roots();
+    // The registry stores weakly_canonical paths; macOS resolves /var -> /private/var, so compare
+    // canonical forms instead of the raw temp spelling.
+    auto canon = [](const fs::path &p) {
+        std::error_code ec;
+        const auto c = fs::weakly_canonical(p, ec);
+        return ec ? p : c;
+    };
     auto has = [&](const fs::path &p) {
-        return std::find(roots.begin(), roots.end(), p) != roots.end();
+        const auto want = canon(p);
+        return std::any_of(roots.begin(), roots.end(), [&](const fs::path &r) { return r == want; });
     };
     REQUIRE(has(mod / "deps"));
     REQUIRE(has(plugins));
