@@ -3241,13 +3241,26 @@ struct ControlMapper {
     cGame* pGame; // str x1,[x0,#0x60] (param_2 cGame*); retypeJ-B
 };
 
-struct cConsoleInput {
-    uint8_t base[288]; // 0x00961f70: bl 0x00ea6cf0 (cStreamInput ctor); baseline pThread[120] blob is actually Thread base via cStreamInput chain — cStreamInput ctor 0x009a5318 calls Thread::Thread; cStreamInput region, inferred 288 B (NEW_ON_ANDROID)
-    NdkIstream* pStreamIn; // 0x00961f88: str x9,[x19,#0x120] where x9 = &std::__ndk1::cin (GOT 0xf19018); vptr re-store str x8,[x19] @0x00961f8c (cConsoleInput vtable @PTR__cStreamInput_00ecf3a8); retypeK-C
+// 2.3.1: cStreamInput (288 B); ctor @0x9a635c stores cNetworkManager* at +0x118,
+// Main @0x9a65e0, ExecuteQueuedInput @0x9a6688, PushCommand @0x9a651c.
+struct cStreamInput {
+    uint8_t UNKNOWN_0x0[0x118];
+    cNetworkManager* pNetworkManager; // ctor 0x9a635c: str x1(param),[x0,#0x118] (was inside base[288])
     // --- non-virtual member functions (dynsym, addr = Ghidra) ---
-    auto PushCommand(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char> >&); // _ZN13cConsoleInput11PushCommandERNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE @0x96204c
-    auto DoExecuteQueuedCommand(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char> >&); // _ZN13cConsoleInput22DoExecuteQueuedCommandERNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE @0x961f9c
-    auto DoGetLine(char*, int); // _ZN13cConsoleInput9DoGetLineEPci @0x962050
+    auto Main(); // _ZN12cStreamInput4MainEv @0x9a65e0
+    auto ExecuteQueuedInput(); // _ZN12cStreamInput18ExecuteQueuedInputEv @0x9a6688
+    auto PushCommand(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char> >&); // _ZN12cStreamInput11PushCommandERNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE @0x9a651c
+};
+
+// 2.3.1: ctor @0x962124 calls cStreamInput ctor @0x9a635c and stores &std::cin @+0x120;
+// vtable _ZTV13cConsoleInput @0x0ec99d8 (Main slot @+0x20 = cStreamInput::Main).
+struct cConsoleInput {
+    cStreamInput base; // 0x0..0x11f; 288 B
+    NdkIstream* pStreamIn; // 0x120; 2.3.1 ctor @0x962124: str x9,[x19,#0x120] (&std::__ndk1::cin)
+    // --- non-virtual member functions (dynsym, addr = Ghidra) ---
+    auto PushCommand(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char> >&); // _ZN13cConsoleInput11PushCommandERNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE @0x962210
+    auto DoExecuteQueuedCommand(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char> >&); // _ZN13cConsoleInput22DoExecuteQueuedCommandERNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEE @0x962160
+    auto DoGetLine(char*, int); // _ZN13cConsoleInput9DoGetLineEPci @0x962214
 };
 
 // ---------------------------------------------------------------------------
@@ -4778,7 +4791,7 @@ struct cGameBase : cEventListener<SystemEvent> {
     uint8_t bFlag_0x50; // 0x50; ctor 0x761b44 strb wzr
     uint8_t pad_0x51[7]; // 0x51; no write
     uint8_t strName[24]; // 0x58; std::string ctor @0x761b4c (this+0x58 via 0xf8aa40)
-    uint32_t UNKNOWN_0x70; // 0x70; ctor 0x761b90 stur w21,[this+0x88-0x18] proves a 4B member (resized 0x08->0x04)
+    uint32_t nGameIndex; // 0x70; game instance index; ctor 0x761b90 stores param a2 (0=Client0, 1=Client1, 2=Server, 3=CaveServer, 4=Overlay)
     uint8_t pad_0x74[4]; // 0x74; 2.3.1: pad unverified
     GameLibConfig* pGameLibConfig; // 0x78; ctor 0x761b74 low slot x23 (param x4); 2.3.1 added
     cDontStarveSettings* pDontStarveSettings; // 0x80; ctor 0x761b74 high slot x22 (param x5); 2.3.1 added
@@ -7673,7 +7686,7 @@ struct cNetworkManager {
     uint16_t wField_0x29c; // 2.3.1 ctor 0x93c064: strh w8,[x19,#0x29c]
     uint8_t UNKNOWN_0x29e[2]; // pad; 2.3.1: unverified
     void* pObj_0x2a0; // 2.3.1 ctor 0x93c8fc: str x20,[x19,#0x2a0]
-    void* pConfig; // 2.3.1 ctor 0x93c060: str x21,[x19,#0x2a8]
+    cGame* pGame; // 0x2a8; 2.3.1 ctor 0x93c060: str x21(param cGame*),[x19,#0x2a8]; SetGame 0x94ba38 stores cGame*
     void* pCallback_0x2b0; // 2.3.1 ctor 0x93c068: str xzr,[x19,#0x2b0]
     uint16_t wField_0x2b8; // 2.3.1 ctor 0x93c06c: strh w9,[x19,#0x2b8]
     uint8_t UNKNOWN_0x2ba[6]; // pad; 2.3.1: unverified
@@ -7713,7 +7726,7 @@ struct cNetworkManager {
     cStdString str_0x630; // 2.3.1 ctor 0x93c13c: strh wzr,[x19,#0x630]
     cStdString str_0x648; // 2.3.1 ctor 0x93c140: strh wzr,[x19,#0x648]
     Timer Timer_0x660; // 2.3.1 ctor 0x93c0f0: Timer::Timer @0x660
-    uint8_t cConsoleInput_0x670[296]; // 2.3.1 ctor 0x93c148-0x93c154: cConsoleInput ctor @0x670; next string @0x798 (was listenerObj_0x670)
+    cConsoleInput consoleInput; // 0x670; 2.3.1 ctor 0x93c148-0x93c154: cConsoleInput ctor @0x670; 296 B; next string @0x798
     cStdString str_0x798; // 2.3.1 ctor 0x93c16c: str q0,[x8]
     Timer Timer_0x7b0; // 2.3.1 ctor 0x93c160/0x93c170: Timer::Timer @0x7b0
     uint32_t nField_0x7c0; // 2.3.1 ctor 0x93c178: str wzr,[x19,#0x7c0]

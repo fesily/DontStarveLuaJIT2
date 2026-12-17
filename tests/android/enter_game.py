@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Launch DST Android 2.3.1 under Mac.apk and enter gameplay via the engine console.
+
+The fixture preloads a tiny arm64 ELF (fixture_console.cc) through Mac.apk's
+MACAPK_PRELOAD_SO hook, leaving only the Client0 instance reading std::cin.
+All gameplay automation lives in fixture.lua, staged into the game's
+<saves>/motd_images/ KleiFile mount and loaded through the engine stdin console
+with `dofile("dst_android_fixture.lua")`. The script hosts from MainScreen,
+then is reloaded after the engine restarts instance_0, calls LobbyScreen's
+spawn callback directly (Wilson default, no button/panel clicks), closes the
+post-spawn dialog, and reports the HUD screen once ThePlayer exists.
+
+macOS-only; requires a built Mac.apk runtime with guest preload support and a
+warm DST 2.3.1 android-root cache.
+"""
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULT_APK = "~/Downloads/dont-starve-together-mod_2.3.1-an1.com1.apk"
+DEFAULT_ROOT = "~/Library/Application Support/MacApk/com.playdigious.dst/android"
+DEFAULT_RUNTIME = "~/mac.apk/runtime/build/bin/macapk-runtime"
+HERE = os.path.dirname(os.path.abspath(__file__))
+PRELOAD_SRC = os.path.join(HERE, "fixture_console.cc")
+FIXTURE_LUA_SRC = os.path.join(HERE, "fixture.lua")
+FIXTURE_LUA_NAME = "dst_android_fixture.lua"
+FIXTURE_LOAD_CMD = 'dofile("%s")' % FIXTURE_LUA_NAME
+
+
+def find_lld():
+    candidates = [
+        shutil.which("ld.lld"),
+        "/opt/homebrew/opt/llvm@16/bin/ld.lld",
+        "/opt/homebrew/opt/llvm@17/bin/ld.lld",
+        "/opt/homebrew/opt/llvm/bin/ld.lld",
+    ]
+    candidates += sorted(glob.glob("/opt/homebrew/Cellar/llvm@*/bin/ld.lld"))
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    raise SystemExit("ld.lld not found (need an LLVM linker for the arm64 preload ELF)")
+
+
+def build_preload(out_dir):
+    obj = os.path.join(out_dir, "fixture_console.o")
+    so = os.path.join(out_dir, "libfixture_console.so")
+    clangxx = shutil.which("clang++") or "/usr/bin/clang++"
+    subprocess.run(
+        [clangxx, "--target=aarch64-linux-android21", "-std=c++17", "-fPIC", "-O2",
+         "-fno-exceptions", "-fno-rtti", "-w", "-c", PRELOAD_SRC, "-o", obj],
+        check=True,
+    )
+    subprocess.run([find_lld(), "-shared", "-o", so, obj], check=True)
+    return so
+
+
+def stage_fixture_lua(android_root):
+    # The engine's MOTDImageLoader mounts a LocalFileSystem at
+    # <PersistUserStorage>/motd_images/, and console dofile() resolves relative
+    # files through that mount; this is the Android 2.3.1 writable local mount.
+    mount = os.path.join(
+        android_root, "sdcard", "Android", "data", "com.playdigious.dst",
+        "files", "saves", "motd_images",
+    )
+    os.makedirs(mount, exist_ok=True)
+    staged = os.path.join(mount, FIXTURE_LUA_NAME)
+    shutil.copyfile(FIXTURE_LUA_SRC, staged)
+    return staged
+
+
+def read_log(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def wait_for(log_path, pattern, timeout):
+    rx = re.compile(pattern)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = read_log(log_path)
+        if rx.search(text):
+            return text
+        time.sleep(0.25)
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apk", default=os.path.expanduser(DEFAULT_APK))
+    parser.add_argument("--android-root", default=os.path.expanduser(DEFAULT_ROOT))
+    parser.add_argument("--runtime", default=os.path.expanduser(DEFAULT_RUNTIME))
+    parser.add_argument("--log", default="/tmp/dst231_enter_game.log")
+    parser.add_argument("--menu-timeout", type=float, default=45.0)
+    parser.add_argument("--game-timeout", type=float, default=90.0)
+    parser.add_argument("--no-wake", action="store_true",
+                        help="do not run caffeinate -u to wake the display")
+    args = parser.parse_args()
+
+    for label, path in (("APK", args.apk), ("android-root", args.android_root),
+                        ("runtime", args.runtime)):
+        if not os.path.exists(path):
+            raise SystemExit(f"{label} not found: {path}")
+
+    work = tempfile.mkdtemp(prefix="dst-android-fixture-")
+    preload = build_preload(work)
+    staged_lua = stage_fixture_lua(args.android_root)
+    log_path = args.log
+    try:
+        os.unlink(log_path)
+    except OSError:
+        pass
+
+    env = dict(os.environ)
+    for key in ("MACAPK_PRELOAD_SO", "MACAPK_PRELOAD_AFTER"):
+        env.pop(key, None)
+    env["MACAPK_PRELOAD_SO"] = preload
+    env["MACAPK_PRELOAD_AFTER"] = "libDontStarve.so"
+    env["MACAPK_MOUSE_POINTER"] = "0"
+    env["MACAPK_PAUSE_WHEN_HIDDEN"] = "0"
+
+    caffeinate = None
+    if not args.no_wake:
+        caffeinate = subprocess.Popen(
+            ["caffeinate", "-u", "-t", str(int(args.menu_timeout + args.game_timeout + 30))],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        time.sleep(2)
+
+    logf = open(log_path, "wb")
+    proc = subprocess.Popen(
+        [args.runtime, "--apk", args.apk, "--android-root", args.android_root],
+        stdin=subprocess.PIPE, stdout=logf, stderr=subprocess.STDOUT, env=env,
+    )
+    ok = False
+    try:
+        if not wait_for(log_path, r"\[android-fixture\] console vtable hook installed", 15):
+            raise SystemExit("preload hook did not run (MACAPK_PRELOAD_SO unsupported?)")
+        if not wait_for(log_path, r"\[android-fixture\] console PLT hook installed", 15):
+            raise SystemExit("PLT hook failed to install")
+        text = wait_for(log_path, r"\[instance_0\].*\[FrontEnd\] End Fade", args.menu_timeout)
+        if text is None:
+            raise SystemExit("timed out waiting for the frontend")
+        if "THREAD - started 'StreamInput'" not in text:
+            raise SystemExit("console input thread is disabled (console_enabled?)")
+        # "[MOTD] Done Loading." follows MainScreen and means MOTDImageLoader has
+        # mounted <saves>/motd_images/, so console dofile() can find our script.
+        text = wait_for(log_path, r"\[MOTD\] Done Loading\.", args.menu_timeout)
+        if text is None:
+            raise SystemExit("timed out waiting for MainScreen/MOTD mount")
+
+        proc.stdin.write((FIXTURE_LOAD_CMD + "\n").encode())
+        proc.stdin.flush()
+        if not wait_for(log_path, r"\[DST_ANDROID_FIXTURE\]\s+HOSTING", 15):
+            raise SystemExit("fixture.lua did not host from MainScreen; log tail:\n" +
+                             "\n".join(read_log(log_path).splitlines()[-12:]))
+
+        # OnHostButton restarts instance_0's Lua state. Reload fixture.lua via
+        # the console once the restart is logged; repeat until the new Lua
+        # state accepts it (the script guards against duplicate loads).
+        end = time.time() + args.game_timeout
+        reload_started = False
+        result = None
+        while time.time() < end:
+            text = read_log(log_path)
+            if re.search(r"\[DST_ANDROID_FIXTURE\]\s+HOST_RESULT\tfalse", text):
+                raise SystemExit("OnHostButton failed; log tail:\n" +
+                                 "\n".join(text.splitlines()[-12:]))
+            entered = re.search(
+                r"\[DST_ANDROID_FIXTURE\]\s+ENTERED\t([^\t\n]*)", text)
+            if entered:
+                result = entered.group(1)
+                break
+            if not reload_started and "restart called on (lua) instance_0" in text:
+                reload_started = True
+            if reload_started:
+                after_restart = text.split(
+                    "restart called on (lua) instance_0", 1)[1]
+                if not re.search(
+                        r"\[DST_ANDROID_FIXTURE\]\s+LOADED", after_restart):
+                    proc.stdin.write((FIXTURE_LOAD_CMD + "\n").encode())
+                    proc.stdin.flush()
+            time.sleep(0.6)
+        if result is None:
+            raise SystemExit("timed out waiting for fixture ENTERED; log tail:\n" +
+                             "\n".join(read_log(log_path).splitlines()[-16:]))
+
+        text = read_log(log_path)
+        popup = "closed" if re.search(
+            r"\[DST_ANDROID_FIXTURE\]\s+POPUP_CLOSE\ttrue", text) else "not-shown"
+        print("enter-game OK: screen=%s player=spawned popup=%s gameplay=entered"
+              % (result, popup))
+        ok = True
+    finally:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        logf.close()
+        if caffeinate is not None:
+            try:
+                caffeinate.kill()
+            except OSError:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            os.unlink(staged_lua)
+        except OSError:
+            pass
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
