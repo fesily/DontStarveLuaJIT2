@@ -18,8 +18,10 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -101,9 +103,27 @@ TEST_CASE("test_macho_function_discovery/module_path_case_variant") {
                                            : std::toupper(static_cast<unsigned char>(c)));
     }
     REQUIRE_NE(variant, real);
-    function_relocation::ModuleSections resolved{};
-    REQUIRE(function_relocation::get_module_sections(variant.c_str(), resolved));
-    REQUIRE_EQ(resolved.text.base_address, canonical.text.base_address);
+    // A case-sensitive volume (a common development choice) has no such
+    // directory, so the fallback cannot be exercised there; only a
+    // case-insensitive volume can tell the two spellings apart.
+    std::error_code exists_ec;
+    if (std::filesystem::exists(variant, exists_ec)) {
+        function_relocation::ModuleSections resolved{};
+        REQUIRE(function_relocation::get_module_sections(variant.c_str(), resolved));
+        REQUIRE_EQ(resolved.text.base_address, canonical.text.base_address);
+    } else {
+        WARN("case-sensitive volume: case-variant path does not resolve; fallback not exercised");
+    }
+
+    {
+        // A "./binary" launch reports "<dir>/./binary" (what _NSGetExecutablePath hands back),
+        // which must still name the same loaded module.
+        const auto dotted = real.substr(0, slash + 1) + "./" + real.substr(slash + 1);
+        REQUIRE_NE(dotted, real);
+        function_relocation::ModuleSections normalised{};
+        REQUIRE(function_relocation::get_module_sections(dotted.c_str(), normalised));
+        REQUIRE_EQ(normalised.text.base_address, canonical.text.base_address);
+    }
 
     // Looseness must stay bounded: a path that names no loaded module still fails.
     function_relocation::ModuleSections absent{};

@@ -3,6 +3,7 @@
 #include "config/path/ModFolderAliases.hpp"
 #include "core/PackagedModule.hpp"
 #include "util/PathText.hpp"
+#include "util/DarwinCmdline.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -32,6 +33,9 @@
 #endif
 #if !defined(_WIN32)
 #  include <dlfcn.h>
+#endif
+#if defined(__APPLE__)
+#  include <mach-o/dyld.h>
 #endif
 
 
@@ -105,12 +109,23 @@ fs::path production_exe_path() {
     return fs::path(buf);
 #else
     char buf[PATH_MAX];
+#if defined(__APPLE__)
+    // No /proc on Darwin; without this the stub cannot derive the game root,
+    // i.e. neither the resolve pin nor the mod scan would ever be found.
+    uint32_t size = static_cast<uint32_t>(sizeof(buf));
+    if (_NSGetExecutablePath(buf, &size) != 0) {
+        return {};
+    }
+#else
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n <= 0) {
         return {};
     }
     buf[n] = '\0';
-    return fs::path(buf);
+#endif
+    // A launcher may hand dyld a "./binary" form; without normalizing it the
+    // game root below would be the executable's own directory.
+    return fs::path(buf).lexically_normal();
 #endif
 }
 
@@ -132,6 +147,9 @@ std::vector<std::string> production_cmdline_tokens() {
         cmds.push_back(ds::util::path_to_utf8(fs::path(argv[i])));
     }
     LocalFree(argv);
+#elif defined(__APPLE__)
+    // No /proc on Darwin; the stub derives -ugc_directory and the mod root from here.
+    return ds::util::darwin_cmdline_tokens();
 #else
     std::ifstream file("/proc/self/cmdline");
     std::string token;
@@ -183,6 +201,20 @@ fs::path marker_path() {
 }
 
 fs::path boot_log_file_path() {
+#if defined(__APPLE__)
+    // The boot log must not live inside the .app: codesign seals every file
+    // under Contents/, and this file is rewritten on every launch, so the
+    // bundle would fail `codesign --verify` from the first run on. The marker
+    // (written by the installer, before signing) stays in data/unsafedata.
+    if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+        const auto dir = fs::path{home} / "Library" / "Logs" / "DontStarveLuaJIT";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        if (!ec) {
+            return dir / kBootLogFileName;
+        }
+    }
+#endif
     const auto dir = bootstrap_data_dir();
     return dir.empty() ? fs::path{} : dir / kBootLogFileName;
 }
@@ -280,12 +312,18 @@ fs::path workshop_content_base() {
         return ds::util::path_from_utf8(custom) / "content" / "322330";
     }
 
-    const auto exe = current_exe_dir();
-    if (exe.empty()) {
+    const auto root = current_game_root();
+    if (root.empty()) {
         return {};
     }
-    // .../steamapps/common/<game>/bin64 → .../steamapps/workshop/content/322330
-    const auto steamapps = exe.parent_path().parent_path().parent_path();
+    // .../steamapps/common/<game> → .../steamapps/workshop/content/322330
+    auto steamapps = root.parent_path().parent_path();
+    // macOS: the game root is the bundle's Contents, two levels below <game>.
+    // Keyed on the layout (not the host) so tests can model either shape.
+    std::error_code ec;
+    if (root.filename() == "Contents" && fs::is_directory(root / "MacOS", ec)) {
+        steamapps = steamapps.parent_path().parent_path();
+    }
     if (steamapps.empty()) {
         return {};
     }

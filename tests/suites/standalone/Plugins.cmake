@@ -286,6 +286,21 @@ target_compile_features(test_plugin_path PRIVATE cxx_std_23)
 target_compile_definitions(test_plugin_path PRIVATE DS_PLUGIN_HOST_STATIC)
 ds_add_test(offline_plugins plugin_path COMMAND test_plugin_path)
 
+# The injector reads -key=value options from the process argv; Darwin has no
+# /proc, and an empty list made every such option silently fall back (the client
+# harness passed -force_enable_mods=... and no mod was ever loaded).
+add_executable(test_host_cmdline
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_host_cmdline.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/util/platform.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp)
+target_include_directories(test_host_cmdline PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+    ${FRIDA_GUM_INCLUDE_DIR})
+target_compile_features(test_host_cmdline PRIVATE cxx_std_23)
+target_compile_definitions(test_host_cmdline PRIVATE DS_PLUGIN_HOST_STATIC)
+target_link_libraries(test_host_cmdline PRIVATE ds_test_doctest Frida::Gum ${CMAKE_DL_LIBS})
+ds_add_test(offline_plugins host_cmdline COMMAND test_host_cmdline --ds-cmdline-probe=ok)
+
 add_executable(test_signature_mod_root
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_signature_mod_root.cpp)
 target_include_directories(test_signature_mod_root PRIVATE
@@ -301,8 +316,16 @@ if (TARGET ds_signature)
     target_include_directories(test_signature_json_format PRIVATE
         ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/signature_load)
     target_compile_features(test_signature_json_format PRIVATE cxx_std_23)
+    # SignatureScan.cpp (pulled from ds_signature_provider) calls into FunctionRelocation;
+    # ds_signature deliberately does not PUBLIC-link it. Prefer the static library, like the
+    # other relocation tests, so the test binary carries no runtime dylib dependency.
     target_link_libraries(test_signature_json_format PRIVATE
         ds_signature nlohmann_json::nlohmann_json spdlog::spdlog)
+    if (TARGET function_relocation_static)
+        target_link_libraries(test_signature_json_format PRIVATE function_relocation_static)
+    elseif (TARGET function_relocation)
+        target_link_libraries(test_signature_json_format PRIVATE function_relocation)
+    endif()
     if (TARGET Frida::Gum)
         target_link_libraries(test_signature_json_format PRIVATE Frida::Gum)
     endif()

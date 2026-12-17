@@ -1,6 +1,7 @@
 #include "GamePaths.hpp"
 
 #include "PathText.hpp"
+#include "util/DarwinCmdline.hpp"
 
 #include <array>
 #include <cstdint>
@@ -83,6 +84,11 @@ std::vector<std::string> utf8_command_line() {
         out.push_back(path_to_utf8(std::filesystem::path(argv[i])));
     }
     LocalFree(argv);
+#elif defined(__APPLE__)
+    // No /proc on Darwin; see util/DarwinCmdline.hpp.
+    for (auto &token: ds::util::darwin_cmdline_tokens()) {
+        out.push_back(std::move(token));
+    }
 #else
     std::ifstream file("/proc/self/cmdline", std::ios::binary);
     std::string token;

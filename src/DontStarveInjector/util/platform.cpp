@@ -10,11 +10,15 @@
 #include <dlfcn.h>
 
 #endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 #include <filesystem>
 #include <vector>
 #include <string>
 #include "platform.hpp"
+#include "util/DarwinCmdline.hpp"
 #include "core/PluginPath.hpp"
 #include "util/PathText.hpp"
 
@@ -29,9 +33,20 @@ std::filesystem::path getExePath() {
         return std::filesystem::path{std::wstring{path, len}};
 #else
         char path[1024];
+#if defined(__APPLE__)
+        // Darwin has no /proc; the 1024-byte buffer is the documented ceiling
+        // for _NSGetExecutablePath short of a two-pass retry.
+        uint32_t size = static_cast<uint32_t>(sizeof(path));
+        if (_NSGetExecutablePath(path, &size) != 0) {
+            return std::filesystem::path{};
+        }
+        path[sizeof(path) - 1] = 0;
+        return std::filesystem::path{path};
+#else
         ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
         path[len == -1 ? 0 : len] = 0;
         return std::filesystem::path{path};
+#endif
 #endif
     }();
     return p;
@@ -336,19 +351,25 @@ std::string get_cmd(uintptr_t pid) {
     else {
         return GetCommandLineByPid(pid);
     }
+#elif defined(__APPLE__)
+    // No /proc on Darwin; see util/DarwinCmdline.hpp. No static cache: it used to
+    // be built once and then answer for every later pid, including other processes.
+    std::string cmd;
+    for (const auto &token: ds::util::darwin_cmdline_tokens(static_cast<int>(pid))) {
+        if (!cmd.empty()) cmd.push_back(' ');
+        cmd += token;
+    }
+    return cmd;
 #else
     auto param = pid == 0 ? std::string("/proc/self/cmdline") : "/proc/" + std::to_string(pid) + "/cmdline";
-    static auto cmd = [](const char* p) {
-        std::ifstream file(p);
-        std::string cmd;
-        std::string cmdline;
-        while (std::getline(file, cmdline, '\0')) {
-            cmd += cmdline + " ";
-        }
-        cmd.pop_back();
-        return cmd;
-    }(param.c_str());
-    return cmd.c_str();
+    std::ifstream file(param.c_str());
+    std::string cmd;
+    std::string cmdline;
+    while (std::getline(file, cmdline, '\0')) {
+        cmd += cmdline + " ";
+    }
+    if (!cmd.empty()) cmd.pop_back();
+    return cmd;
 #endif
 }
 
@@ -364,6 +385,8 @@ std::vector<std::string> get_cmds(uintptr_t pid) {
         }
     }
     return cmds;
+#elif defined(__APPLE__)
+    return ds::util::darwin_cmdline_tokens(static_cast<int>(pid));
 #else
     auto param = pid == 0 ? std::string("/proc/self/cmdline") : "/proc/" + std::to_string(pid) + "/cmdline";
     std::ifstream file(param.c_str());

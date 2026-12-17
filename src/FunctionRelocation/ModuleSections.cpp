@@ -97,6 +97,11 @@ namespace function_relocation {
         // Comparing literally then rejects a path naming the very module we are looking for --
         // which surfaces much later as "cannot resolve the module's __text". Match loosely on
         // Apple only; elsewhere an exact or suffix hit stays the rule.
+        // The same class of mismatch also shows up as a non-normalised spelling: a
+        // process started as "./binary" reports "<dir>/./binary" through
+        // _NSGetExecutablePath, which matches no module path and fails closed with
+        // "cannot resolve the module's __text". Normalise once before comparing.
+        const std::string requested = std::filesystem::path{path}.lexically_normal().string();
         const auto same = [](const char *a, const char *b) {
             if (strcmp(a, b) == 0 || std::string_view{a}.ends_with(b)) {
                 return true;
@@ -111,7 +116,7 @@ namespace function_relocation {
         };
         GumModule *out_details = nullptr;
         auto fn = [&](GumModule *module) -> gboolean {
-            if (same(gum_module_get_path(module), path)) {
+            if (same(gum_module_get_path(module), requested.c_str())) {
                 out_details = module;
                 return FALSE;
             }
