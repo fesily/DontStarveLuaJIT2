@@ -7,7 +7,14 @@ local function log(...)
     print(LOG_PREFIX, ...)
 end
 
-local auto_spawn_character = _G.os.getenv("STRESS_CHARACTER") or GetModConfigData("auto_spawn_character") or "wilson"
+-- Launch parameters come from the harness-generated test_params.lua: the engine's os table
+-- has no getenv (engine parity), so a mod cannot read the process environment.
+local params = {}
+if _G.pcall(modimport, "test_params") then
+    params = env.TEST_PARAMS or {}
+end
+
+local auto_spawn_character = params["STRESS_CHARACTER"] or GetModConfigData("auto_spawn_character") or "wilson"
 local auto_spawn_delay = GetModConfigData("auto_spawn_delay") or 1
 
 local DST_CHARACTERS = {
@@ -20,6 +27,10 @@ local function pick_character()
         return DST_CHARACTERS[math.random(#DST_CHARACTERS)]
     end
     return auto_spawn_character
+end
+
+local function host_mode()
+    return params["LC_HOST_MODE"] == "1"
 end
 
 local function send_spawn_request()
@@ -52,9 +63,9 @@ local auto_connect_done = false
 
 local LAN_SEARCH_INTERVAL = 1
 local LAN_SEARCH_TIMEOUT  = 30
-local LAN_SEARCH_OFFLINE = _G.os.getenv("STRESS_LAN_OFFLINE") == "1"
-local DIRECT_CONNECT_IP = _G.os.getenv("STRESS_CONNECT_IP")
-local DIRECT_CONNECT_PORT = _G.tonumber(_G.os.getenv("STRESS_CONNECT_PORT")) or 10999
+local LAN_SEARCH_OFFLINE = params["STRESS_LAN_OFFLINE"] == "1"
+local DIRECT_CONNECT_IP = params["STRESS_CONNECT_IP"]
+local DIRECT_CONNECT_PORT = _G.tonumber(params["STRESS_CONNECT_PORT"]) or 10999
 
 local function try_auto_connect(screen_inst)
     if auto_connect_done then return end
@@ -66,7 +77,7 @@ local function try_auto_connect(screen_inst)
         _G.TheNet:NotifyAuthenticationFailure()
         _G.TheFrontEnd:SetOfflineMode(true)
     end
-    if _G.os.getenv("STRESS_SKIP_MOD_WARNING") == "1" and _G.Profile then
+    if params["STRESS_SKIP_MOD_WARNING"] == "1" and _G.Profile then
         -- Fresh benchmark profiles must not wait for the server-mod warning.
         _G.Profile.ShouldWarnModsEnabled = function() return false end
     end
@@ -117,6 +128,9 @@ local function try_auto_connect(screen_inst)
 end
 
 AddClassPostConstruct("screens/redux/mainscreen", function(self)
+    if host_mode() then
+        return
+    end
     if LAN_SEARCH_OFFLINE then
         -- A saved AutoLogin preference otherwise starts an online login at
         -- the same time as our search and resets the offline network state.
@@ -135,47 +149,68 @@ end)
 ------------------------------------------------------------------------
 -- Part 2: Auto-spawn after connecting to the server
 --
--- Override mainfunctions.lua:2027 ResumeRequestLoadComplete
+-- Keep the vanilla ResumeRequestLoadComplete (it pushes the character-select
+-- LobbyScreen) and auto-pick from that lobby: the spawn request is only sent
+-- from the pick path (Fade -> PopScreen -> SendSpawnRequestToServer).
 -- success=true: existing session → call original (auto-rejoin)
--- success=false: new player → skip LobbyScreen, send spawn request
+-- success=false: new player → call original, then pick automatically
 ------------------------------------------------------------------------
 
 local original_ResumeRequestLoadComplete = nil
-local spawn_pending = false
 
+-- Vanilla ResumeRequestLoadComplete(false) pushes LobbyScreen and lets the
+-- player pick a character; the spawn request is only sent from that pick
+-- path (mainfunctions.lua: Fade(FADE_OUT, 1, doSpawn) -> PopScreen ->
+-- SendSpawnRequestToServer). Sending it straight from this hook leaves the
+-- client on the loading widget forever, so keep the vanilla body and
+-- auto-pick from the lobby screen instead.
 local function hooked_ResumeRequestLoadComplete(success)
     if success then
         log("Existing session detected, auto-rejoining")
-        if original_ResumeRequestLoadComplete then
-            original_ResumeRequestLoadComplete(success)
-        end
-        return
-    end
-
-    log("New player session, auto-spawning in " .. auto_spawn_delay .. "s")
-    _G.TheNet:DeleteUserSession(_G.TheNet:GetUserID())
-
-    if spawn_pending then
-        return
-    end
-    spawn_pending = true
-
-    if auto_spawn_delay > 0 then
-        _G.TheWorld:DoTaskInTime(auto_spawn_delay, function()
-            spawn_pending = false
-            send_spawn_request()
-        end)
     else
-        spawn_pending = false
-        send_spawn_request()
+        log("New player session, auto-spawning in " .. auto_spawn_delay .. "s")
+        _G.TheNet:DeleteUserSession(_G.TheNet:GetUserID())
+    end
+
+    if original_ResumeRequestLoadComplete then
+        original_ResumeRequestLoadComplete(success)
     end
 end
 
 AddGamePostInit(function()
     log("Initializing: character=" .. auto_spawn_character .. ", delay=" .. auto_spawn_delay .. "s")
+    -- Host mode: plugin_lc_probe owns the resume hook and the lobby pick.
+    if host_mode() then
+        log("Host mode: leaving the resume hook to plugin_lc_probe")
+        return
+    end
     original_ResumeRequestLoadComplete = _G.rawget(_G, "ResumeRequestLoadComplete")
     _G.rawset(_G, "ResumeRequestLoadComplete", hooked_ResumeRequestLoadComplete)
     log("ResumeRequestLoadComplete hooked")
+end)
+
+AddClassPostConstruct("screens/redux/lobbyscreen", function(self)
+    local G = _G
+    if host_mode() then
+        return
+    end
+    log("LobbyScreen constructed")
+    if G.rawget(G, "__lc_auto_pick_scheduled") then
+        return
+    end
+    G.rawset(G, "__lc_auto_pick_scheduled", true)
+
+    self.inst:DoStaticTaskInTime(auto_spawn_delay, function()
+        if G.rawget(G, "__lc_auto_pick_sent") then
+            return
+        end
+        G.rawset(G, "__lc_auto_pick_sent", true)
+        log("Picking character from the lobby")
+        G.TheFrontEnd:Fade(G.FADE_OUT, 1, function()
+            G.TheFrontEnd:PopScreen()
+            send_spawn_request()
+        end, nil, nil, "white")
+    end)
 end)
 
 ------------------------------------------------------------------------

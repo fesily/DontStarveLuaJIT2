@@ -20,6 +20,11 @@
 #include "lualib.h"
 
 
+/*
+** LUA_KLEI_LIBSANDBOX gates the registrations in syslib[] below, never these helpers: leaving
+** their bodies compiled keeps this translation unit identical to the build the reference
+** lua51.dll -- and therefore the signature DB -- was trained from.
+*/
 static int os_pushresult (lua_State *L, int i, const char *filename) {
   int en = errno;  /* calls to Lua API may change this value */
   if (i) {
@@ -221,14 +226,18 @@ static const luaL_Reg syslib[] = {
   {"clock",     os_clock},
   {"date",      os_date},
   {"difftime",  os_difftime},
-  //{"execute",   os_execute},
-  //{"exit",      os_exit},
-  //{"getenv",    os_getenv},
-  //{"remove",    os_remove},
-  //{"rename",    os_rename},
-  //{"setlocale", os_setlocale},
+#if !LUA_KLEI_LIBSANDBOX
+  {"execute",   os_execute},
+  {"exit",      os_exit},
+  {"getenv",    os_getenv},
+  {"remove",    os_remove},
+  {"rename",    os_rename},
+  {"setlocale", os_setlocale},
+#endif
   {"time",      os_time},
-  //{"tmpname",   os_tmpname},
+#if !LUA_KLEI_LIBSANDBOX
+  {"tmpname",   os_tmpname},
+#endif
   {NULL, NULL}
 };
 

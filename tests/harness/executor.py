@@ -7,7 +7,12 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Callable, Iterator
 
-from harness.cluster import DEFAULT_SERVER_PORT, remove_persist_tree, write_offline_cluster
+from harness.cluster import (
+    DEFAULT_SERVER_PORT,
+    remove_persist_tree,
+    write_modoverrides,
+    write_offline_cluster,
+)
 from harness.game_dir import find_server_exe, resolve_game_dir
 from harness.inject_env import stage_inject_shell
 from harness.launch import SHUTDOWN_TIMEOUT, DedicatedProc
@@ -28,16 +33,28 @@ class DedicatedExecutor:
     """Own a work tree, test mods and successive boots of a single shard."""
 
     def __init__(
-        self, game_dir: Path, work_dir: Path, cluster: str, shard: str, cleanup: ExitStack
+        self, game_dir: Path, work_dir: Path, cluster: str, shard: str, cleanup: ExitStack,
+        *, server_port: int | None = None, pause_when_empty: bool = True,
+        enabled_mods: tuple[str, ...] = (), stage_shell: bool = True,
+        mod_options: dict[str, dict[str, object]] | None = None,
     ) -> None:
         self.game_dir = game_dir
         self.work_dir = work_dir
         self.persist_root = work_dir / "persist"
         self.cluster = cluster
         self.shard = shard
-        server_port = free_udp_port(DEFAULT_SERVER_PORT)
-        self.shard_log = write_offline_cluster(self.persist_root, cluster, shard, server_port)
+        if server_port is None:
+            server_port = free_udp_port(DEFAULT_SERVER_PORT)
+        self.server_port = server_port
+        self.shard_log = write_offline_cluster(
+            self.persist_root, cluster, shard, server_port,
+            pause_when_empty=pause_when_empty,
+        )
+        if enabled_mods:
+            write_modoverrides(
+                self.persist_root, cluster, enabled_mods, options=mod_options)
         self._cleanup = cleanup
+        self._stage_shell = stage_shell
         self._staged = False
         self._running = False
 
@@ -52,11 +69,14 @@ class DedicatedExecutor:
         extra_env: dict | None = None,
         extra_args: list[str] | None = None,
         shutdown_timeout: float = SHUTDOWN_TIMEOUT,
+        shutdown_graceful: str | None = "c_shutdown(true)",
+        on_observe: Callable | None = None,
     ) -> Iterator[DedicatedProc]:
         if self._running:
             raise RuntimeError("the dedicated shard already has an active launch")
         if not self._staged:
-            if not stage_inject_shell(self.game_dir, restore=self._cleanup):
+            if self._stage_shell and not stage_inject_shell(
+                    self.game_dir, restore=self._cleanup):
                 raise _InjectorSetupFailed("injector shell/real module missing (game is present)")
             self._staged = True
 
@@ -68,11 +88,12 @@ class DedicatedExecutor:
             proc.start(
                 self.game_dir, self.persist_root, self.cluster, self.shard,
                 force_mods=force_mods, extra_env=extra_env, extra_args=extra_args,
+                on_observe=on_observe,
             )
             yield proc
         finally:
             try:
-                proc.stop(timeout=shutdown_timeout)
+                proc.stop(timeout=shutdown_timeout, graceful_lua=shutdown_graceful)
             finally:
                 self._running = False
 
@@ -80,8 +101,17 @@ class DedicatedExecutor:
 @contextmanager
 def dedicated_executor(
     cluster: str, *, shard: str = "Master", game_dir: Path | str | None = None,
+    work_dir: Path | str | None = None, server_port: int | None = None,
+    pause_when_empty: bool = True, enabled_mods: tuple[str, ...] = (),
+    stage_shell: bool = True,
+    mod_options: dict[str, dict[str, object]] | None = None,
 ) -> Iterator[DedicatedExecutor]:
-    """Prepare an isolated shard. Keep its saves available between server boots."""
+    """Prepare an isolated shard. Keep its saves available between server boots.
+
+    A caller-supplied ``work_dir`` is never removed here; its owner controls
+    lifetime and preservation. Without one, a temporary tree is created and
+    removed on exit.
+    """
     game_dir = Path(game_dir).resolve() if game_dir is not None else resolve_game_dir()
     exe = find_server_exe(game_dir) if game_dir is not None else None
     if game_dir is None or exe is None:
@@ -91,9 +121,18 @@ def dedicated_executor(
     print(f"[harness] server_exe={exe}")
 
     with ExitStack() as cleanup:
-        work_dir = Path(mkdtemp(prefix="ds_harness_"))
-        cleanup.callback(remove_persist_tree, work_dir)
-        yield DedicatedExecutor(game_dir, work_dir, cluster, shard, cleanup)
+        if work_dir is None:
+            owned = Path(mkdtemp(prefix="ds_harness_"))
+            cleanup.callback(remove_persist_tree, owned)
+        else:
+            owned = Path(work_dir)
+            owned.mkdir(parents=True, exist_ok=True)
+        yield DedicatedExecutor(
+            game_dir, owned, cluster, shard, cleanup,
+            server_port=server_port, pause_when_empty=pause_when_empty,
+            enabled_mods=enabled_mods, stage_shell=stage_shell,
+            mod_options=mod_options,
+        )
 
 
 def run_dedicated_case(case: Callable[..., int], *args: object) -> int:

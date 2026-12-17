@@ -11,6 +11,7 @@
 #include <spdlog/fmt/std.h>
 #include <spdlog/spdlog.h>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -119,16 +120,6 @@ std::filesystem::path GetPersistentStorageRootDir(std::string_view persist_root)
     return resolved_root;
 }
 
-void add_path_candidate(std::vector<std::filesystem::path> &candidates,
-                        const std::filesystem::path &candidate) {
-    if (candidate.empty()) {
-        return;
-    }
-    if (std::find(candidates.begin(), candidates.end(), candidate) == candidates.end()) {
-        candidates.push_back(candidate);
-    }
-}
-
 } // namespace
 
 std::filesystem::path GetModConfigDataFileName(std::string_view modname) {
@@ -177,42 +168,6 @@ GameInfo GetServerGameInfo() {
     return game_info;
 }
 
-std::vector<std::filesystem::path>
-GetServerModOverridesPaths(const GameInfo &game_info,
-                           const std::optional<std::string> &ownerdir_hint) {
-    std::vector<std::filesystem::path> candidates;
-    const auto persist_root = GetPersistentStorageRootDir(game_info.persist_root);
-    if (persist_root.empty()) {
-        return candidates;
-    }
-    const auto config_root = persist_root / game_info.config_dir;
-    const auto shard_suffix =
-        game_info.cluster_name / game_info.shared_name / "modoverrides.lua";
-
-    if (ownerdir_hint && !ownerdir_hint->empty()) {
-        add_path_candidate(candidates, config_root / util::path_from_utf8(*ownerdir_hint) /
-                                          shard_suffix);
-    }
-
-    std::error_code ec;
-    if (std::filesystem::exists(config_root, ec) && std::filesystem::is_directory(config_root, ec)) {
-        // Owner dir names come from the save root: the scan compares path
-        // components and never narrows them, so a folder the ANSI code page
-        // cannot represent cannot throw here.
-        std::string scan_stop_reason;
-        for (const auto &ownerdir :
-             list_owner_dirs(config_root, game_info.cluster_name, &scan_stop_reason)) {
-            add_path_candidate(candidates, ownerdir / shard_suffix);
-        }
-        if (!scan_stop_reason.empty()) {
-            spdlog::warn("owner dir scan under {} stopped: {}", config_root,
-                         scan_stop_reason);
-        }
-    }
-    add_path_candidate(candidates, config_root / shard_suffix);
-    return candidates;
-}
-
 bool is_supported_lua_vm_type(std::string_view value) {
     return value == "jit"sv || value == "game"sv || value == "lua51"sv || value == "51"sv ||
            value == "5.1"sv || value == "jit_gen"sv || value == "_51"sv;
@@ -238,7 +193,7 @@ bool is_account_component(const std::filesystem::path &component) {
 
 } // namespace
 
-std::filesystem::path GetServerModOverridesForAdmission(
+std::filesystem::path GetServerModOverridesPath(
     const GameInfo &game_info, const std::optional<std::string> &ownerdir_hint,
     std::string *reason) {
     if (reason != nullptr) {
@@ -265,6 +220,10 @@ std::filesystem::path GetServerModOverridesForAdmission(
         if (is_file(candidate)) {
             return candidate;
         }
+        if (reason != nullptr) {
+            *reason = "not_found";
+        }
+        return {};
     }
     // Standard shard path first: an un-owned dedicated server writes here and
     // must not be shadowed by a client's numeric account directory.
@@ -330,6 +289,18 @@ std::filesystem::path GetClientSaveDirForOwner(std::string_view owner) {
         return {};
     }
     return GetClientSaveDirForAccount(account_id);
+}
+
+ProcessSaveSelection ResolveProcessSaveSelection(bool is_client, std::uint32_t steam_account_id,
+                                                 std::string_view explicit_ownerdir) {
+    ProcessSaveSelection selection;
+    if (!is_client && !explicit_ownerdir.empty()) {
+        selection.ownerdir_hint = std::string{explicit_ownerdir};
+    }
+    selection.client_save = selection.ownerdir_hint
+        ? GetClientSaveDirForOwner(*selection.ownerdir_hint)
+        : GetClientSaveDirForAccount(steam_account_id);
+    return selection;
 }
 
 } // namespace ds::config::path

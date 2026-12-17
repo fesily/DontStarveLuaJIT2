@@ -8,7 +8,9 @@ if G.rawget(G, "WORLDGEN_MAIN") == nil then
     return
 end
 
-local getenv = G.os.getenv
+-- Plugin environments get the surface's os copy, which keeps getenv on both VMs;
+-- GLOBAL.os is the engine table (no getenv) and is shared with mods.
+local getenv = os.getenv
 local seed = G.tonumber(getenv("DS_PERF_SEED"))
 G.assert(seed, "DS_PERF_SEED is required")
 G.rawset(G, "SEED", seed)

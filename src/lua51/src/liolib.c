@@ -255,10 +255,15 @@ static int io_open (lua_State *L) {
   return (*pf == NULL) ? pushresult(L, 0, filename) : 1;
 }
 
-#if 0
+#if !LUA_KLEI_LIBSANDBOX
 /*
-** this function has a separated environment, which defines the
-** correct __close for 'popen' files
+** popen and tmpfile are the two io entries the shipped engine deletes (its io table is the
+** stock eleven minus these two), so they are the only definitions the sandbox gates. The
+** 'popen' fenv step in luaopen_io stays compiled: the engine keeps the same dead residual,
+** and with the entry unregistered it is a no-op.
+**
+** This function has a separated environment, which defines the
+** correct __close for 'popen' files.
 */
 static int io_popen (lua_State *L) {
   const char *filename = luaL_checkstring(L, 1);
@@ -269,11 +274,13 @@ static int io_popen (lua_State *L) {
 }
 #endif
 
+#if !LUA_KLEI_LIBSANDBOX
 static int io_tmpfile (lua_State *L) {
   FILE **pf = newfile(L);
   *pf = tmpfile();
   return (*pf == NULL) ? pushresult(L, 0, NULL) : 1;
 }
+#endif
 
 
 static FILE *getiofile (lua_State *L, int findex) {
@@ -580,9 +587,13 @@ static const luaL_Reg iolib[] = {
   {"lines", io_lines},
   {"open", io_open},
   {"output", io_output},
-  //{"popen", io_popen},
+#if !LUA_KLEI_LIBSANDBOX
+  {"popen", io_popen},
+#endif
   {"read", io_read},
+#if !LUA_KLEI_LIBSANDBOX
   {"tmpfile", io_tmpfile},
+#endif
   {"type", io_type},
   {"write", io_write},
   {NULL, NULL}
@@ -643,6 +654,8 @@ LUALIB_API int luaopen_io (lua_State *L) {
   createstdfile(L, stdout, IO_OUTPUT, "stdout");
   createstdfile(L, stderr, 0, "stderr");
   lua_pop(L, 1);  /* pop environment for default files */
+  /* With popen unregistered this leaves the field nil and lua_setfenv refuses it: a no-op, the
+  ** same dead residual the shipped engine carries. */
   lua_getfield(L, -1, "popen");
   newfenv(L, io_pclose);  /* create environment for 'popen' */
   lua_setfenv(L, -2);  /* set fenv for 'popen' */

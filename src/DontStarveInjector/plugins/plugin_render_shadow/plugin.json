@@ -2,11 +2,9 @@
   "id": "render.shadow",
   "native": {
     "entry": "plugin_render_shadow",
-    "enabled_by": "EnableShadowNative",
+    "enabled_by": "EnableShadowNative_force",
     "requires": ["DS_LUAJIT_get_render_backend_name"],
     "provides": [
-      { "id": "DS_LUAJIT_shadow_set_enabled", "expose_to_lua": true },
-      { "id": "DS_LUAJIT_shadow_set_ellipse", "expose_to_lua": true },
       { "id": "DS_LUAJIT_shadow_set_world", "expose_to_lua": true },
       { "id": "DS_LUAJIT_shadow_set_length_boost", "expose_to_lua": true },
       { "id": "DS_LUAJIT_shadow_set_hemisphere", "expose_to_lua": true },
@@ -16,8 +14,6 @@
   "lua": {
     "entry": "modmain.lua",
     "requires": [
-      "DS_LUAJIT_shadow_set_enabled",
-      "DS_LUAJIT_shadow_set_ellipse",
       "DS_LUAJIT_shadow_set_world",
       "DS_LUAJIT_shadow_set_length_boost",
       "DS_LUAJIT_shadow_set_hemisphere",

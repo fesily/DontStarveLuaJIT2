@@ -14,11 +14,15 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Callable, Iterator
 
-from harness.cluster import remove_persist_tree, write_offline_cluster
+from harness.cluster import (
+    client_mod_index_reset,
+    remove_persist_tree,
+    write_offline_cluster,
+)
 from harness.game_dir import find_client_exe, find_server_exe, repo_root
 from harness.inject_env import build_inject_env, stage_inject_shell
 from harness.logs import safe_print
-from harness.mods import injected_mod
+from harness.mods import fixture_params, injected_mod, write_test_params
 from harness.ports import free_udp_port
 from harness.resources import temporary_path
 
@@ -196,6 +200,19 @@ def ensure_steam_appid(game_dir: Path, cleanup: ExitStack | None = None) -> None
         print(f"[lc] WARN: cannot write {appid}: {exc}", file=sys.stderr)
 
 
+def _stage_fixture_params(game_dir: Path, force_mods: str, extra_env: dict | None) -> None:
+    """Refresh ``test_params.lua`` for every staged fixture mod about to launch.
+
+    Only fixtures that already carry the generated file (``injected_mod`` writes
+    it) are touched, so workshop and user mods are never modified.
+    """
+    params = fixture_params(extra_env)
+    for folder in force_mods.split(";"):
+        dest = game_dir / "mods" / folder
+        if (dest / "test_params.lua").is_file():
+            write_test_params(dest, params)
+
+
 def start_client(
     game_dir: Path, force_mods: str, extra_env: dict | None = None,
     persist_root: Path | None = None, on_observe: Callable | None = None,
@@ -205,6 +222,7 @@ def start_client(
     if exe is None:
         raise FileNotFoundError(f"DST client binary not found under {game_dir}")
     ensure_steam_appid(game_dir)
+    _stage_fixture_params(game_dir, force_mods, extra_env)
     command = [str(exe.resolve()), "-debug_random_data", "-offline", f"-force_enable_mods={force_mods}"]
     if persist_root is not None:
         command.extend(["-persistent_storage_root", str(persist_root)])
@@ -303,12 +321,13 @@ class ClientExecutor:
 
 @contextmanager
 def client_executor(game: Path, *, loopback: bool) -> Iterator[ClientExecutor | None]:
-    with ExitStack() as cleanup:
+    with ExitStack() as cleanup, client_mod_index_reset():
         if not stage_inject_shell(game, restore=cleanup):
             yield None
             return
         ensure_steam_appid(game, cleanup)
         cleanup.enter_context(client_probe(game))
-        if loopback:
-            cleanup.enter_context(stress_bot(game))
+        # Staged in both modes: a stale copy left in the game's mods dir
+        # installs its own resume hook and defeats the probe's lobby pick.
+        cleanup.enter_context(stress_bot(game))
         yield ClientExecutor(game, cleanup)

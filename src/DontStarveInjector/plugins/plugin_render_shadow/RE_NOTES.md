@@ -11,6 +11,14 @@ World time comes from Lua `TheWorld.state` via `DS_LUAJIT_shadow_set_world`. Nat
 
 ---
 
+
+> **Authoritative ABI section: see "r763928 replay ABI" at the end of this file.**
+> Everything above was read off older builds (r747465 / r756039 / r759671). The VAs,
+> the `+0x930` pass field, the `AnimDraw` uniform indices and the `sil.ksh` reflection
+> count recorded there no longer describe the shipping binary; the replay
+> implementation takes every offset from `ShadowEngineBindings.hpp` instead.
+
+
 ## GenerateVB — `FUN_14008ba10`
 
 | | |
@@ -289,7 +297,7 @@ This is **not** the 32-bit “anim pass==1 / shadow pass==2” split. Both Anim 
 | 1 | Bloom | bloom shader branch (`AnimManager+0x124` etc.) | no-op |
 | 2 | Normal | color draw; optional 2-pass stencil | **draws splat + GenerateVB** |
 
-**Collect** after original color draw only when `renderer+0x930 == 2` (otherwise bloom/z-prepass would double-pack).
+**Collect** after original color draw only when `renderer+0x938 == 2` (otherwise bloom/z-prepass would double-pack). The 2026-11-06 build moved this member from `+0x930` (now an 8-byte pointer slot); `shadow_dcr` itself opens with `cmp dword [rdx+0x938], 2`, which is the same gate the signature carries and the one `kRendererPassOff` mirrors.
 
 Anim vs Shadow **layer order inside pass 2 is UNPINNED**. If the shadow layer is submitted before anim nodes, a same-pass collect-then-flush races (flush sees an empty batch). Task 5 must not assume collect happens before Shadow DCR; if layer order is shadow-first, defer flush to end of pass 2 / next safe point.
 
@@ -548,6 +556,15 @@ Do **not** locate these by image RVA. Mid-function clones exist; `ScanLowest` ta
 
 Gum: `ds::gum::replace` Shadow DCR, CacheWorldRender, Unbind only. **Do not hook Anim DCR** — its scan lands mid-function and pack/draw from that site crashes HWEffect. GetFrame and Draw are bound by signature, not Rel32 from Anim. Shadow Rel32 still binds set_effect/set_tex/get_ds_list. PreCollect walks every cache-layer node and packs only if `EntityFromTdcViaDsList` matches.
 
+**Shader/ANGLE trap**: `shaders/sil.ksh` declares `uniform sampler2D SAMPLER[4]`
+(array length 4 in the effect table, offset 0x2B). GLSL only keeps *referenced*
+elements active, so a PS that touches just `SAMPLER[0]` has slots 1..3 inactive while the
+engine still pushes one sampler per declared slot; ANGLE's debug build asserts
+`ProgramBinary.cpp(2407): mSamplersPS[samplerIndex].active` at the next glDrawArrays, which
+surfaces as a modal "Microsoft Visual C++ Runtime Library" dialog with no dump and no CPU use.
+The PS must reference all four slots with constant indices; the VS forwards
+`floor(POS2D_UV.z / 2)` so the fragment picks the page the vertex data selected.
+
 CacheWorldRender (`game.cpp`) walks `cache+0x450` layers. Each slot is a **node**,
 not an Anim TDC: `inner = *(node+8); inner->vt[0x38](inner, renderer, node, ...)`.
 On the crashing session those 4 nodes had `vt[0] == Shadow DCR` (ellipse
@@ -698,3 +715,349 @@ index 2. Vert-desc: `FUN_1403e62c0` + `Set(0,0,4)` + `FUN_1403e2790` on
 `*(renderer+0x1A0)`. Load: `FUN_1403e2970(*(renderer+0x1B8), abs_path, 1, 0, 0)`.
 `cGame+0x48` is GameRenderer (`FUN_140014a50`).
 
+
+---
+
+## r763928 replay ABI (authoritative)
+
+**Binary:** `bin64/dontstarve_steam_x64.exe`, TimeDateStamp `0x6aff4dc6`,
+SizeOfImage `7815168`, FNV-1a64 `475fc99f973434c4`, `version.txt` = `763928`.
+**Read with:** capstone linear sweep of the on-disk PE (no Ghidra project needed);
+every offset below is also a `constexpr` in `ShadowEngineBindings.hpp`, and every
+entry point has a signature verifier that refuses to resolve on any other digest.
+
+### Entries
+
+| VA | Role |
+|---|---|
+| `0x1400908d0` | `GenerateVB(self, list) -> uint32` |
+| `0x140090ec0` | `ShadowDCR(tdc, renderer)`: `cmp [rdx+0x938],2` gate, then vd/effect/tex from `tdc+0x18/0x1c/0x20` |
+| `0x1400f4ee0` | `AnimDCR(tdc, renderer)`; slot 0 of the anim vtable (`0x1404d13b0`) |
+| `0x140378c10` | `AnimDraw(renderer, const float* m, int first, int count, int prim)` |
+| `0x140378cf0` | `Draw6(renderer, int first, int prim)` — same body, count from the bound VB |
+| `0x140017e40` | `CacheWorld(game, cache)` — three passes, each ends in `0x140378920` |
+| `0x140101870` | `GetCamera(sim)`; `cam+0x30` = heading |
+| `0x14016d100` | `CanUseSkinned(uint32 tdc+0x138 handle) -> bool` (matches anim.ksh/anim_bloom.ksh) |
+| `0x14001de70` / `0x14001dc10` | `PushLayer(renderer,int)` / `PopLayer(renderer)`; stack at `+0x870/+0x874` |
+| `0x140378960` | handle registry lookup `(registry, uint32) -> void*` (RT / texture / effect / VB) |
+| `0x14037b050` `0x140377d40` `0x140377d50` | desired effect `+0x2c` / vertex description `+0x1c` / vertex buffer `+0x14` (4-byte setters) |
+| `0x1403788a0` | `SetTexture(renderer, slot, handle)`; table at `+0x38+4*slot` |
+| `0x1403780b0` `0x1403785d0` | blend `+0x120`, cull `+0x12c` (2 = `glDisable(GL_CULL_FACE)`) |
+| `0x14037b1e0` `0x14037b1b0` `0x14037b210` | depth func `+0x140`, depth write `+0x13d`, bias `+0x144` |
+| `0x1403781b0` `0x1403781d0` | color write `+0x11c`, stencil write `+0x11d` |
+| `0x14037b0e0` `0x14037b060` `0x14037b160` | stencil func `+0x168/+0x178/+0x17c`, op `+0x16c/+0x170/+0x174`, write mask `+0x180` |
+| `0x140377f90` | state flush: `glStencilMask` from `+0x180` (or `+0x160`) and `glColorMask` from `+0x11c` |
+
+### Gotchas that decide the implementation
+
+* **The three depth setters are not plain setters.** Each opens with
+  `cmp byte [rcx+0x13C],0; jne ret` and then `cmp [rcx+0x140],edx; jne ret`, i.e.
+  they store nothing unless the requested value already matches. The replay calls
+  them (engine entry, engine side effects) and then writes the field directly when
+  the value did not land.
+* **`AnimDCR` two-pass condition:** `passes = (tdc+0xd8` top byte `< 0xff` **and**
+  `mode == 2` **and** `tdc+0x1c2 == 0) ? 2 : 1`. Writing `1` at `tdc+0x1c2` forces
+  the single-pass branch, which is what a stencil-writing silhouette needs.
+* **Pass 1 of that branch** sets `EnableColorWrite(0)`, `EnableDepthWrite(0)`,
+  `EnableStencilWrite(1)` and `SetStencilOp(KEEP, KEEP, REPLACE)`; the last pass
+  restores `EnableDepthWrite(tdc+0x131)`. The engine already masks its own
+  translucent pass with the stencil, so the silhouette reuses the mechanism
+  instead of inventing one.
+* `tdc+0x10` (int16) `== -1` means "no clip rect"; `tdc+0x60` selects the
+  orientation (2/7/5 take the rotated branch); `tdc+0x1c4 != 0` sends the node down
+  the engine's magic-constant path (`0x14037c900(0xff12b7ae)`), so the replay
+  excludes it.
+* `tdc+0x138` is the **vertex description** handle AnimDCR binds (not the effect).
+* `GenerateVB` walks `list+0x8..+0x10` and skips a component on `comp+0x28 == 0`
+  or `entity+0x1c4 != 0`; the quad origin is `entity+0x200/0x204/0x208`.
+* `shadow manager +0x18` → state, `state+0xf0` → the node GenerateVB hands to
+  `GetCamera` and whose `+0x78` component map is searched for key `0x56462bdf`.
+  The replay keys its index on that very expression, so index and lookup cannot
+  disagree.
+* Cache layers: `cache+0x450` (array), `+0x468` (count), stride `0x30`, layer id
+  `+0x8`, node span `+0x18/+0x20`; each slot is a node whose `+0x8` is the tdc the
+  engine dispatches a DCR on. World animation layers are 6 and 8.
+* `AnimDraw` submits via `glDrawArrays(table[prim], first, count)` after
+  `SetUniform(renderer, 7, m)`; the CPU matrix is row-major and the storage
+  converter transposes it, so CPU `m[14]` is GLSL `MatrixW[2][3]`, and `m[11]` is
+  the world Z translation.
+* Scene render target: created in `0x140015570`, handles stored by `0x14037fa20`
+  and written to `game+0x1a0`; format 3 = depth/stencil, formats 1/2 = separate
+  depth and stencil. The bound target is `renderer+0x1e0`.
+* `sil.ksh` declares `SAMPLER[6]` with the atlas pages in slots 0/1/5 (the shipping
+  `anim.ps` maps TRIPLE_ATLAS page 0/1/2 to `SAMPLER[0]/[1]/[5]`). All six elements
+  must be statically referenced or ANGLE asserts on the draw.
+
+### Measured on the live r763928 client (2026-11-29)
+
+Reaching the world headlessly needs the **dedicated-server + `stress_test_bot`** smoke
+(`run_client_inject_smoke.py` without `--mode host`): host mode stops at character
+select, which makes every "engine never ran" measurement meaningless.
+
+* `AnimDCR` **is** dispatched: ~3.2-4.5k calls per 60-frame interval (~55/frame) on the
+  world renderer, `depth` 1-2, layers 6 and 8. Recording real calls is therefore the
+  right candidate source.
+* `cache+0x450` (the layer table CacheWorld walks) holds only 4 layers with ids
+  **2..5** and every node span is **0** when pass-2 `GenerateVB` runs, so the plan's
+  "walk the table, take layers 6/8" candidate source cannot work here.
+* `tdc+0x08` is **not** a pointer for most records: UI/2D records carry a hash
+  (`0x43296dbb`, unaligned `0x571ef0b4062`). Dereferencing it as `AnimState*` walks into
+  unmapped memory; calling the engine (`GetDsList`) with a pointer derived from it
+  crashed the client with `0xC0000005`. Any derived pointer must be alignment- and
+  readability-checked before use, and the engine must never be entered with one.
+* `tdc+0x60` is a **mode enum**, not an orientation: `AnimDCR` compares it against 8
+  and takes the rotated branch for 2/7/5. Real world nodes carry **8** (0 also occurs).
+  The mode-8 branch is at `0x1400f5395` and does not reach the `AnimDraw` submit, so a
+  replayed mode-8 node runs but produces `submitted=0 draws=0`.
+* Scene render target: `game+0x1a0` = **1**, the registry lookup returns the object, and
+  its `+0x18` colour handle equals `renderer+0x1e0` (bound). Its `+0x20` separate
+  stencil resource is **0** because `0x140015570` creates a combined depth/stencil
+  (format 3); a gate that requires a separate stencil resource rejects every frame.
+* Net state: the replay executes (`m_tried>0`) but submits no draw, so the silhouette
+  stays inactive and the native/Sun ellipse path is unchanged. Next step is the mode-8
+  draw path at `0x1400f5395`, plus a verified record->entity key (`DS_SHADOW_REPLAY_SINGLE=1`
+  is an env-gated probe that replays the *only* live record; it is not shipped behaviour).
+
+### Ghidra (r763928, decompiled FUN_1400f4ee0) — what mode 8 actually is
+
+`tdc+0x60 == 8` is **not** a separate draw path. The decompiled order is:
+
+```
+FUN_1400f2ec0(tdc, &m0, tdc+0x18, tdc+0x58)      // base element matrix
+if (tdc+0x60 == 8)      m = m0;                  // <-- mode 8: identity transform
+else if (tdc+0x64 == 1) m = rot90 * extra * m0;
+else if (tdc+0x64 == 2) m = billboard(camera) * m0;
+...
+passes = (alphaByte == 0xff || pass != 2 || tdc+0x1c2) ? 1 : 2;
+if (passes != 0) do { ...; FUN_1400f3f40(renderer, ..., &m, ...); } while (...);
+```
+
+So mode 8 still reaches the element draw and the `AnimDraw` submit; the earlier
+"mode-8 不经 AnimDraw" note was wrong. `submitted=0` must therefore come from the
+element level (no element/count for the replayed record), not from mode 8.
+
+Class vtables measured at runtime (module base 0x7ff6cc0b0000 → Ghidra base):
+
+| object | runtime vtable | RVA | slots |
+|---|---|---|---|
+| animation record (`tdc`) | `0x7ff6cc5813b0` | `0x4d13b0` | `{0x1400f4ee0 = AnimDCR, 0x1400fadf0 = deleting dtor}` — AnimDCR is **slot 0** |
+| `tdc+0x08` node | `0x7ff6cc581240` | `0x4d1240` | 8 slots (`0x1400f8990`, `0x1400fae20`, `0x1400faff0`, …) |
+| GenerateVB key (`*(*(self+0x18)+0xF0)`) | `0x7ff6cc5712f0` | `0x4c12f0` | `{0x14002bb40, 0x140108f80, …}` |
+| `*(entity+0x1D0)` | `0x7ff6cc57bcf0` | `0x4cbcf0` | `{0x1400ab090, 0x14002ac90, …, 0x1400a95c0}` |
+| `component+0x18` | `0x7ff6cc5830c8` | `0x4d30c8` | **not a vtable** (`0x140110490` then inline text) |
+
+The five objects are five different classes, and read-only scans found no pointer
+either way between the record's node and the component's entity/AnimState (0 hits
+over 0x200/0x100 windows). So the record->entity key is still unresolved; the replay
+completes `AnimDCR` but submits no element draw, and the plugin keeps the ellipse.
+
+## 2026-11-29 r763928: cEntity offsets and the direct silhouette path
+
+Measured against the shipping Win64 client (PE TimeDateStamp `0x6aff4dc6`,
+module digest `475fc99f973434c4`). An earlier probe in this session misread the
+shadow record by one word and concluded the caster sprite was unreachable; the
+correct chain is below. The rule that caught it: **`component+0x18` is a
+cEntity\***, and every cEntity field the renderer reads sits 0x10 higher than the
+older notes recorded.
+
+| cEntity field | old note | r763928 | how it was confirmed |
+|---|---|---|---|
+| vtable | `+0x00` | `+0x00` | rva `0x110490` |
+| `mSim` | `+0xE0` | `+0xF0` | GenerateVB passes it to `GetCamera` |
+| sleep byte | `+0x1B4` | `+0x1C4` | `0x1400909cf: cmp byte [rcx+0x1c4],0` |
+| fast slot 0, network | `+0x1C0` | `+0x1D0` | vtable `0x4cbcf0` |
+| fast slot 1, transform | `+0x1C8` | `+0x1D8` | vtable `0x4c88c0` |
+| fast slot 2, **AnimState** | `+0x1D0` | **`+0x1E0`** | vtable `0x4cb3d0`; `+0xF0` is the AnimNode |
+| fast slot 3, physics | `+0x1D8` | `+0x1E8` | vtable `0x4c27c0` |
+| world position | `+0x1F0` | `+0x200` | `0x1400909d8` feeds `PopulateQuad` |
+
+Caster resolution that works (`CollectCasters`):
+
+```
+component+0x28  byte enabled      (engine skips 0)
+component+0x18  cEntity*
+entity+0x1C4    sleep byte        (engine skips non-zero)
+entity+0x1E0    AnimState*
+AnimState+0xF0  AnimNode*         (sAnim +0xD0, sBuild +0xD8, playMode +0x114,
+                                   animTime +0x118, facing +0x110, scale +0x11C)
+entity+0x200    world position (x, y, z)
+```
+
+### GenerateVB and the collector list
+
+```
+0x1400908e2  rax = [rcx+0x20]        ; scene-target holder
+0x140090907  rdx = [rdi+0x10]        ; end
+0x14009090f  sub rdx, [rdi+8]        ; begin -> std::vector<DynamicShadowComponent*>
+0x1400909c2  rax = [r10]             ; component
+0x1400909c5  cmp byte [rax+0x28],0
+0x1400909cb  rcx = [rax+0x18]        ; cEntity
+0x1400909cf  cmp byte [rcx+0x1c4],0
+0x1400909d8  xmm0/xmm1 = [rax+0x20]/[rax+0x24]   ; flSizeX / flSizeY
+0x140090a27  call 0x140090540        ; ellipse quad emit
+```
+
+The engine's own GenerateVB only emits ellipse quads; the sprite comes from the
+entity's AnimState, which is why the silhouette replaces the ellipse instead of
+reusing its geometry.
+
+### Submitting a sprite sub-range
+
+`Anim Draw` (`rva 0x378c10`, pattern unique) is **never called by the engine in
+this build** - the sprite draw is inlined into the Anim DCR (its three static
+callers are all inside `0x1400f4xxx`). It is still the correct *submission* entry:
+it does CommitRenderState -> PushShaderConstantEnum(7, MatrixW) -> BindVertexState
+-> HWEffect::Bind -> `glDrawArrays(mode, first, count)` -> PopShaderConstantEnum(7),
+i.e. exactly what drawing `sBuild` `[vstart, vcount)` needs. ShadowDCR's own
+`Draw(renderer, start, prim)` cannot express that range (it always draws the whole
+VB).
+
+### Cost trap: `VirtualQuery` in the hot path
+
+`Readable()` is a `VirtualQuery` loop, and the packer probes per element
+(symbol table, frames array, every field). Measured: one caster took longer than
+the whole 4000 us frame budget, so `budget_hit=1` and only one caster per frame was
+replaced. A 16-entry thread-local cache of committed regions (hit = two pointer
+comparisons) removed it: 13-15 casters, 180-240 draws, `budget_hit=0`, 60 FPS.
+
+### Screenshot verification
+
+Window capture of the GL client must use `PrintWindow(hwnd, hdc, 2)`
+(PW_RENDERFULLCONTENT). Desktop `BitBlt` shows whatever window is on top and
+`SetForegroundWindow` from a background process is refused, so both silently
+capture the wrong window.
+
+### 2026-11-29 acceptance observations (r763928, ANGLE/GL backend)
+
+- Silhouette mode: 13-16 casters per frame, 180-240 draw calls, `budget_hit=0`,
+  60 FPS, `ellipse_fallback` 0-1. Birds, pumpkins, the character and the postern
+  all render flat, sun-aligned silhouettes anchored at their feet.
+- One uniform shadow density inside the character's overlapping parts
+  (`(7,2,9)` over the ground), i.e. EQUAL 0 + INCR blends once per pixel.
+- Ellipse A/B, three states, same fixture:
+  - both options off (plugin inert, no hooks installed): **no dynamic shadow at
+    all** - the vanilla game itself shows nothing under the character, pumpkins,
+    birds or the postern on this backend;
+  - `ShadowSilhouetteBatch=false, ShadowSunDrive=true` (wrapper installed, log
+    shows `GenerateVB wrapper @ ...`): still nothing, because that mode only
+    re-sizes and re-aims the ellipse the engine would draw;
+  - `ShadowSilhouetteBatch=true`: full silhouettes.
+  So the sun drive is intact but has no visible surface on r763928 here; it was
+  already ineffective before the silhouette work, and the silhouette is the only
+  path that reaches the screen.
+- Static shadows (trees, terrain) stay engine-drawn in both modes.
+
+### 2026-11-29: the sun drive is gone
+
+`ShadowSunDrive` was removed from the plugin, the modinfo/modmain pair and the
+repository option mirror, together with everything that existed only for it:
+
+- the GenerateVB size/heading wrap (`SunWrap`, `g_sun_drive`, `SetSunDriveEnabled`),
+- the `DS_LUAJIT_shadow_set_enabled` Lua export and its `set_enabled` call,
+- the `get_camera` signature entry and the `AnimNodeOfManager` helper,
+- the Lua `GenerateStaticShadows` rebuild that re-aimed the engine's static
+  shadows when the sun bucket changed.
+
+The GenerateVB wrapper itself stays (the silhouette needs it) and now hands
+`ReplayGenerateVB` a continuation that only calls the trampoline. Verified after
+the removal: 28 `render.shadow` entries all resolve, `GenerateVB wrapper @ ...`
+installs without a camera binding, the silhouette run reports
+`submitted=17/18 draws=136` at 60 FPS, and the captured frame keeps the
+character's raised-arm silhouette plus both birds' wing shapes.
+
+## build 765779 (2026-12-05): signature validation
+
+**Binary:** `bin64/dontstarve_steam_x64.exe`, TimeDateStamp `0x6b0f537a`,
+SizeOfImage `7811072` (file 7198032 bytes), FNV-1a64 `c53d95ad916292b5`,
+`version.txt` = `765779`. Same binary `origin/master`'s committed
+`Mod/plugin_signatures_client.json` windows-x64 module block was generated
+against (digest + size agree).
+
+**Method:** offline scan mirroring `MemorySignature` semantics (.text only,
+trailing `??` trimmed, exactly-one-hit for `HitsPolicy::Unique`, lowest hit for
+`HitsPolicy::Lowest`) plus a byte-exact `memcmp` of every `kContracts[]` probe
+at its recorded offset from the resolved entry; no runtime involved.
+
+**Result:** all 28 `render.shadow.*` entries pass — every pattern has exactly
+one hit and every contract probe matches byte-for-byte, including the renderer
+field facts the probes pin (`[rcx+0x14/0x1c/0x2c]` desired-state setters, depth
+gate `0x13c` / write `0x13d` / func `0x140` / bias `0x144`, stencil
+`0x168…0x180`, blend `0x120`, cull `0x12c`, layer stack `0x870/0x874`, the
+`cmp [rdx+0x938],2` ShadowDCR pass-2 gate) and all six rel32 call sites inside
+`GenerateVB`. The seven keys master also carried resolve to identical RVAs
+(anim_dcr `0xf4080`, anim_draw `0x379e10`, cache_world `0x18390`, generate_vb
+`0x8f400`, get_anim_frame `0x176630`, load_shader `0x380400`, shadow_dcr
+`0x8f9f0`); the other 21 are branch additions verified by their probes alone.
+`kReplayDigest` / `kModuleDigest` therefore move from r763928 to r765779.
+
+### Re-derived on r765779: the four anim vtable RVAs
+
+`.rdata` moved between the two builds, so the r763928 raw vtable RVAs were
+stale here (the old `kNodeVtableDerivedRva` address holds ASCII string data;
+a RIP-relative scan over `.text` found no code referencing any of the four
+old addresses). RTTI is compiled out on r765779 (only seven unrelated
+`.?AV*@@` descriptors survive), so names could not seed the walk; the RVAs
+were instead re-derived from constructor-store anchors, cross-checked by
+structure. Each value carries two independent hard anchors.
+
+| constant | r763928 | r765779 | anchors |
+|---|---|---|---|
+| `anim_state::kPrimaryVtableRva` | `0x4cb3d0` | `0x4cb390` | ctors `0x1400a25d0` and `0x1400a49c0` each store `{obj+0, obj+0x20} = {0x4cb390, 0x4cb370}`; uniform -0x40 shift preserves the old Delta0x20 primary-above-secondary relation |
+| `anim_alias::kSecondaryVtableRva` | `0x4cb3b0` | `0x4cb370` | same two constructor stores; small four-slot group table under the primary blob |
+| `anim_alias::kNodeVtableMainRva` | `0x4d1240` | `0x4d11e0` | creator `0x1400f7cb0` stores it at `node+0` (`0x1400f7cea`), variant creator `0x1400f7b30`; 16-slot run sharing 13 slots with the derived table |
+| `anim_alias::kNodeVtableDerivedRva` | `0x4cb0d0` | `0x4cb040` | creator `0x14009cef0` stores it at `node+0` (`0x14009cf16`), variant `0x14009cfe0`; overrides slots 5/12/14/15, all inside the creator's own code band |
+
+**Method.** Delta calibration old→new was measured first and proved
+non-uniform (GenerateVB -0x14d0, ShadowDCR -0x14d0, AnimDCR -0xe60,
+AnimDraw +0x1200, CacheWorld +0x550, ...), so pure delta prediction was
+rejected; identification went through content: slot-run extents, shared
+handler overlap, constructor-store shapes and linker grouping. Two
+measurement traps had to be fixed before any result was trustworthy: linear
+disassembly sweeps halt on undecodable bytes (MSVC embeds switch jump tables
+inside `.text`), losing coverage — scans are now bounded per `.pdata`
+RUNTIME_FUNCTION entry with resync; and raw byte scans for `lea` patterns
+produce false positives inside other instructions' operand fields — every
+zone hit was hand-decoded at true instruction boundaries and all six were
+rejected. Scans compare RVA bounds against `address - image_base`, never raw
+VA (one census was silently voided by exactly that bug).
+
+**State pair.** The maximal text-pointer run `[0x4cb370, 0x4cb448)` (27
+slots) is the linker-merged vtable group of the anim-state object; the
+`"animqueueover"` / `"animover"` strings sit immediately after it.
+`0x1400a25d0` (and again `0x1400a49c0`) store `0x4cb390` at `obj+0` and
+`0x4cb370` at `obj+0x20`, exactly mirroring the r763928 relation (primary
+above secondary by 0x20, primary stored at +0): both shifted -0x40. The
+secondary table is the small four-slot prefix `{0x0a2860, 0x0a09c0,
+0x09ebf0, 0x09c660}`; the primary table starts 0x20 into the blob and runs
+23 slots, holding the component init `0x1400a1c50` (stamps tag
+`0x1f59da00`, writes the GUID16 at node+0x52 and the scale at node+0x11C,
+publishes `ent+0x1F8 = comp+0x20`), the handlers `0x1400a2850`/`0x1400a2870`
+and the successor of the old ctor, `0x1400a37d0`. `0x1400a49c0` additionally
+frees the member at `+0xF0` through a virtual call `[vtable+0x28]`,
+confirming the node pointer lives at state+0xF0 exactly where the consumer
+reads it. Guard geometry cross-checks: `AnimDrawHook` compares `*state`
+against `kPrimaryVtableRva` — the value stored at +0; requires
+`*(state+0x18)==entity` — the init reads `[rdi+0x18]` as the owning entity;
+and reads `node = *(state+0xF0)` — the init stamps into `[rdi+0xF0]`.
+
+**Node pair.** Both tables run 16 slots and share 13; the derived form
+overrides slots 5/12/14/15, whose replacements (`0x9cfe0`, `0x9cf90`,
+`0x9cf60`, `0x9cf80`) all sit in the same code band as creatorA
+`0x14009cef0`. Span identity seals it: new main-table slot distance
+`0xfa540 - 0xf80b0 = 0x2490` equals the r763928 measurement
+`0xfae20 - 0xf8990 = 0x2490` exactly. Semantic probes agree with the
+documented `anim_node` layout: base slot 6 (`0xfa540`, collect_node) touches
+fields {0x18, 0xd0, 0xd8} and slot 15 (`0xf7c10`) touches
+{0x11C, 0x18, 0x1CC, 0xF0}; slots 13/14 are the universal stub `0x3d8900`.
+Allocation sizes corroborate the direction: the allocating init requests
+0x2A0 on the derived branch vs 0x290 on the main branch — the derived form
+carries extra members.
+
+**Residual risk.** Only the four vtable RVAs were re-derived. Live-shape
+facts outside the probed renderer region — cEntity fast slots
+`0x1C4/0x1D0/0x1E0/0x1F8/0x200`, tdc / anim_node / sAnim / sBuild layouts —
+remain r763928 measurements and are unconfirmed on r765779. All consumer
+reads are `Readable()`/`Aligned()`-guarded, so any residual drift degrades
+to inert (fail-closed), not crash. Acceptance is a dedicated-server live
+smoke run (tests/harness injected client) showing silhouette draws resume;
+offline evidence alone cannot observe the runtime classification path.

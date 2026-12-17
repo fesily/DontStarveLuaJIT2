@@ -10,20 +10,11 @@ local function export(name)
     return ctx.services:get(name)
 end
 
-local sun_enabled = false
 local length_boost = 1.0
 local northern = true
 local last_raw = nil
 local last_pid = nil
 local last_p = nil
-local last_static = nil
-
-local function rebuild_static()
-    local sm = TheWorld and TheWorld.ShadowManager
-    if sm and sm.GenerateStaticShadows then
-        sm:GenerateStaticShadows()
-    end
-end
 
 local function is_cave()
     return TheWorld ~= nil and TheWorld.HasTag ~= nil and TheWorld:HasTag("cave")
@@ -31,33 +22,26 @@ end
 
 local function apply()
     if TheNet and TheNet.IsDedicated and TheNet:IsDedicated() then
-        sun_enabled = false
         return
     end
-    local en
     length_boost = 1.0
     northern = true
     if type(GetModConfigData) == "function" then
-        en = GetModConfigData("ShadowSunDrive")
         length_boost = tonumber(GetModConfigData("ShadowLengthBoost")) or 1.0
         northern = (GetModConfigData("ShadowHemisphere") or "north") ~= "south"
     end
-    sun_enabled = en and true or false
     last_raw = nil
     last_pid = nil
     last_p = nil
-    last_static = nil
     local sil = false
     if type(GetModConfigData) == "function" then
         sil = GetModConfigData("ShadowSilhouetteBatch") and true or false
     end
     local set_sil = export("DS_LUAJIT_shadow_set_silhouette")
     if set_sil then
+        -- Silhouettes replace the ellipse per component; anything the replay
+        -- cannot replace keeps the native/Sun ellipse on its own.
         set_sil(sil and 1 or 0)
-    end
-    local set_ellipse = export("DS_LUAJIT_shadow_set_ellipse")
-    if set_ellipse then
-        set_ellipse(sil and 0 or 1)
     end
     local set_boost = export("DS_LUAJIT_shadow_set_length_boost")
     if set_boost then
@@ -67,13 +51,8 @@ local function apply()
     if set_hemi then
         set_hemi(northern and 1 or 0)
     end
-    local set_enabled = export("DS_LUAJIT_shadow_set_enabled")
-    if set_enabled then
-        set_enabled(sun_enabled)
-    end
-    print(string.format("[render.shadow] apply sil=%s sun=%s ellipse=%s boost=%.2f hemi=%s",
-        tostring(sil), tostring(sun_enabled), sil and "off" or "on", length_boost,
-        northern and "north" or "south"))
+    print(string.format("[render.shadow] apply sil=%s boost=%.2f hemi=%s",
+        tostring(sil), length_boost, northern and "north" or "south"))
 
 end
 
@@ -129,13 +108,6 @@ local function publish()
     end
     last_raw, last_pid, last_p = raw, pid, p
     set_world(pid, math.floor(p * 10000 + 0.5), math.floor(t * 10000 + 0.5), flags)
-    if sun_enabled then
-        local bucket = math.floor(p * 16)
-        if last_static ~= bucket then
-            last_static = bucket
-            rebuild_static()
-        end
-    end
 end
 
 apply()

@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import csv
 from contextlib import ExitStack, contextmanager
 import json
-import math
 import platform
 import re
 import shutil
-import statistics
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -23,8 +19,9 @@ sys.path.insert(0, str(SELF))
 
 import build_release  # noqa: E402
 from process_clock import CLOCK_NAME, MapObservations  # noqa: E402
+from results import summarize, write_results  # noqa: E402
+from session import module_confirmed, temporary_executor_session  # noqa: E402
 from harness import network  # noqa: E402
-from harness.cluster import remove_persist_tree, write_offline_cluster  # noqa: E402
 from harness.game_dir import find_client_exe, find_server_exe, resolve_game_dir, repo_root  # noqa: E402
 from harness.inject_env import stage_inject_shell  # noqa: E402
 from harness.mods import injected_mod  # noqa: E402
@@ -35,7 +32,6 @@ MOD = "ds_performance_probe"
 READY = network.READY
 BEGIN = re.compile(r"\[ds_perf\] MAP_BEGIN attempt=(\d+) seed=(\d+) jit=(true|false)")
 END = re.compile(r"\[ds_perf\] MAP_END attempt=(\d+) ok=(true|false)")
-LOADED = re.compile(r"\[core\.vm\] (?:Attached Lua module \(loadlib\)|Loaded Lua module): (.+)$")
 PLUGIN_LOADED = re.compile(r"\[DynamicPluginLoader\] loaded: (.+)$")
 
 
@@ -49,18 +45,6 @@ def parse_vm(value: str) -> tuple[str, Path | None]:
     if not path.is_file():
         raise argparse.ArgumentTypeError(f"VM library does not exist: {path}")
     return label, path
-
-
-def module_confirmed(lines: list[str], module: Path) -> bool:
-    def normalize(value: str) -> str:
-        value = value.replace("\\", "/")
-        return value.lower() if sys.platform.startswith("win") else value
-
-    expected = normalize(str(module))
-    return any(
-        normalize(match.group(1).strip()) == expected
-        for line in lines if (match := LOADED.search(line))
-    )
 
 
 @contextmanager
@@ -141,66 +125,6 @@ def worldgen_metrics(observations: list[tuple[float, str, float | None]], seed: 
     }
 
 
-def summarize(records: list[dict], labels: list[str]) -> dict:
-    metrics = (
-        "worldgen_map_wall_seconds", "worldgen_map_cpu_seconds",
-        "server_launch_to_world_seconds", "client_launch_to_inject_seconds",
-        "server_startup_cpu_seconds", "client_startup_cpu_seconds",
-        "server_during_client_startup_cpu_seconds", "workflow_cpu_seconds",
-        "client_launch_to_world_seconds", "workflow_to_ready_seconds",
-        "test_total_seconds",
-    )
-    measured = [r for r in records if not r["warmup"] and r["success"]]
-    summary = {"groups": {}, "comparisons": {}}
-    for label in labels:
-        rows = [r for r in measured if r["label"] == label]
-        summary["groups"][label] = {}
-        for metric in metrics:
-            values = [row[metric] for row in rows if row.get(metric) is not None]
-            if values:
-                summary["groups"][label][metric] = {
-                    "samples": len(values), "median": statistics.median(values),
-                    "min": min(values), "max": max(values),
-                }
-    baseline = {r["round"]: r for r in measured if r["label"] == labels[0]}
-    for label in labels[1:]:
-        comparison = {}
-        for metric in metrics:
-            ratios = [
-                row[metric] / baseline[row["round"]][metric]
-                for row in measured
-                if row["label"] == label and row["round"] in baseline
-                and row.get(metric, 0) and row[metric] > 0
-                and baseline[row["round"]].get(metric, 0)
-            ]
-            if ratios:
-                ratio = math.exp(statistics.mean(math.log(value) for value in ratios))
-                comparison[metric] = {
-                    "paired_samples": len(ratios), "geometric_mean_ratio": ratio,
-                    "change_percent": (ratio - 1) * 100, "paired_ratios": ratios,
-                }
-        summary["comparisons"][f"{label}/{labels[0]}"] = comparison
-    return summary
-
-
-def write_results(output: Path, metadata: dict, records: list[dict], labels: list[str]) -> None:
-    payload = {"schema_version": 1, "metadata": metadata,
-               "runs": records, "summary": summarize(records, labels)}
-    (output / "results.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    columns = (
-        "label", "vm_type", "round", "warmup", "success", "seed", "worldgen_map_wall_seconds",
-        "worldgen_map_cpu_seconds", "worldgen_jit_enabled", "server_launch_to_world_seconds",
-        "server_startup_cpu_seconds", "client_startup_cpu_seconds",
-        "server_during_client_startup_cpu_seconds", "workflow_cpu_seconds",
-        "client_launch_to_inject_seconds", "client_launch_to_world_seconds",
-        "workflow_to_ready_seconds", "test_total_seconds", "error",
-    )
-    with (output / "results.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(records)
-
-
 def measure(game: Path, config: dict, label: str, module: Path | None, injector: Path,
             round_number: int, warmup: bool, output: Path) -> dict:
     seed = config["seed"]
@@ -221,7 +145,6 @@ def measure(game: Path, config: dict, label: str, module: Path | None, injector:
         if native:
             native(process, observed_at, line)
 
-    persist = Path(tempfile.mkdtemp(prefix="ds_perf_"))
     server = client = None
     started = time.perf_counter()
     env = {"DisableForceLoadLuaJITMod": "1", "lua_vm_type": vm_type, "force_enable_mods": MOD, "DS_PERF_SEED": str(seed),
@@ -236,75 +159,81 @@ def measure(game: Path, config: dict, label: str, module: Path | None, injector:
     if module:
         env["GAME_LUA_MODULE_NAME"] = str(module)
     try:
-        if native:
-            native.start()
-        cluster = "DsPerformance"
-        write_offline_cluster(persist, cluster, server_port=10999)
-        shard = persist / "DoNotStarveTogether" / cluster / "Master"
-        (shard / "worldgenoverride.lua").write_text(
-            'return {override_enabled=true,preset="SURVIVAL_TOGETHER",'
-            f'overrides={{world_size="{config["world_size"]}"}}}}\n', encoding="utf-8")
-        server = network.start_dedicated(game, cluster, persist, extra_env=env,
-                                         on_observe=observe)
-        if not network.wait_dedicated_ready(server, config["server_timeout_seconds"]):
-            raise RuntimeError("server did not become ready")
-        if server.fatal:
-            raise RuntimeError("server reported a fatal error")
-        confirm_runtime(server.lines, injector)
-        if module and not module_confirmed(server.lines, module):
-            raise RuntimeError("requested VM module was not confirmed in the server log")
-        if not any(f"[ds_perf] VM type={vm_type} " in line for line in server.lines):
-            raise RuntimeError(f"worldgen did not confirm the requested {vm_type} VM")
-        if observed.error:
-            raise RuntimeError(f"process CPU clock failed: {observed.error}")
-        if native:
-            native.finish()
-            if native.error or not native.etl.is_file():
-                raise RuntimeError(f"ETW CPU collection failed: {native.error or 'no ETL'}")
-        record.update(worldgen_metrics(
-            observed.observations, seed, config["worldgen_jit"] if module else "off"))
-        record["server_launch_to_world_seconds"] = server.elapsed_until(READY)
-        ready_at = server.started_at + record["server_launch_to_world_seconds"]
-        if config["launch_client"]:
-            client_env = dict(env)
-            client_env.update({
-                "force_enable_mods": "plugin_lc_probe;stress_test_bot",
-                "STRESS_LAN_OFFLINE": "1", "STRESS_CONNECT_IP": "127.0.0.1",
-                "STRESS_CONNECT_PORT": "10999", "STRESS_SKIP_MOD_WARNING": "1",
-            })
-            client = network.start_client(game, "plugin_lc_probe;stress_test_bot", client_env,
-                                          persist_root=persist / "client")
-            if not network.wait_tokens(client,
-                ("LG_CLIENT_MOD_LOADED", "LG_CLIENT_INJECT_OK", "LG_CLIENT_PLUGINS_OK",
-                 "LG_CLIENT_WORLD_READY", "LG_CLIENT_VM_TYPE"), config["client_timeout_seconds"]):
-                raise RuntimeError("client did not become ready")
-            if client.token_bodies.get("LG_CLIENT_VM_TYPE") != vm_type:
-                raise RuntimeError("client did not confirm the requested VM type")
-            confirm_runtime(client.lines, injector)
-            if module and not module_confirmed(client.lines, module):
-                raise RuntimeError("requested VM module was not confirmed in the client log")
-            record["client_launch_to_inject_seconds"] = client.elapsed_until("LG_CLIENT_INJECT_OK")
-            record["client_launch_to_world_seconds"] = client.elapsed_until("LG_CLIENT_WORLD_READY")
-            ready_at = client.started_at + record["client_launch_to_world_seconds"]
-        record["workflow_to_ready_seconds"] = ready_at - started
-        deadline = time.perf_counter() + config["hold_seconds"]
-        while time.perf_counter() < deadline:
-            if not server.alive() or server.fatal or (client and (not client.alive() or client.fatal)):
-                raise RuntimeError("process lost stability after readiness")
-            time.sleep(0.1)
-        record["success"] = True
+        with ExitStack() as stack:
+            if native:
+                native.start()
+            executor = stack.enter_context(temporary_executor_session(
+                game, cluster="DsPerformance", server_port=10999, stage_shell=False,
+                prefix="ds_perf_"))
+            (executor.shard_log.parent / "worldgenoverride.lua").write_text(
+                'return {override_enabled=true,preset="SURVIVAL_TOGETHER",'
+                f'overrides={{world_size="{config["world_size"]}"}}}}\n', encoding="utf-8")
+            server = stack.enter_context(executor.server(
+                force_mods=MOD, extra_env=env, on_observe=observe))
+            try:
+                if not network.wait_dedicated_ready(server, config["server_timeout_seconds"]):
+                    raise RuntimeError("server did not become ready")
+                if server.fatal:
+                    raise RuntimeError("server reported a fatal error")
+                confirm_runtime(server.lines, injector)
+                if module and not module_confirmed(server.lines, module):
+                    raise RuntimeError("requested VM module was not confirmed in the server log")
+                if not any(f"[ds_perf] VM type={vm_type} " in line for line in server.lines):
+                    raise RuntimeError(f"worldgen did not confirm the requested {vm_type} VM")
+                if observed.error:
+                    raise RuntimeError(f"process CPU clock failed: {observed.error}")
+                if native:
+                    native.finish()
+                    if native.error or not native.etl.is_file():
+                        raise RuntimeError(f"ETW CPU collection failed: {native.error or 'no ETL'}")
+                record.update(worldgen_metrics(
+                    observed.observations, seed, config["worldgen_jit"] if module else "off"))
+                server_ready = server.elapsed_until(READY)
+                if server_ready is None:
+                    raise RuntimeError("server readiness marker was not observed on stdout")
+                record["server_launch_to_world_seconds"] = server_ready
+                ready_at = server.started_at + server_ready
+                if config["launch_client"]:
+                    client_env = dict(env)
+                    client_env.update({
+                        "force_enable_mods": "plugin_lc_probe;stress_test_bot",
+                        "STRESS_LAN_OFFLINE": "1", "STRESS_CONNECT_IP": "127.0.0.1",
+                        "STRESS_CONNECT_PORT": "10999", "STRESS_SKIP_MOD_WARNING": "1",
+                    })
+                    client = network.start_client(
+                        game, "plugin_lc_probe;stress_test_bot", client_env,
+                        persist_root=executor.persist_root / "client")
+                    stack.callback(client.stop)
+                    if not network.wait_tokens(client,
+                        ("LG_CLIENT_MOD_LOADED", "LG_CLIENT_INJECT_OK", "LG_CLIENT_PLUGINS_OK",
+                         "LG_CLIENT_WORLD_READY", "LG_CLIENT_VM_TYPE"), config["client_timeout_seconds"]):
+                        raise RuntimeError("client did not become ready")
+                    if client.token_bodies.get("LG_CLIENT_VM_TYPE") != vm_type:
+                        raise RuntimeError("client did not confirm the requested VM type")
+                    confirm_runtime(client.lines, injector)
+                    if module and not module_confirmed(client.lines, module):
+                        raise RuntimeError("requested VM module was not confirmed in the client log")
+                    record["client_launch_to_inject_seconds"] = client.elapsed_until("LG_CLIENT_INJECT_OK")
+                    record["client_launch_to_world_seconds"] = client.elapsed_until("LG_CLIENT_WORLD_READY")
+                    ready_at = client.started_at + record["client_launch_to_world_seconds"]
+                record["workflow_to_ready_seconds"] = ready_at - started
+                deadline = time.perf_counter() + config["hold_seconds"]
+                while time.perf_counter() < deadline:
+                    if not server.alive() or server.fatal or (
+                            client and (not client.alive() or client.fatal)):
+                        raise RuntimeError("process lost stability after readiness")
+                    time.sleep(0.1)
+                record["success"] = True
+            finally:
+                if native:
+                    native.finish()
     except Exception as exc:
         record["error"] = str(exc)
     finally:
         if native:
-            native.finish()
             (output / f"{prefix}-native-samples.json").write_text(
                 json.dumps(dict(native.result(), vm_label=label), indent=2) + "\n",
                 encoding="utf-8")
-        if client:
-            client.stop()
-        if server:
-            server.stop(graceful_lua="c_shutdown(true)")
         for process in (server, client):
             if process:
                 (output / f"{prefix}-{process.name}.log").write_text(
@@ -317,7 +246,6 @@ def measure(game: Path, config: dict, label: str, module: Path | None, injector:
                             for seen, line in process.observations
                         ], indent=2) + "\n", encoding="utf-8")
         record["test_total_seconds"] = time.perf_counter() - started
-        remove_persist_tree(persist)
     print("[perf] RUN " + json.dumps(record, sort_keys=True))
     return record
 

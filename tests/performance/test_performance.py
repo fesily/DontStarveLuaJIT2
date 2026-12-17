@@ -27,6 +27,10 @@ import server_load
 import run_report
 from harness import network
 from plugin_client import run_client_inject_smoke as smoke
+import ab
+import frame_profile
+import session as perf_session
+import stress_scenes
 
 
 class MeasurementTest(unittest.TestCase):
@@ -90,8 +94,9 @@ class MeasurementTest(unittest.TestCase):
     def test_server_loop_stops_on_verification_error_and_preserves_failed_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            persist = root / "persist"
-            persist.mkdir()
+            work = root / "work"
+            persist = work / "persist"
+            persist.mkdir(parents=True)
             (persist / "crash.dmp").write_bytes(b"evidence")
             stopped = []
 
@@ -100,21 +105,35 @@ class MeasurementTest(unittest.TestCase):
                 return 0
 
             server = SimpleNamespace(
-                proc=SimpleNamespace(pid=42), fatal=False, lines=["[ds_perf] SAVE_LOADED entities=1"],
+                proc=SimpleNamespace(pid=42), fatal=False,
+                lines=["[ds_perf] SAVE_LOADED entities=1"],
                 elapsed_until=lambda marker: 1.5, stop=stop)
+
+            @contextlib.contextmanager
+            def fake_session(*args, **kwargs):
+                class FakeExecutor:
+                    @contextlib.contextmanager
+                    def server(self, **server_kwargs):
+                        try:
+                            yield server
+                        finally:
+                            server.stop(graceful_lua=server_kwargs.get("shutdown_graceful"))
+                yield FakeExecutor()
+
             args = SimpleNamespace(
                 rounds=1, port_base=12010, cluster_source=root, lua=root / "luajit.exe",
                 injector=root / "Injector.dll", jit="on", vm=root / "vm.dll", extra_lua="",
                 timeout=1, stop_mode="shutdown", shutdown_timeout=1,
                 dump_dir=root / "dumps", output=root / "batch.json", log_dir=root / "logs")
-            with patch.object(server_load.tempfile, "mkdtemp", return_value=str(persist)), \
+            with patch.object(server_load.tempfile, "mkdtemp", return_value=str(work)), \
                     patch.object(server_load, "prepare"), \
-                    patch.object(network, "start_dedicated", return_value=server), \
+                    patch.object(server_load, "executor_session", fake_session), \
                     patch.object(network, "wait_dedicated_ready", return_value=True), \
                     patch.object(server_load.perf, "module_confirmed", return_value=True), \
-                    patch.object(server_load.stress, "verify_mode", side_effect=RuntimeError("wrong JIT")), \
+                    patch.object(server_load.stress, "verify_mode",
+                                 side_effect=RuntimeError("wrong JIT")), \
                     patch.object(crash_dumps.shutil, "copy2", side_effect=OSError("disk full")), \
-                    patch.object(server_load.perf, "remove_persist_tree") as remove, \
+                    patch.object(server_load, "remove_persist_tree") as remove, \
                     patch.object(server_load, "_results", []), \
                     contextlib.redirect_stdout(io.StringIO()):
                 server_load.run_instance(0, args, root, [])
@@ -122,7 +141,7 @@ class MeasurementTest(unittest.TestCase):
             self.assertEqual(len(stopped), 1)
             self.assertFalse(record["success"])
             self.assertIn("wrong JIT", record["error"])
-            self.assertEqual(record["preserved_persist"], str(persist))
+            self.assertEqual(record["preserved_persist"], str(work))
             self.assertTrue(record["dump_collection_errors"])
             remove.assert_not_called()
 
@@ -586,6 +605,131 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual(result["client_launch_to_world_seconds"], 30)
         self.assertEqual(result["workflow_to_ready_seconds"], 51)
         self.assertEqual(result["test_total_seconds"], 81)
+
+    def test_stress_arm_env_and_scene_contract(self):
+        self.assertEqual(ab.parse_arms("baseline"), ["baseline"])
+        self.assertEqual(ab.DEFAULT_ARM_ENV, {"baseline": {}})
+        with self.assertRaises(ValueError):
+            ab.parse_arms("baseline,bogus")
+        with self.assertRaises(ValueError):
+            ab.parse_arms("baseline,baseline")
+        arm_env = ab.parse_arm_envs([
+            "full=FOO=1,BAR=2",
+            "empty=",
+        ])
+        self.assertEqual(arm_env["baseline"], {})
+        self.assertEqual(arm_env["full"], {"FOO": "1", "BAR": "2"})
+        self.assertEqual(arm_env["empty"], {})
+        self.assertEqual(ab.parse_arms("full,empty", arm_env), ["full", "empty"])
+        with self.assertRaises(ValueError):
+            ab.parse_arm_envs(["missing_separator"])
+        with self.assertRaises(ValueError):
+            ab.parse_arm_envs(["label=NOT_AN_ASSIGNMENT"])
+        self.assertEqual(stress_scenes.scene_scripts("1504")["expected"], 1504)
+        self.assertEqual(stress_scenes.scene_scripts("1060")["expected"], 1060)
+        check = stress_scenes.parse_check_line(
+            "x DS_PERF_CHECK 10 0 2 3 1.5 4 2.5 5 1 day", "1504")
+        self.assertEqual(check["alive"], 10)
+        self.assertEqual(check["phase"], "day")
+        check = stress_scenes.parse_check_line("DS_PERF_CHECK 100 1 2 3 4 autumn", "1060")
+        self.assertEqual(check["alive"], 100)
+        self.assertEqual(check["frozen"], 4)
+        self.assertEqual(stress_scenes.parse_check_line("no marker", "1504"), {})
+        payload = stress_scenes.parse_measure_payload(
+            "x DS_PERF_MEASURE_STOP frames=3 ticks=2 tick_delta=2 dt_sum_ms=100.5 "
+            "server_tps=19.9 wall_p99_ms=35.0 wall_over_30ms=1\n"
+        )
+        self.assertEqual(payload["frames"], 3)
+        self.assertEqual(payload["ticks"], 2)
+        self.assertAlmostEqual(payload["dt_sum_ms"], 100.5)
+        self.assertAlmostEqual(payload["server_tps"], 19.9)
+        self.assertEqual(payload["wall_over_30ms"], 1)
+        self.assertEqual(stress_scenes.parse_measure_payload("no marker"), {})
+
+    def test_plugin_root_excludes_debug_profiler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mod = root / "Mod"
+            debug = mod / "plugins" / "plugin_debug_profiler"
+            debug.mkdir(parents=True)
+            (debug / "plugin.lua").write_text("debug", encoding="ascii")
+            core = mod / "plugins" / "core"
+            core.mkdir()
+            (core / "plugin.lua").write_text("core", encoding="ascii")
+            (mod / "deps").mkdir()
+            (mod / "deps" / "liblua51DS.so").write_bytes(b"vm")
+            (mod / "libInjector.so").write_bytes(b"injector")
+            plugins = perf_session.prepare_plugin_root(root / "work", mod_src=mod)
+            self.assertFalse((plugins / "plugin_debug_profiler").exists())
+            self.assertTrue((plugins / "core" / "plugin.lua").is_file())
+            self.assertTrue((plugins.parent / "deps").exists())
+            self.assertTrue((plugins.parent / "libInjector.so").exists())
+            kept = perf_session.prepare_plugin_root(
+                root / "work2", mod_src=mod, exclude=())
+            self.assertTrue((kept / "plugin_debug_profiler").exists())
+
+    def test_base_world_seed_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "base"
+            self.assertFalse(perf_session.base_world_matches(base, 123))
+            save = (base / "DoNotStarveTogether" / perf_session.BENCH_CLUSTER
+                    / perf_session.BENCH_SHARD / "save")
+            save.mkdir(parents=True)
+            (base / ".world_seed").write_text("123\n", encoding="ascii")
+            self.assertTrue(perf_session.base_world_matches(base, 123))
+            self.assertFalse(perf_session.base_world_matches(base, 124))
+
+    def test_ab_wrapper_interleaves_rounds_and_records_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            seen = []
+
+            def run_arm(label, round_idx, env):
+                seen.append((label, round_idx, env))
+                if label == "full" and round_idx == 1:
+                    raise RuntimeError("boom")
+                return {
+                    "label": label, "arm": label, "round": round_idx,
+                    "warmup": False, "success": True,
+                    "Update": 10.0 if label == "off" else 5.0,
+                }
+
+            arm_env = ab.parse_arm_envs(["full=FOO=1,BAR=2"])
+            records = ab.run_ab(
+                ["baseline", "full"], 2, run_arm, arm_env=arm_env, output=root,
+                metadata={"tool": "test"}, metrics=["Update"],
+                columns=["label", "round", "Update"],
+                filename="r.json", csv_filename="r.csv",
+            )
+            payload = json.loads((root / "r.json").read_text(encoding="utf-8"))
+            csv_exists = (root / "r.csv").is_file()
+        self.assertEqual([(label, round_idx) for label, round_idx, _ in seen], [
+            ("baseline", 0), ("full", 0), ("full", 1), ("baseline", 1),
+        ])
+        self.assertEqual(seen[1][2], {"FOO": "1", "BAR": "2"})
+        self.assertEqual(len(records), 4)
+        self.assertFalse(payload["runs"][2]["success"])
+        self.assertEqual(payload["runs"][2]["error"], "boom")
+        self.assertEqual(
+            payload["summary"]["comparisons"]["full/baseline"]["Update"]["paired_samples"], 1)
+        self.assertTrue(csv_exists)
+
+    def test_frame_profile_metrics_parse_update_zones(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "profile.json"
+            profile.write_text(json.dumps({"traceEvents": [
+                {"ph": "B", "name": "Update", "ts": 0},
+                {"ph": "B", "name": "Simulation::luaUpdate", "ts": 1000},
+                {"ph": "E", "name": "Simulation::luaUpdate", "ts": 3000},
+                {"ph": "E", "name": "Update", "ts": 5000},
+            ]}), encoding="utf-8")
+            metrics = frame_profile.parse_metrics(profile)
+        self.assertEqual(metrics["frames"], 1)
+        self.assertEqual(metrics["Update"], 5.0)
+        self.assertEqual(metrics["luaUpdate"], 2.0)
+        self.assertEqual(metrics["Physics"], 0.0)
+        with self.assertRaises(RuntimeError):
+            frame_profile.parse_metrics(profile.with_name("missing.json"))
 
     def test_summary_pairs_rounds_and_excludes_warmup_and_failures(self):
         def row(label, round_number, value, warmup=False, success=True):

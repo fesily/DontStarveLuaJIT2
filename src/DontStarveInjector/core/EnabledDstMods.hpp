@@ -42,7 +42,7 @@ parse_modoverrides_enabled_names(const std::filesystem::path &path);
 //  client: <client_save>/modindex(_dev) of the current Steam account (explicit
 //          -persistent_storage_root/-conf_dir or the platform Klei root).
 //  server: the one modoverrides.lua selected by
-//          GetServerModOverridesForAdmission.
+//          GetServerModOverridesPath.
 // Unresolved names are omitted. Test seams:
 // DS_LUAJIT_TEST_STEAM_ACCOUNT_ID, DS_LUAJIT_TEST_CLIENT_MODINDEX_PATH,
 // DS_LUAJIT_TEST_MODOVERRIDES_PATH, DS_LUAJIT_TEST_ENGINE_DEV_BUILD.

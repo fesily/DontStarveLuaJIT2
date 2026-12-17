@@ -151,7 +151,7 @@ AddSimPostInit(function()
         refresh_rtt_map()
     end, nil, nil, "lag_comp_rtt_refresh")
 
-    StaticScheduler:ExecutePeriodic(FRAMES, function()
+    staticScheduler:ExecutePeriodic(FRAMES, function()
         update_all_snapshots()
     end, nil, nil, "lag_comp_snapshot_tick")
 end)

@@ -1,5 +1,6 @@
 #include "core/EnabledDstMods.hpp"
 #include "config/path/ConfigPaths.hpp"
+#include "config/sources/ConfigSources.hpp"
 #include "util/PersistentString.hpp"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -303,6 +305,53 @@ TEST_CASE("test_enabled_dst_mods/server_standard_path_beats_account_dir") {
     REQUIRE_FALSE(has_name(mods, "acct_mod"));
 }
 
+TEST_CASE("test_enabled_dst_mods/server_options_use_the_selected_shard") {
+    auto guard = guard_env();
+    clear_seams();
+    auto persist = make_temp_dir("ds_server_mod_options");
+    const auto root = persist / "DoNotStarveTogether";
+    const auto shard = fs::path{"Cluster_9"} / "Caves" / "modoverrides.lua";
+    const auto canonical = root / shard;
+    const auto account = root / "12345" / shard;
+    const auto off = R"lua(return {
+        ["workshop-3444078585"] = { enabled = true, configuration_options = { EnableForkSave = false } },
+    })lua";
+    const auto on = R"lua(return {
+        ["workshop-3444078585"] = { enabled = true, configuration_options = { EnableForkSave = true } },
+    })lua";
+    write_file(canonical, off);
+    write_file(account, on);
+    set_env("persistent_storage_root", persist.string().c_str());
+    set_env("cluster", "Cluster_9");
+    set_env("shard", "Caves");
+
+    ConfigSchemaRegistry schema;
+    REQUIRE(schema.add({"EnableForkSave", ConfigValueType::Bool, ConfigValue::boolean(true)}));
+    ds::config::ModOverridesSource source{schema};
+    ds::config::CascadeContext ctx;
+    ctx.steam_account_id = 12345;
+    ctx.aliases = {"workshop-3444078585"};
+
+    CHECK_FALSE(source.read(ctx).values.at("EnableForkSave").b);
+
+    ctx.ownerdir_hint = "12345";
+    set_env("ownerdir", "12345");
+    CHECK(source.read(ctx).values.at("EnableForkSave").b);
+    CHECK_EQ(enabled_mod_profile_path(false), account);
+
+    fs::remove(account);
+    CHECK(source.read(ctx).values.empty());
+    CHECK(enabled_mod_profile_path(false).empty());
+
+    ctx.ownerdir_hint.reset();
+    set_env("ownerdir", nullptr);
+    write_file(account, on);
+    write_file(canonical, "return {}");
+    CHECK(source.read(ctx).values.empty());
+    fs::remove(canonical);
+    CHECK(source.read(ctx).values.empty());
+}
+
 TEST_CASE("test_enabled_dst_mods/server_single_owner_dir_used") {
     auto guard = guard_env();
     clear_seams();
@@ -362,6 +411,219 @@ TEST_CASE("test_enabled_dst_mods/workshop_root_follows_engine_precedence") {
     mods = enumerate_enabled_dst_mods(false);
     REQUIRE_EQ(mods.size(), 1);
     CHECK_EQ(mods.front().root, fs::weakly_canonical(local));
+}
+
+// --- modoverrides path selection (one selector for admission and option loading) ---
+
+namespace {
+
+GameInfo server_info(const fs::path &persist_root) {
+    GameInfo info;
+    info.persist_root = persist_root.string();
+    info.config_dir = "DoNotStarveTogether";
+    info.cluster_name = "Cluster_1";
+    info.shared_name = "Master";
+    return info;
+}
+
+} // namespace
+
+TEST_CASE("test_enabled_dst_mods/modoverrides_path_requires_persistent_root") {
+    auto guard = guard_env();
+    clear_seams();
+    std::string reason = "stale";
+    CHECK(ds::config::path::GetServerModOverridesPath(GameInfo{}, std::nullopt, &reason).empty());
+    CHECK_EQ(reason, "no_persistent_root");
+
+    // A resolvable root with no config tree is "not_found", never a stale reason.
+    const auto persist = make_temp_dir("ds_path_missing_root");
+    reason = "stale";
+    CHECK(ds::config::path::GetServerModOverridesPath(server_info(persist), std::nullopt, &reason)
+              .empty());
+    CHECK_EQ(reason, "not_found");
+}
+
+TEST_CASE("test_enabled_dst_mods/modoverrides_path_explicit_owner_is_exclusive") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_path_explicit_owner");
+    const auto info = server_info(persist);
+    const auto conf = persist / "DoNotStarveTogether";
+    const auto standard = conf / "Cluster_1" / "Master" / "modoverrides.lua";
+    const auto cluster_level = conf / "Cluster_1" / "modoverrides.lua";
+    const auto account = conf / "12345" / "Cluster_1" / "Master" / "modoverrides.lua";
+    const auto named = conf / "steam_owner" / "Cluster_1" / "Master" / "modoverrides.lua";
+    for (const auto &path : {standard, cluster_level, account, named}) {
+        write_file(path, "return {}");
+    }
+
+    std::string reason;
+    CHECK_EQ(ds::config::path::GetServerModOverridesPath(info, std::string{"12345"}, &reason),
+             account);
+    CHECK(reason.empty());
+    CHECK_EQ(ds::config::path::GetServerModOverridesPath(info, std::string{"steam_owner"}, &reason),
+             named);
+
+    // An explicit owner whose file is missing must not fall back to another save.
+    fs::remove(account);
+    reason = "stale";
+    CHECK(ds::config::path::GetServerModOverridesPath(info, std::string{"12345"}, &reason).empty());
+    CHECK_EQ(reason, "not_found");
+}
+
+TEST_CASE("test_enabled_dst_mods/modoverrides_path_precedence_without_owner") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_path_precedence");
+    const auto info = server_info(persist);
+    const auto conf = persist / "DoNotStarveTogether";
+    const auto standard = conf / "Cluster_1" / "Master" / "modoverrides.lua";
+    const auto cluster_level = conf / "Cluster_1" / "modoverrides.lua";
+    const auto owner = conf / "steam_owner" / "Cluster_1" / "Master" / "modoverrides.lua";
+    write_file(standard, "return {}");
+    write_file(cluster_level, "return {}");
+    write_file(owner, "return {}");
+
+    std::string reason;
+    CHECK_EQ(ds::config::path::GetServerModOverridesPath(info, std::nullopt, &reason), standard);
+    CHECK(reason.empty());
+
+    fs::remove(standard);
+    CHECK_EQ(ds::config::path::GetServerModOverridesPath(info, std::nullopt, &reason),
+             cluster_level);
+
+    fs::remove(cluster_level);
+    CHECK_EQ(ds::config::path::GetServerModOverridesPath(info, std::nullopt, &reason), owner);
+
+    write_file(conf / "steam_owner_b" / "Cluster_1" / "Master" / "modoverrides.lua", "return {}");
+    reason = "stale";
+    CHECK(ds::config::path::GetServerModOverridesPath(info, std::nullopt, &reason).empty());
+    CHECK_EQ(reason, "ambiguous_owner");
+}
+
+TEST_CASE("test_enabled_dst_mods/modoverrides_path_ignores_numeric_account_dirs") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_path_numeric_owner");
+    const auto info = server_info(persist);
+    const auto account =
+        persist / "DoNotStarveTogether" / "12345" / "Cluster_1" / "Master" / "modoverrides.lua";
+    write_file(account, "return {}");
+
+    std::string reason;
+    CHECK(ds::config::path::GetServerModOverridesPath(info, std::nullopt, &reason).empty());
+    CHECK_EQ(reason, "not_found");
+
+    // A numeric directory is only eligible when startup names it explicitly.
+    CHECK_EQ(ds::config::path::GetServerModOverridesPath(info, std::string{"12345"}, &reason),
+             account);
+}
+
+TEST_CASE("test_enabled_dst_mods/client_save_dir_for_owner_is_numeric_only") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_path_client_owner");
+    set_env("persistent_storage_root", persist.string().c_str());
+    set_env("conf_dir", "other-conf");
+
+    CHECK_EQ(ds::config::path::GetClientSaveDirForOwner("12345"),
+             persist / "other-conf" / "12345" / "client_save");
+    CHECK(ds::config::path::GetClientSaveDirForOwner("").empty());
+    CHECK(ds::config::path::GetClientSaveDirForOwner("steam_owner").empty());
+    CHECK(ds::config::path::GetClientSaveDirForOwner("012345").empty());
+    CHECK(ds::config::path::GetClientSaveDirForOwner("12345x").empty());
+    CHECK(ds::config::path::GetClientSaveDirForOwner("0").empty());
+    CHECK(ds::config::path::GetClientSaveDirForAccount(0).empty());
+}
+
+TEST_CASE("test_enabled_dst_mods/process_save_selection_never_uses_steam_id_as_owner") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_path_process_selection");
+    set_env("persistent_storage_root", persist.string().c_str());
+    const auto account_save = persist / "DoNotStarveTogether" / "12345" / "client_save";
+    const auto owner_save = persist / "DoNotStarveTogether" / "67890" / "client_save";
+
+    // A dedicated server must not turn a logged-in Steam account into a save owner.
+    auto selection = ds::config::path::ResolveProcessSaveSelection(false, 12345, "");
+    CHECK_FALSE(selection.ownerdir_hint.has_value());
+    CHECK_EQ(selection.client_save, account_save);
+
+    // Only an explicit startup -ownerdir scopes the server.
+    selection = ds::config::path::ResolveProcessSaveSelection(false, 12345, "67890");
+    REQUIRE(selection.ownerdir_hint.has_value());
+    CHECK_EQ(*selection.ownerdir_hint, std::string{"67890"});
+    CHECK_EQ(selection.client_save, owner_save);
+
+    // A named owner still scopes the server, but owns no client_save.
+    selection = ds::config::path::ResolveProcessSaveSelection(false, 12345, "steam_owner");
+    REQUIRE(selection.ownerdir_hint.has_value());
+    CHECK_EQ(*selection.ownerdir_hint, std::string{"steam_owner"});
+    CHECK(selection.client_save.empty());
+
+    // Clients never take an owner hint, even with -ownerdir on the command line.
+    selection = ds::config::path::ResolveProcessSaveSelection(true, 12345, "67890");
+    CHECK_FALSE(selection.ownerdir_hint.has_value());
+    CHECK_EQ(selection.client_save, account_save);
+
+    // No identity: nothing to read or write.
+    selection = ds::config::path::ResolveProcessSaveSelection(true, 0, "");
+    CHECK_FALSE(selection.ownerdir_hint.has_value());
+    CHECK(selection.client_save.empty());
+}
+
+TEST_CASE("test_enabled_dst_mods/persistent_root_env_forms") {
+    auto guard = guard_env();
+    clear_seams();
+    EnvGuard home_guard({"HOME", "USERPROFILE"});
+    const auto home = make_temp_dir("ds_path_home");
+    set_env("HOME", home.string().c_str());
+    set_env("USERPROFILE", home.string().c_str());
+
+    set_env("persistent_storage_root", "relative-root");
+    CHECK_EQ(ds::config::path::GetClientSaveDirForAccount(7),
+             home / "relative-root" / "DoNotStarveTogether" / "7" / "client_save");
+
+    set_env("persistent_storage_root", "APP:Klei/");
+    const auto app_save = ds::config::path::GetClientSaveDirForAccount(7);
+    REQUIRE_FALSE(app_save.empty());
+    CHECK_EQ(app_save.filename(), fs::path{"client_save"});
+    CHECK_EQ(app_save.parent_path().filename(), fs::path{"7"});
+    CHECK_EQ(app_save.parent_path().parent_path().filename(), fs::path{"DoNotStarveTogether"});
+#if defined(_WIN32)
+    CHECK_EQ(app_save.parent_path().parent_path().parent_path().filename(), fs::path{"Klei"});
+#else
+    CHECK_EQ(app_save.parent_path().parent_path().parent_path().filename(), fs::path{".klei"});
+#endif
+}
+
+TEST_CASE("test_enabled_dst_mods/server_game_info_env_overrides") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto persist = make_temp_dir("ds_path_game_info");
+    set_env("persistent_storage_root", persist.string().c_str());
+    set_env("conf_dir", "conf-from-env");
+    set_env("config_dir", "config-from-env");
+    set_env("cluster", "Cluster_7");
+    set_env("shard", "Caves");
+
+    const auto info = ds::config::path::GetServerGameInfo();
+    CHECK_EQ(info.persist_root, persist.string());
+    // -conf_dir wins over -config_dir, matching the engine's option names.
+    CHECK_EQ(info.config_dir, fs::path{"conf-from-env"});
+    CHECK_EQ(info.cluster_name, fs::path{"Cluster_7"});
+    CHECK_EQ(info.shared_name, fs::path{"Caves"});
+
+    clear_seams();
+    const auto defaults = ds::config::path::GetServerGameInfo();
+    CHECK_EQ(defaults.config_dir, fs::path{"DoNotStarveTogether"});
+    CHECK_EQ(defaults.cluster_name, fs::path{"Cluster_1"});
+    CHECK_EQ(defaults.shared_name, fs::path{"Master"});
+#if defined(_WIN32) || defined(__APPLE__)
+    CHECK_EQ(defaults.persist_root, std::string{"APP:Klei/"});
+#else
+    CHECK_EQ(defaults.persist_root, std::string{".klei/"});
+#endif
 }
 
 #if !defined(_WIN32)

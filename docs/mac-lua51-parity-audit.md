@@ -257,6 +257,7 @@
 - parser/llex 47/47：token 枚举 0x101-0x11f、luaX_tokens 31 项表、转义表逐字节核对。
 - executionerror 三件套 + luaD_pcall（`CMP [_g_had_execution_error@0x467d68],0`+CMOVZ，仅读不写、置位返回 1）与树完全一致。
 - 注册表逐字节复验：base(24)/co(6)/io(10)/file(9)/os(4)/str(15)/table(9)/math(28)/debug(14)/package(loadlib,seeall)/ll(module,require)/lualibs(7+显式 io/os) —— 与树一致（含 os 沙箱、无 popen）。
+- 跨平台复核（Ghidra，Linux r759671 `dst_linux_r759671`）：`luaopen_io @0x5bbb60` 注册的 io 表 `0x6e9600` 只有 **9 项**（close/flush/input/lines/open/output/read/type/write，第 9 项后即 `(0,0)`），os 表 `0x6e96c0` 4 项（clock/date/difftime/time）；`"tmpfile" @0x1065a4` 无任何引用（CRT/导入名字池死串），`"popen" @0x62ca46` 只被 `luaopen_io` 里那段 `lua_getfield(io,"popen")` 残码引用。即 **Windows/Linux 出货版同时删 popen 与 tmpfile**，mac 侧 io(10) 不适用于这两个平台 —— 裁剪以目标平台的注册表为准。
 - 导出面：`lua51.def` 全部 126 个导出名在二进制中均有符号。
 - 运行期提示（本机无法运行 mac 客户端，未实测）：按 A9 结论，在官方 mac 客户端里
   `loadstring("\27Lua...")` 应报 `<name>: Disallowed functionality in precompiled chunk`；

@@ -18,7 +18,7 @@ struct CascadeContext {
     std::string modmain_path;
     std::vector<std::string> aliases;
     std::optional<bool> client_disable_jit_when_server;
-    // optional path hints for server
+    // Owner directory explicitly specified at dedicated server startup
     std::optional<std::string> ownerdir_hint;
     // client write-back path (filled by SaveFileSource when known)
     std::optional<std::string> save_file;

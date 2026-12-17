@@ -209,7 +209,7 @@ std::filesystem::path server_profile_path() {
             ownerdir = ownerdir_value;
         }
         std::string reason;
-        profile = GetServerModOverridesForAdmission(game_info, ownerdir, &reason);
+        profile = GetServerModOverridesPath(game_info, ownerdir, &reason);
     }
     return profile;
 }

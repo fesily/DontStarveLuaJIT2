@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from threading import Thread
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from harness.game_dir import find_server_exe
 from harness.inject_env import build_inject_env
@@ -24,15 +26,49 @@ from harness.logs import LogWatcher, safe_print
 SHUTDOWN_TIMEOUT = 30.0
 KILL_WAIT_TIMEOUT = 10.0
 STDOUT_DRAIN_TIMEOUT = 2.0
+FATAL_PATTERNS = ("Access violation", "EXCEPTION_ACCESS_VIOLATION", "Fatal Error", "pure virtual")
 
 
 class DedicatedProc:
     def __init__(self) -> None:
+        self.name = "dedicated"
         self.proc: Optional[subprocess.Popen] = None
         self.exe: Optional[Path] = None
-        self.logs = LogWatcher()
+        self.started_at: Optional[float] = None
+        self.observations: list[tuple[float, str]] = []
+        self.on_observe: Optional[Callable] = None
+        self.fatal = False
+        self.observation_error: Optional[str] = None
+        self._observation_lock = threading.Lock()
+        self.logs = LogWatcher(on_line=self._observe)
         self._stdout_reader: Optional[Thread] = None
         self._reported_exit = False
+
+    def _observe(self, line: str) -> None:
+        observed_at = time.perf_counter()
+        if self.on_observe is not None:
+            try:
+                self.on_observe(self, observed_at, line)
+            except Exception as exc:
+                self.observation_error = f"{type(exc).__name__}: {exc}"
+                self.fatal = True
+        with self._observation_lock:
+            self.observations.append((observed_at, line))
+        if any(pattern.lower() in line.lower() for pattern in FATAL_PATTERNS):
+            self.fatal = True
+
+    @property
+    def lines(self) -> list[str]:
+        return self.logs.snapshot()
+
+    def elapsed_until(self, marker: str) -> Optional[float]:
+        if self.started_at is None:
+            return None
+        with self._observation_lock:
+            for observed_at, line in self.observations:
+                if marker in line:
+                    return observed_at - self.started_at
+        return None
 
     def start(
         self,
@@ -43,6 +79,7 @@ class DedicatedProc:
         force_mods: str = "",
         extra_env: Optional[dict] = None,
         extra_args: Optional[List[str]] = None,
+        on_observe: Optional[Callable] = None,
     ) -> None:
         exe = find_server_exe(game_dir)
         if exe is None:
@@ -54,6 +91,7 @@ class DedicatedProc:
 
         cmd = [
             str(exe),
+            "-offline",
             "-persistent_storage_root",
             str(persist_root),
             "-conf_dir",
@@ -81,9 +119,11 @@ class DedicatedProc:
         safe_print(f"[harness] cwd={exe.parent} force_enable_mods={force_mods}")
 
         self.exe = exe
+        self.on_observe = on_observe
         self.logs.watch_file(persist_root / "DoNotStarveTogether" / cluster / shard / "server_log.txt")
         self.logs.watch_file(exe.parent / "DontStarveInjector_server.log")
         self.logs.watch_file(exe.parent / "DontStarveInjector_server_master.log")
+        self.started_at = time.perf_counter()
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -112,12 +152,15 @@ class DedicatedProc:
         except (BrokenPipeError, OSError) as exc:
             safe_print(f"[harness] stdin failed: {exc}")
 
-    def stop(self, timeout: float = SHUTDOWN_TIMEOUT) -> int:
-        """Graceful shutdown (``c_shutdown(true)``), then kill; no-op if unused."""
+    def stop(
+        self, timeout: float = SHUTDOWN_TIMEOUT, *, graceful_lua: Optional[str] = "c_shutdown(true)",
+    ) -> int:
+        """Optionally send a shutdown command, then wait and kill; no-op if unused."""
         if self.proc is None:
             return 0
         if self.alive():
-            self.send_lua("c_shutdown(true)")
+            if graceful_lua:
+                self.send_lua(graceful_lua)
             try:
                 self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
