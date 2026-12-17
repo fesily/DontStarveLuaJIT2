@@ -19,6 +19,7 @@ ds_perf_setup_world()
 # are forced awake (no client keeps them simulated), and no dbg helpers are
 # required.
 SCENE_1504 = (_SETUP_WORLD + r'''
+math.randomseed(2026)
 local wx,wy,wz = TheWorld.components.playerspawner:GetAnySpawnPoint()
 math.randomseed(2026)
 local spawned = {}
@@ -112,6 +113,7 @@ print("DS_PERF_SPAWNED", #spawned, #turrets, #catapults, #center_targets, wx, 0,
 
 # 1,060-entity cold/warm burst stress scene.
 SCENE_1060 = (_SETUP_WORLD + r'''
+math.randomseed(1337)
 local wx,wy,wz = TheWorld.components.playerspawner:GetAnySpawnPoint()
 math.randomseed(1337)
 local spawned = {}
@@ -261,6 +263,7 @@ function cmp:OnWallUpdate(dt)
   M.prev=now
 end
 local ent={wallupdatecomponents={[cmp]=true}}
+function ent:GetComponentName() return "DS_PERF_MEASURE" end
 WallUpdatingEnts[ent]=ent
 M.ent=ent
 M.start=now_ms()

@@ -66,6 +66,13 @@ static constexpr u64 kConsoleInputVTableVa = 0xec99d8;
 // libDontStarve.so ELF VA of the process-global Lua io.open write-sandbox flag
 // (Ghidra: g_bLuaIoOpenWriteSandboxed).
 static constexpr u64 kLuaIoOpenWriteSandboxedVa = 0xf47b80;
+// WorldSim::SimThread constructor calls RakPeerInterface::Get64BitUniqueRandomNumber
+// at 0x78c4d4; its return address is 0x78c4d8.
+static constexpr u64 kWorldSeedCallerReturnVa = 0x78c4d8;
+#ifndef FIXTURE_WORLD_SEED
+#define FIXTURE_WORLD_SEED 0
+#endif
+static constexpr u64 kFixtureWorldSeed = FIXTURE_WORLD_SEED;
 static constexpr u64 kPageSize = 0x4000;
 static constexpr u32 kPtDynamic = 2;
 static constexpr u32 kProtRead = 1;
@@ -122,6 +129,11 @@ static StreamMainFn g_orig_stream_main = nullptr;
 
 using ConsoleEnabledFn = bool (*)();
 static ConsoleEnabledFn g_orig_console_enabled = nullptr;
+
+using Get64BitRandomFn = unsigned long long (*)();
+static Get64BitRandomFn g_orig_get64_random = nullptr;
+
+static u64 dst_image_base();
 
 // Resolve a libDontStarve export's R_AARCH64_JUMP_SLOT and point it at
 // replacement. Returns the original target (or null when the symbol has no
@@ -185,6 +197,18 @@ static void *replace_plt_function(const char *symbol, void *replacement)
     return nullptr;
 }
 
+static unsigned long long fixture_get64_random(unsigned long long time_value)
+{
+    void *caller = __builtin_return_address(0);
+    u64 expected = dst_image_base() + kWorldSeedCallerReturnVa;
+    if (reinterpret_cast<u64>(caller) == expected) {
+        unsigned int target = static_cast<unsigned int>(kFixtureWorldSeed);
+        unsigned int now = static_cast<unsigned int>(time_value);
+        return static_cast<unsigned long long>(target - now);
+    }
+    return g_orig_get64_random ? g_orig_get64_random() : 0;
+}
+
 static bool fixture_console_enabled()
 {
     static const char msg[] =
@@ -222,6 +246,22 @@ __attribute__((constructor)) static void fixture_init(void)
     mprotect((void *)page, 0x4000, kProtRead);
     static const char msg[] = "[android-fixture] console vtable hook installed\n";
     write(2, msg, sizeof(msg) - 1);
+
+    if (kFixtureWorldSeed != 0) {
+        g_orig_get64_random = reinterpret_cast<Get64BitRandomFn>(
+            replace_plt_function(
+                "_ZN6RakNet16RakPeerInterface26Get64BitUniqueRandomNumberEv",
+                reinterpret_cast<void *>(fixture_get64_random)));
+        if (g_orig_get64_random != nullptr) {
+            static const char seed_msg[] =
+                "[android-fixture] world seed hooked\n";
+            write(2, seed_msg, sizeof(seed_msg) - 1);
+        } else {
+            static const char seed_err[] =
+                "[android-fixture] world seed hook failed\n";
+            write(2, seed_err, sizeof(seed_err) - 1);
+        }
+    }
 
     u8 sandboxed = *dst_global<u8>(kLuaIoOpenWriteSandboxedVa);
     static const char global_ok[] = "[android-fixture] global access ok: lua io write sandbox=";

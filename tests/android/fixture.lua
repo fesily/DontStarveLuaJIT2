@@ -39,6 +39,9 @@ end
 -- reloads this file via the console. Wait through worldgen/load for LobbyScreen,
 -- call its final spawn callback directly (no button/panel clicks), close the
 -- post-spawn dialog, and report the HUD screen once ThePlayer exists.
+if rawget(_G, "DST_SNAPSHOT_MODE") then
+    dofile("dst_bullet_snapshot.lua")
+end
 local spawn_requested = false
 StartStaticThread(function()
     for _ = 1, 2400 do
