@@ -118,7 +118,7 @@ After a mod update (Workshop update / new Release package) **re-run** the instal
 
 Deploy model (from 2026-08-06): **shell only** in game `bin64`; real **Injector** at the **mod root**.
 
-> Troubleshooting: every boot writes the resolve source / module path / load result to `<game>/data/unsafedata/ds_luajit_boot.log` (the installer also prints a `[CHECK]` summary; on Linux run `./install_linux.sh selftest` any time). Check that log first when an install seems to have no effect.
+> Troubleshooting: every boot writes the resolve source / module path / load result to `<game>/data/unsafedata/ds_luajit_boot.log` - on macOS that is `~/Library/Logs/DontStarveLuaJIT/ds_luajit_boot.log`, because every file inside the `.app` is covered by the signature seal and a log cannot live there (the installer also prints a `[CHECK]` summary; on Linux run `./install_linux.sh selftest` any time). Check that log first when an install seems to have no effect.
 
 ### Windows (manual)
 
@@ -199,6 +199,8 @@ The shell (Winmm / stub) resolves env first, then the marker file, then mod cand
   `sudo codesign --force --entitlements ./my.xml -fs Dontstarve "/Users/*/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app"`
 
   Verify with `codesign -d --entitlements :- <app>` that `allow-dyld-environment-variables` / `disable-library-validation` are present.
+
+  > Order matters: `install_macos.sh` writes the stub to `MacOS/libInjector.dylib` and the marker to `data/unsafedata/`, and both are inside the signature seal — **install first, then sign**. Re-running the installer requires re-signing; otherwise `codesign --verify --deep --strict` reports `a sealed resource is missing or invalid`.
 
 - Install the shell and the real module (same "shell only" model as Windows):
   - Copy the **stub** `Luajit/bin64/osx/shell/libInjector.dylib` into the folder holding the game executable (`dontstarve_steam.app/Contents/MacOS/`).

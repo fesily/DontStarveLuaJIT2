@@ -20,7 +20,13 @@ SERVER_EXE_RELATIVE = (
     # Contents/MacOS is the one canonical bundle spelling. Listing a "MacOs" variant too lets a
     # case-insensitive volume hand back a non-canonical string, which the injector then compares
     # against dyld's canonical module path and loses.
+    #
+    # The plain name comes first on purpose: after install_macos.sh it is a ~322 B launcher shim
+    # that _MIN_REAL_EXE_BYTES rejects, so the real renderer still wins; but a Steam update
+    # restores the plain name to a FRESH image and leaves our renamed _1 behind, and only this
+    # order picks the fresh one instead of the stale one.
     Path("MacOS") / "dontstarve_dedicated_server_nullrenderer",
+    Path("MacOS") / "dontstarve_dedicated_server_nullrenderer_1",
 )
 
 # Client binary names, in preference order. ``_1`` is the real ELF left behind
@@ -31,10 +37,11 @@ CLIENT_EXE_RELATIVE = (
     Path("bin64") / "dontstarve_steam_x64",
     Path("bin64") / "dontstarve_steam_x64_1",
     Path("bin64") / "dontstarve_steam.exe",
-    # Same reasoning as the server entry above: on macOS the real renderer is the
-    # ``_1`` binary inside the app bundle, and the shipped name is a launcher shim.
-    Path("MacOS") / "dontstarve_steam_1",
+    # Same reasoning (and the same ordering) as the server entries above: plain first so a
+    # Steam update's fresh image wins over the stale ``_1`` we left behind, while the shim that
+    # install_macos.sh writes into the plain name is filtered out by size.
     Path("MacOS") / "dontstarve_steam",
+    Path("MacOS") / "dontstarve_steam_1",
 )
 
 # Wrapper scripts under bin64 may be smaller; real renderer binaries are not.

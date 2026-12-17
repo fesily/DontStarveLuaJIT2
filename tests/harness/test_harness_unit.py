@@ -22,7 +22,11 @@ if str(TESTS_DIR) not in sys.path:
 
 from harness import network  # noqa: E402
 from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
-from harness.game_dir import SERVER_EXE_RELATIVE  # noqa: E402
+from harness.game_dir import (  # noqa: E402
+    SERVER_EXE_RELATIVE,
+    find_client_exe,
+    find_server_exe,
+)
 from harness.inject_env import _copy_if_different, stage_inject_shell  # noqa: E402
 from harness.logs import LogWatcher  # noqa: E402
 from harness.mods import injected_mod  # noqa: E402
@@ -62,6 +66,52 @@ class InjectedModTest(unittest.TestCase):
 
             self.assertFalse(dest.exists(), "injected mod folder must be removed on exit")
             self.assertTrue((sibling / "x.lua").is_file(), "sibling mods must survive")
+
+
+class GameBinarySelectionTest(unittest.TestCase):
+    """macOS bundles come in three states and only one rule is safe for all of them.
+
+    After ``install_macos.sh`` the real renderer is ``<name>_1`` and the plain name is a ~322 B
+    launcher shim; a Steam update restores the plain name to a FRESH image and leaves our renamed
+    ``_1`` behind. The shim is rejected by size, so the plain name must come first or the harness
+    silently runs the previous build.
+    """
+
+    CLIENT = ("dontstarve_steam", "dontstarve_steam_1")
+    SERVER = (
+        "dontstarve_dedicated_server_nullrenderer",
+        "dontstarve_dedicated_server_nullrenderer_1",
+    )
+
+    @staticmethod
+    def _shim(path: Path) -> None:
+        path.write_text("#!/bin/bash\nexec ./x_1 \"$@\"\n", encoding="utf-8")
+
+    @staticmethod
+    def _renderer(path: Path) -> None:
+        with open(path, "wb") as handle:
+            handle.truncate(2_000_000)  # well above the 1 MB real-binary floor
+
+    def test_macos_bundle_states(self) -> None:
+        cases = {
+            "installed": (self._shim, self._renderer, 1),
+            "uninstalled": (self._renderer, None, 0),
+            "steam-update": (self._renderer, self._renderer, 0),
+        }
+        for state, (plain, underscore, expected) in cases.items():
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                macos = Path(tmp) / "MacOS"
+                macos.mkdir()
+                for base in (self.CLIENT, self.SERVER):
+                    plain(macos / base[0])
+                    if underscore is not None:
+                        underscore(macos / base[1])
+                client = find_client_exe(Path(tmp))
+                server = find_server_exe(Path(tmp))
+                self.assertIsNotNone(client, state)
+                self.assertIsNotNone(server, state)
+                self.assertEqual(client.name, self.CLIENT[expected], state)
+                self.assertEqual(server.name, self.SERVER[expected], state)
 
 
 class DedicatedExecutorTest(unittest.TestCase):
@@ -111,7 +161,9 @@ class DedicatedExecutorTest(unittest.TestCase):
         ))
 
         def launch(command, **kwargs):
-            self.assertEqual(Path(command[0]), self.exe)
+            # The executor canonicalises the binary path; macOS resolves /var -> /private/var,
+            # so compare resolved forms instead of the raw temp spelling.
+            self.assertEqual(Path(command[0]).resolve(), Path(self.exe).resolve())
             return popen([sys.executable, "-c", next(programs)], **kwargs)
 
         with mock.patch("harness.executor.stage_inject_shell", return_value=True) as stage, \

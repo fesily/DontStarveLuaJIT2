@@ -124,7 +124,7 @@ curl -fsSL https://raw.githubusercontent.com/fesily/DontStarveLuaJIT2/master/ins
 
 安装模型（2026-08-06 起）：**仅注入壳**进游戏 `bin64`；真实 `Injector` 在 **mod 根目录**（与 `modmain.lua` 同级）。
 
-> 排查：每次启动都会把解析来源/模块路径/加载结果写到 `<游戏>/data/unsafedata/ds_luajit_boot.log`（Linux 可随时 `./install_linux.sh selftest` 做一次实测自检）。装了没效果时先看这个日志。
+> 排查：每次启动都会把解析来源/模块路径/加载结果写到 `<游戏>/data/unsafedata/ds_luajit_boot.log`（macOS 写在 `~/Library/Logs/DontStarveLuaJIT/ds_luajit_boot.log`——包内文件都进签名封条，日志不能放在 `.app` 里；Linux 可随时 `./install_linux.sh selftest` 做一次实测自检）。装了没效果时先看这个日志。
 
 ### 方法 1（自动安装）
 - Windows：运行 mod 文件夹内的 `install.bat`。它只做两件事——把包内 `bin64\windows\Winmm.dll` 复制到游戏 `bin64`（内容一致时直接跳过，重复运行结果不变），再把 `data\unsafedata\ds_luajit_injector.path` **覆写**为本次安装的 `Injector.dll` 绝对路径（壳解析真实 Injector 时优先读它，见下面的查找顺序）；该目录里的其它文件（启动日志、`luajit_plugins.json`）不动。另外它还会结束仍在运行的 `dontstarve_*` 进程，以及删掉包根下「有 `.pkg` 孪生」的规范名 `.dll`（那是加载器可随时重建的派生物，没有孪生的 `.dll` 一律不动）；它不迁移 mod 文件
@@ -205,6 +205,8 @@ export LD_PRELOAD=./lib64/libInjector.so   # 游戏目录内的 stub
   `sudo codesign --force --entitlements ./my.xml -fs Dontstarve "/Users/*/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app"`
 
   可用 `codesign -d --entitlements :- <app>` 检查是否已带上 `allow-dyld-environment-variables` / `disable-library-validation`
+
+  > 顺序很关键：`install_macos.sh` 会把 stub 写进 `MacOS/libInjector.dylib`、把 marker 写进 `data/unsafedata/`，两者都在签名封条内，所以 **先安装、再签名**。之后再装一次就要重签，否则 `codesign --verify --deep --strict` 会报 `a sealed resource is missing or invalid`。
 
 - 安装壳与真实模块（同 Windows 的“仅注入壳”模型）：
   - 将 **stub**（薄壳）`Luajit/bin64/osx/shell/libInjector.dylib` 复制到游戏可执行文件所在目录（`dontstarve_steam.app/Contents/MacOS/`）

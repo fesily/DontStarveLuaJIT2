@@ -48,30 +48,106 @@ if (NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
     add_library(signature_updater SHARED ${SOURCES})
 
     if (APPLE)
-        set(GAME_EXECUTABLE_DIR ${GAME_INSTALL_PREFIX}/MacOS)
-        set(GAME_EXECUTABLE_NAME "dontstarve_steam_x64_1")
-        if(NOT EXISTS ${GAME_EXECUTABLE_DIR}/${GAME_EXECUTABLE_NAME})
-            set(GAME_EXECUTABLE_NAME "dontstarve_steam_x64")
-        endif()
-        set(GAME_SERVER_EXECUTABLE_NAME "dontstarve_dedicated_server_nullrenderer_x64_1")
-        if(NOT EXISTS ${GAME_EXECUTABLE_DIR}/${GAME_SERVER_EXECUTABLE_NAME})
-            set(GAME_SERVER_EXECUTABLE_NAME "dontstarve_dedicated_server_nullrenderer_x64")
-        endif()
+        # GAME_INSTALL_PREFIX already names Contents/MacOS (the root CMakeLists
+        # derives it from GAME_DIR, which is .../dontstarve_steam.app/Contents).
+        # Appending another MacOS points one level too deep, where every probe
+        # below fails silently and the targets run a path that cannot exist.
+        set(GAME_EXECUTABLE_DIR "${GAME_INSTALL_PREFIX}")
+        # The bundle ships dontstarve_steam with the real binary kept as
+        # dontstarve_steam_1 behind the install_macos.sh wrapper; there is no
+        # *_x64 spelling on this platform.
+        set(_ds_macos_clients dontstarve_steam_1 dontstarve_steam)
+        set(_ds_macos_servers
+                dontstarve_dedicated_server_nullrenderer_1
+                dontstarve_dedicated_server_nullrenderer)
+        # The bundle has three states and only one thing is constant: the real
+        # image must be a Mach-O, never the ~300-byte shell wrapper. Exec'ing the
+        # wrapper would let the script replace DYLD_INSERT_LIBRARIES with the
+        # injector shell, so the signature tool would never load and the target
+        # would look successful while doing nothing.
+        #   installed      <name>_1 = image, <name> = wrapper
+        #   uninstalled    <name>   = image, no _1
+        #   after a Steam  <name>   = NEW image (Steam's file), <name>_1 = the
+        #   update         OLD image left behind by our rename -> prefer newest
+        # Timestamps settle the last case; a wrapper always loses the magic test.
+        function(_ds_macos_real_binary dir out_var)
+            set(_best "")
+            set(_best_time 0)
+            foreach (candidate IN LISTS ARGN)
+                set(_path "${dir}/${candidate}")
+                if (NOT EXISTS "${_path}")
+                    continue()
+                endif ()
+                file(READ "${_path}" _magic LIMIT 4 HEX)
+                if (NOT (_magic STREQUAL "cffaedfe" OR _magic STREQUAL "cefaedfe"
+                        OR _magic STREQUAL "cafebabe" OR _magic STREQUAL "cafebabf"))
+                    continue()
+                endif ()
+                file(TIMESTAMP "${_path}" _stamp "%s" UTC)
+                if (_stamp GREATER _best_time)
+                    set(_best_time "${_stamp}")
+                    set(_best "${candidate}")
+                endif ()
+            endforeach ()
+            set(${out_var} "${_best}" PARENT_SCOPE)
+        endfunction()
+        _ds_macos_real_binary("${GAME_EXECUTABLE_DIR}" GAME_EXECUTABLE_NAME
+                ${_ds_macos_clients})
+        _ds_macos_real_binary("${GAME_EXECUTABLE_DIR}" GAME_SERVER_EXECUTABLE_NAME
+                ${_ds_macos_servers})
+        if (GAME_EXECUTABLE_NAME AND GAME_SERVER_EXECUTABLE_NAME)
+            message(STATUS "Signatures tool: client=${GAME_EXECUTABLE_NAME} "
+                    "server=${GAME_SERVER_EXECUTABLE_NAME} (${GAME_EXECUTABLE_DIR})")
+        endif ()
+        # A generated cmake/GameDir.cmake means this checkout was pointed at a real
+        # install, so a path that no longer resolves is a configuration error, not
+        # something to paper over with a name that cannot run. Fresh clones (no
+        # generated file) and CI (GAME_DIR forced OFF) only get a status line.
+        if (EXISTS "${CMAKE_SOURCE_DIR}/cmake/GameDir.cmake" AND GAME_DIR)
+            if (NOT IS_DIRECTORY "${GAME_EXECUTABLE_DIR}")
+                message(FATAL_ERROR
+                        "Signatures tool: GAME_INSTALL_PREFIX does not exist: ${GAME_EXECUTABLE_DIR}\n"
+                        "Fix or delete cmake/GameDir.cmake (tools/update_steam_paths.py regenerates it).")
+            endif ()
+            if (NOT GAME_EXECUTABLE_NAME OR NOT GAME_SERVER_EXECUTABLE_NAME)
+                message(FATAL_ERROR
+                        "Signatures tool: no Mach-O game binary under ${GAME_EXECUTABLE_DIR}\n"
+                        "client: ${_ds_macos_clients}; server: ${_ds_macos_servers}")
+            endif ()
+        endif ()
+        if (NOT GAME_EXECUTABLE_NAME)
+            list(GET _ds_macos_clients 0 GAME_EXECUTABLE_NAME)
+        endif ()
+        if (NOT GAME_SERVER_EXECUTABLE_NAME)
+            list(GET _ds_macos_servers 0 GAME_SERVER_EXECUTABLE_NAME)
+        endif ()
         set(PRELOAD_ENV_KEY DYLD_INSERT_LIBRARIES)
+        # Paths are quoted and VERBATIM is set: the install path contains both a
+        # space and an apostrophe ("Don't Starve Together"), and an escaped but
+        # unquoted path makes sh see an unterminated quote and drop the command.
         add_custom_target(create_signatures
-                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}="$<TARGET_FILE:signature_updater>" SIGNATURE_TOOL_MODE=create ${GAME_INSTALL_PREFIX}/${GAME_EXECUTABLE_NAME}
-                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}="$<TARGET_FILE:signature_updater>" SIGNATURE_TOOL_MODE=create ${GAME_INSTALL_PREFIX}/${GAME_SERVER_EXECUTABLE_NAME}
-                WORKING_DIRECTORY ${GAME_INSTALL_PREFIX}
+                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}=$<TARGET_FILE:signature_updater>
+                SIGNATURE_TOOL_MODE=create "${GAME_EXECUTABLE_DIR}/${GAME_EXECUTABLE_NAME}"
+                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}=$<TARGET_FILE:signature_updater>
+                SIGNATURE_TOOL_MODE=create "${GAME_EXECUTABLE_DIR}/${GAME_SERVER_EXECUTABLE_NAME}"
+                WORKING_DIRECTORY "${GAME_EXECUTABLE_DIR}"
+                VERBATIM
         )
         add_custom_target(check_signatures
-                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}="$<TARGET_FILE:signature_updater>" SIGNATURE_TOOL_MODE=check ${GAME_INSTALL_PREFIX}/${GAME_EXECUTABLE_NAME}
-                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}="$<TARGET_FILE:signature_updater>" SIGNATURE_TOOL_MODE=check ${GAME_INSTALL_PREFIX}/${GAME_SERVER_EXECUTABLE_NAME}
-                WORKING_DIRECTORY ${GAME_INSTALL_PREFIX}
+                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}=$<TARGET_FILE:signature_updater>
+                SIGNATURE_TOOL_MODE=check "${GAME_EXECUTABLE_DIR}/${GAME_EXECUTABLE_NAME}"
+                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}=$<TARGET_FILE:signature_updater>
+                SIGNATURE_TOOL_MODE=check "${GAME_EXECUTABLE_DIR}/${GAME_SERVER_EXECUTABLE_NAME}"
+                WORKING_DIRECTORY "${GAME_EXECUTABLE_DIR}"
+                VERBATIM
         )
         add_custom_target(update_signatures
-                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}="$<TARGET_FILE:signature_updater>" SIGNATURE_TOOL_MODE=update ${GAME_INSTALL_PREFIX}/${GAME_EXECUTABLE_NAME}
-                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}="$<TARGET_FILE:signature_updater>" SIGNATURE_TOOL_MODE=update ${GAME_INSTALL_PREFIX}/${GAME_SERVER_EXECUTABLE_NAME}
-                WORKING_DIRECTORY ${GAME_INSTALL_PREFIX}
+                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}=$<TARGET_FILE:signature_updater>
+                SIGNATURE_TOOL_MODE=update "${GAME_EXECUTABLE_DIR}/${GAME_EXECUTABLE_NAME}"
+                COMMAND ${CMAKE_COMMAND} -E env ${PRELOAD_ENV_KEY}=$<TARGET_FILE:signature_updater>
+                SIGNATURE_TOOL_MODE=update "${GAME_EXECUTABLE_DIR}/${GAME_SERVER_EXECUTABLE_NAME}"
+                WORKING_DIRECTORY "${GAME_EXECUTABLE_DIR}"
+                VERBATIM
         )
     else ()
         set(GAME_EXECUTABLE_DIR ${GAME_INSTALL_PREFIX})
