@@ -213,22 +213,46 @@ inline bool looks_complete(const std::filesystem::path &p) {
         ident[2] != 'L' || ident[3] != 'F') {
         return true; // not ELF (e.g. Mach-O): nothing to validate
     }
-    if (ident[4] != 2 /* ELFCLASS64 */ || ident[5] != 1 /* ELFDATA2LSB */) {
-        return true; // format we cannot validate here
+    if (ident[5] != 1 /* ELFDATA2LSB */ || (ident[4] != 1 && ident[4] != 2)) {
+        return true; // format we cannot validate here (e.g. big-endian or non-ELF)
     }
+    const bool elf32 = ident[4] == 1 /* ELFCLASS32 */;
     std::uint64_t phoff = 0;
     std::uint64_t shoff = 0;
     std::uint16_t phentsize = 0;
     std::uint16_t phnum = 0;
     std::uint16_t shentsize = 0;
     std::uint16_t shnum = 0;
-    if (!read_at(32, &phoff, sizeof(phoff)) || !read_at(40, &shoff, sizeof(shoff)) ||
-        !read_at(54, &phentsize, sizeof(phentsize)) || !read_at(56, &phnum, sizeof(phnum)) ||
-        !read_at(58, &shentsize, sizeof(shentsize)) || !read_at(60, &shnum, sizeof(shnum))) {
-        return false;
+    if (elf32) {
+        // Elf32_Ehdr: e_phoff at 28 (4 bytes), e_shoff at 32 (4 bytes),
+        // e_phentsize at 42, e_phnum at 44, e_shentsize at 46, e_shnum at 48.
+        std::uint32_t phoff32 = 0;
+        std::uint32_t shoff32 = 0;
+        if (!read_at(28, &phoff32, sizeof(phoff32)) ||
+            !read_at(32, &shoff32, sizeof(shoff32)) ||
+            !read_at(42, &phentsize, sizeof(phentsize)) ||
+            !read_at(44, &phnum, sizeof(phnum)) ||
+            !read_at(46, &shentsize, sizeof(shentsize)) ||
+            !read_at(48, &shnum, sizeof(shnum))) {
+            return false;
+        }
+        phoff = phoff32;
+        shoff = shoff32;
+    } else {
+        // Elf64_Ehdr: e_phoff at 32 (8 bytes), e_shoff at 40 (8 bytes),
+        // e_phentsize at 54, e_phnum at 56, e_shentsize at 58, e_shnum at 60.
+        if (!read_at(32, &phoff, sizeof(phoff)) || !read_at(40, &shoff, sizeof(shoff)) ||
+            !read_at(54, &phentsize, sizeof(phentsize)) ||
+            !read_at(56, &phnum, sizeof(phnum)) ||
+            !read_at(58, &shentsize, sizeof(shentsize)) ||
+            !read_at(60, &shnum, sizeof(shnum))) {
+            return false;
+        }
     }
+    const std::uint16_t min_phentsize = elf32 ? 32 : 56;
+    const std::uint16_t min_shentsize = elf32 ? 40 : 64;
     if (phnum != 0 &&
-        (phentsize < 56 || phoff > total ||
+        (phentsize < min_phentsize || phoff > total ||
          static_cast<std::uint64_t>(phnum) * phentsize > total - phoff)) {
         return false;
     }
@@ -237,16 +261,30 @@ inline bool looks_complete(const std::filesystem::path &p) {
         std::uint32_t type = 0;
         std::uint64_t offset = 0;
         std::uint64_t filesz = 0;
-        if (!read_at(base, &type, sizeof(type)) || !read_at(base + 8, &offset, sizeof(offset)) ||
-            !read_at(base + 32, &filesz, sizeof(filesz))) {
-            return false;
+        if (elf32) {
+            std::uint32_t offset32 = 0;
+            std::uint32_t filesz32 = 0;
+            // Elf32_Phdr: p_type at 0, p_offset at 4, p_filesz at 16.
+            if (!read_at(base, &type, sizeof(type)) ||
+                !read_at(base + 4, &offset32, sizeof(offset32)) ||
+                !read_at(base + 16, &filesz32, sizeof(filesz32))) {
+                return false;
+            }
+            offset = offset32;
+            filesz = filesz32;
+        } else {
+            if (!read_at(base, &type, sizeof(type)) ||
+                !read_at(base + 8, &offset, sizeof(offset)) ||
+                !read_at(base + 32, &filesz, sizeof(filesz))) {
+                return false;
+            }
         }
         if (type == 1 /* PT_LOAD */ && (offset > total || filesz > total - offset)) {
             return false; // truncated copy
         }
     }
     if (shnum != 0 &&
-        (shentsize < 64 || shoff > total ||
+        (shentsize < min_shentsize || shoff > total ||
          static_cast<std::uint64_t>(shnum) * shentsize > total - shoff)) {
         return false;
     }

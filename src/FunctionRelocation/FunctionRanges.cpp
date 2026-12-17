@@ -26,19 +26,38 @@ namespace function_relocation {
         out.clear();
 #if defined(__linux__)
         std::ifstream file(m.details.path, std::ios::binary);
-        Elf64_Ehdr header{};
-        file.read(reinterpret_cast<char *>(&header), sizeof(header));
-        if (!file || std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 ||
-            header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
-            header.e_phentsize != sizeof(Elf64_Phdr)) return false;
+        unsigned char ident[EI_NIDENT]{};
+        file.read(reinterpret_cast<char *>(ident), sizeof(ident));
+        if (!file || std::memcmp(ident, ELFMAG, SELFMAG) != 0 || ident[EI_DATA] != ELFDATA2LSB) return false;
+        file.clear();
+        file.seekg(0);
         uintptr_t preferred_base = std::numeric_limits<uintptr_t>::max();
-        file.seekg(header.e_phoff);
-        for (size_t i = 0; i < header.e_phnum; ++i) {
-            Elf64_Phdr ph{};
-            file.read(reinterpret_cast<char *>(&ph), sizeof(ph));
-            if (!file) return false;
-            if (ph.p_type == PT_LOAD) preferred_base = std::min(preferred_base, uintptr_t(ph.p_vaddr & ~uint64_t{0xfff}));
+        if (ident[EI_CLASS] == ELFCLASS64) {
+            Elf64_Ehdr header{};
+            file.read(reinterpret_cast<char *>(&header), sizeof(header));
+            if (!file || header.e_phentsize != sizeof(Elf64_Phdr)) return false;
+            file.seekg(header.e_phoff);
+            for (size_t i = 0; i < header.e_phnum; ++i) {
+                Elf64_Phdr ph{};
+                file.read(reinterpret_cast<char *>(&ph), sizeof(ph));
+                if (!file) return false;
+                if (ph.p_type == PT_LOAD) preferred_base = std::min(preferred_base, uintptr_t(ph.p_vaddr & ~uint64_t{0xfff}));
+            }
+        } else if (ident[EI_CLASS] == ELFCLASS32) {
+            Elf32_Ehdr header{};
+            file.read(reinterpret_cast<char *>(&header), sizeof(header));
+            if (!file || header.e_phentsize != sizeof(Elf32_Phdr)) return false;
+            file.seekg(header.e_phoff);
+            for (size_t i = 0; i < header.e_phnum; ++i) {
+                Elf32_Phdr ph{};
+                file.read(reinterpret_cast<char *>(&ph), sizeof(ph));
+                if (!file) return false;
+                if (ph.p_type == PT_LOAD) preferred_base = std::min(preferred_base, uintptr_t(ph.p_vaddr & ~uint32_t{0xfff}));
+            }
+        } else {
+            return false;
         }
+        if (!file) return false;
         if (preferred_base == std::numeric_limits<uintptr_t>::max()) return false;
         // A load bias is never negative: a base below the image's preferred base
         // means the range does not belong to this file.

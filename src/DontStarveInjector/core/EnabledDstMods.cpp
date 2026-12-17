@@ -126,7 +126,7 @@ bool engine_reports_dev_build() {
 #if defined(DS_PLUGIN_HOST_STATIC)
     return false;
 #else
-#  if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
+#  if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64) || defined(DS_SIG_TARGET_LINUX_X86)
     ds::sig::ResolveReport report{};
     if (!ds::sig::host_resolve("core.vm.build_type", &report) || report.target_va == 0) {
         return false;

@@ -14,7 +14,11 @@ if (WIN32)
 elseif(APPLE)
     Set(STEAM_LIBRARIES_PREFIX "osx")
 else()
-    Set(STEAM_LIBRARIES_PREFIX "linux64")
+    if (CMAKE_SIZEOF_VOID_P EQUAL 4)
+        Set(STEAM_LIBRARIES_PREFIX "linux32")
+    else()
+        Set(STEAM_LIBRARIES_PREFIX "linux64")
+    endif()
 endif()
 find_library(STEAM_LIBRARIES
     NAMES steam_api64 steam_api

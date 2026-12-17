@@ -41,6 +41,7 @@ enum Platform : uint32_t {
     kPlatformLinuxX64 = 1u << 1,
     kPlatformMacosX64 = 1u << 2,
     kPlatformMacosArm64 = 1u << 3,
+    kPlatformLinuxX86 = 1u << 4,
     kPlatformAll = 0xFFFFFFFFu,
 };
 
@@ -59,6 +60,8 @@ inline constexpr bool masks_overlap(uint32_t a, uint32_t b) {
 // Every supported target is 64-bit; 32-bit hosts are not built at all.
 #if defined(_WIN32)
 #  define DS_SIG_TARGET_WINDOWS_X64 1
+#elif defined(__linux__) && (defined(__i386__) || defined(__i686__))
+#  define DS_SIG_TARGET_LINUX_X86 1
 #elif defined(__linux__)
 #  define DS_SIG_TARGET_LINUX_X64 1
 #elif defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))

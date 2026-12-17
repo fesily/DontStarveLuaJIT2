@@ -28,14 +28,18 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VERSION = "17.32.1"
+TARGET_ARCH = "auto"
 DEFAULT_SOURCE = ROOT / "3rd" / "frida-gum-src"
 STAGE_ROOT = ROOT / "3rd" / "frida-gum"
 DEF_PATH = ROOT / "tools" / "frida" / "FridaGum.def"
@@ -86,6 +90,13 @@ def map_plat() -> str:
     if s == "Darwin":
         return "osx"
     if s == "Linux":
+        if TARGET_ARCH == "x86":
+            return "linux32"
+        if TARGET_ARCH == "x64":
+            return "linux64"
+        m = platform.machine().lower()
+        if m in ("i386", "i486", "i586", "i686", "x86"):
+            return "linux32"
         return "linux64"
     die(f"unsupported platform: {s}")
     return ""
@@ -189,6 +200,89 @@ def ensure_source(src: Path, version: str) -> None:
             print(f"warn: source describe={desc!r} expected tag {version!r}", flush=True)
     except subprocess.CalledProcessError:
         print("warn: could not describe source tag exactly", flush=True)
+
+
+def fetch_linux_devkit(version: str, plat: str) -> None:
+    """Download Frida's official x86/x64 devkit when no durable archive is staged.
+
+    Building frida-gum for 32-bit x86 with Meson cross-compilation is not shipped
+    by upstream's configure wrapper; the official devkit already contains the
+    amalgamated `frida-gum.h` and static `libfrida-gum.a` this script needs.
+    """
+    if not plat.startswith("linux"):
+        return
+    legacy = STAGE_ROOT / f"_legacy_{plat}"
+    if (legacy / "frida-gum.h").is_file() and (legacy / "libfrida-gum.a").is_file():
+        return
+    arch = "x86" if plat == "linux32" else "x86_64"
+    default_url = (
+        f"https://github.com/frida/frida/releases/download/{version}/"
+        f"frida-gum-devkit-{version}-linux-{arch}.tar.xz"
+    )
+    explicit = os.environ.get("DS_FRIDA_GUM_DEVKIT_URL", "").strip()
+    if explicit:
+        urls = [explicit]
+    else:
+        prefixes = os.environ.get("DS_GITHUB_MIRRORS", "").split()
+        urls = [f"{prefix.rstrip('/')}/{default_url}" for prefix in prefixes]
+        urls.append(default_url)
+
+    download_dir = BUILD_ROOT / "downloads"
+    download_dir.mkdir(parents=True, exist_ok=True)
+    archive = download_dir / f"frida-gum-devkit-{version}-linux-{arch}.tar.xz"
+    if archive.is_file() and archive.stat().st_size < 1000000:
+        archive.unlink()
+    if not archive.is_file():
+        errors: list[str] = []
+        for url in urls:
+            part = archive.with_suffix(archive.suffix + ".part")
+            try:
+                print(f"downloading Frida-Gum devkit: {url}", flush=True)
+                req = urllib.request.Request(url, headers={"User-Agent": "DontStarveLuaJIT2-setup"})
+                with urllib.request.urlopen(req, timeout=60) as resp, part.open("wb") as out:
+                    while True:
+                        chunk = resp.read(1 << 20)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                if part.stat().st_size < 1000000:
+                    raise RuntimeError(f"downloaded file is too small ({part.stat().st_size} bytes)")
+                part.replace(archive)
+                break
+            except Exception as exc:  # noqa: BLE001 - try the next mirror
+                errors.append(f"{url}: {exc}")
+                if part.exists():
+                    part.unlink()
+        else:
+            die(
+                "could not download the Frida-Gum devkit for " + plat + ".\n"
+                + "\n".join(f"  - {err}" for err in errors)
+                + "\nSet DS_FRIDA_GUM_DEVKIT_URL to a direct URL/mirror, or unpack "
+                + f"frida-gum.h + libfrida-gum.a into {legacy} manually."
+            )
+
+    legacy.mkdir(parents=True, exist_ok=True)
+    wanted = {"frida-gum.h", "libfrida-gum.a"}
+    found: set[str] = set()
+    try:
+        with tarfile.open(archive, "r:xz") as tf:
+            for member in tf:
+                base = Path(member.name).name
+                if base not in wanted or not member.isfile():
+                    continue
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                out_path = legacy / base
+                with out_path.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                found.add(base)
+    except (tarfile.TarError, OSError) as exc:
+        die(f"failed to unpack {archive}: {exc}")
+    missing = wanted - found
+    if missing:
+        die(f"{archive.name} did not contain: {', '.join(sorted(missing))}")
+    print(f"staged Frida-Gum devkit -> {legacy} ({archive.stat().st_size} bytes archive)", flush=True)
 
 
 def _is_devkit_gum_artifact(path: Path) -> bool:
@@ -480,10 +574,10 @@ def link_shell_posix(static_lib: Path, header: Path, stage: Path) -> None:
     shutil.copy2(header, inc / "frida-gum.h")
     so_name = "libfrida-gum.dylib" if platform.system() == "Darwin" else "libfrida-gum.so"
     out = work / so_name
-    cc = os.environ.get("CC", "cc")
+    cc_cmd = shlex.split(os.environ.get("CC", "cc"))
     if platform.system() == "Darwin":
         cmd = [
-            cc,
+            *cc_cmd,
             "-shared",
             "-o",
             str(out),
@@ -498,8 +592,12 @@ def link_shell_posix(static_lib: Path, header: Path, stage: Path) -> None:
         ]
     else:
         cmd = [
-            cc,
+            *cc_cmd,
             "-shared",
+        ]
+        if map_plat() == "linux32":
+            cmd.append("-m32")
+        cmd += [
             "-o",
             str(out),
             str(SHELL_C),
@@ -766,6 +864,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("-f", "--force", action="store_true", help="Rebuild even if stage fingerprint matches")
     p.add_argument("-v", "--version", default=DEFAULT_VERSION, help=f"Frida-gum version tag (default {DEFAULT_VERSION})")
     p.add_argument(
+        "--arch",
+        choices=("auto", "x64", "x86"),
+        default="auto",
+        help="Target architecture for Linux staging (default: auto)",
+    )
+    p.add_argument(
         "--source",
         type=Path,
         default=DEFAULT_SOURCE,
@@ -796,10 +900,16 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    global TARGET_ARCH
     args = parse_args()
+    TARGET_ARCH = args.arch
     plat = map_plat()
     stage = STAGE_ROOT / plat
     src = args.source.resolve()
+    if (plat == "linux32" and not args.skip_meson
+            and not os.environ.get("DS_FRIDA_GUM_FORCE_MESON")):
+        fetch_linux_devkit(args.version, plat)
+        args.skip_meson = True
     if not args.skip_meson:
         ensure_source(src, args.version)
     configure_flags = "default_library=static;devkits=gum;shell=def"

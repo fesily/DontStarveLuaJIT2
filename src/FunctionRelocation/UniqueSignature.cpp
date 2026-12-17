@@ -15,7 +15,7 @@ namespace function_relocation {
                     (insn.id == X86_INS_MOV || insn.id == X86_INS_MOVABS) &&
                     x86.op_count == 2 && x86.operands[1].type == X86_OP_IMM &&
                     module.in_module(static_cast<uintptr_t>(x86.operands[1].imm));
-            auto pattern = instruction_pattern(insn, absolute_address);
+            auto pattern = instruction_pattern(insn, absolute_address, module.got_base, true);
             if (!keep_image_relative) return pattern;
             const auto restore = [&](uint8_t offset, uint8_t size) {
                 constexpr char hex[] = "0123456789abcdef";
@@ -30,7 +30,20 @@ namespace function_relocation {
                 if (op.type == X86_OP_MEM && op.mem.base == X86_REG_RIP &&
                     module.in_module(insn.address + insn.size + op.mem.disp))
                     restore(x86.encoding.disp_offset, x86.encoding.disp_size);
+#if defined(__i386__) || defined(_M_IX86)
+                if (op.type == X86_OP_MEM && op.mem.base == X86_REG_EBX && module.got_base != 0 &&
+                    op.mem.index == X86_REG_INVALID &&
+                    module.in_module(module.got_base + static_cast<intptr_t>(op.mem.disp)))
+                    restore(x86.encoding.disp_offset, x86.encoding.disp_size);
+#endif
             }
+#if defined(__i386__) || defined(_M_IX86)
+            if (insn.id == X86_INS_ADD && module.got_base != 0 && x86.op_count == 2 &&
+                x86.operands[0].type == X86_OP_REG && x86.operands[0].reg == X86_REG_EBX &&
+                x86.operands[1].type == X86_OP_IMM &&
+                insn.address + static_cast<uintptr_t>(x86.operands[1].imm) == module.got_base)
+                restore(x86.encoding.imm_offset, x86.encoding.imm_size);
+#endif
             bool relative_branch = false;
             for (uint8_t i = 0; i < insn.detail->groups_count; ++i)
                 relative_branch |= insn.detail->groups[i] == CS_GRP_BRANCH_RELATIVE;

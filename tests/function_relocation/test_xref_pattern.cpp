@@ -54,6 +54,22 @@ TEST_CASE("test_xref_pattern/sections_and_pattern_tokens") {
     REQUIRE_EQ(scan.targets.size(), 2);
     REQUIRE(scan.scan(reinterpret_cast<uintptr_t>(repeated), 3) == reinterpret_cast<uintptr_t>(repeated));
     REQUIRE_EQ(scan.targets.size(), 1);
+#if defined(__i386__) || defined(_M_IX86)
+    const uint8_t movimm[] = {0xb8, 1, 2, 3, 4, 0x90};
+    const auto wide = function_relocation::make_xref_wildcard_pattern(movimm, 0, 0);
+    REQUIRE_EQ(wide.insn_len, 5);
+    REQUIRE_EQ(wide.pattern, "b8 ?? ?? ?? ??");
+    const uint8_t lea32[] = {0x8d, 0x83, 0, 0, 0, 0};
+    const auto compact = function_relocation::make_xref_wildcard_pattern(lea32, 0, 0);
+    REQUIRE_EQ(compact.insn_len, 6);
+    REQUIRE_EQ(compact.pattern, "8d 83 ?? ?? ?? ??");
+    const uint8_t prefixed[] = {0x66, 0x8d, 0x83, 0, 0, 0, 0};
+    auto decoded = function_relocation::disasm::get_insn(const_cast<uint8_t *>(prefixed), sizeof(prefixed));
+    REQUIRE(decoded);
+    REQUIRE_EQ(function_relocation::instruction_pattern(*decoded, false, 0, true),
+              "66 8d 83 ?? ?? ?? ??");
+    decoded.reset();
+#else
     const uint8_t movabs[] = {0x49, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8};
     const auto wide = function_relocation::make_xref_wildcard_pattern(movabs, 0, 0);
     REQUIRE_EQ(wide.insn_len, 10);
@@ -67,6 +83,7 @@ TEST_CASE("test_xref_pattern/sections_and_pattern_tokens") {
     REQUIRE(decoded);
     REQUIRE_EQ(function_relocation::instruction_pattern(*decoded), "66 48 8d 05 ?? ?? ?? ??");
     decoded.reset();
+#endif
 }
 
 // RIP LEA at +8: 48 8d 05 disp32. Pattern must keep opcode/ModRM and
@@ -75,6 +92,27 @@ TEST_CASE("test_xref_pattern/sections_and_pattern_tokens") {
 TEST_CASE("test_xref_pattern/rip_lea_wildcards_disp32") {
     REQUIRE(ensure_reloc_context());
     std::vector<uint8_t> body(40, 0x90); // nop pad
+#if defined(__i386__) || defined(_M_IX86)
+    // entry+0: 55 89 e5 53 83 ec 28 90  push ebp; mov ebp,esp; push ebx; sub esp,28h; nop
+    body[0] = 0x55;
+    body[1] = 0x89;
+    body[2] = 0xe5;
+    body[3] = 0x53;
+    body[4] = 0x83;
+    body[5] = 0xec;
+    body[6] = 0x28;
+    body[7] = 0x90;
+    // +8: 8d 83 11 22 33 44   lea eax, [ebx+disp]
+    body[8] = 0x8d;
+    body[9] = 0x83;
+    body[10] = 0x11;
+    body[11] = 0x22;
+    body[12] = 0x33;
+    body[13] = 0x44;
+    body[14] = 0x8b;
+    body[15] = 0x00;
+    constexpr size_t expected_insn_len = 6;
+#else
     // entry+0: 48 83 ec 28   sub rsp, 28h
     body[0] = 0x48;
     body[1] = 0x83;
@@ -95,14 +133,26 @@ TEST_CASE("test_xref_pattern/rip_lea_wildcards_disp32") {
     body[15] = 0x48;
     body[16] = 0x8b;
     body[17] = 0x00;
+    constexpr size_t expected_insn_len = 7;
+#endif
 
     const auto xp = function_relocation::make_xref_wildcard_pattern(
             std::span<const uint8_t>{body.data(), body.size()}, 8, /*pad=*/8);
     REQUIRE_FALSE(xp.pattern.empty());
-    REQUIRE_EQ(xp.insn_len, 7);
+    REQUIRE_EQ(xp.insn_len, expected_insn_len);
     // window starts at 0 (xref 8, pad 8) -> pattern_offset 0
 
     const auto toks = split_tokens(xp.pattern);
+#if defined(__i386__) || defined(_M_IX86)
+    REQUIRE_GE(toks.size(), 14);
+    REQUIRE_EQ(toks[8], "8d");
+    REQUIRE_EQ(toks[9], "83");
+    REQUIRE(token_is_wildcard(toks[10]));
+    REQUIRE(token_is_wildcard(toks[11]));
+    REQUIRE(token_is_wildcard(toks[12]));
+    REQUIRE(token_is_wildcard(toks[13]));
+    REQUIRE_EQ(toks[14], "8b");
+#else
     REQUIRE_GE(toks.size(), 15);
     REQUIRE_EQ(toks[8], "48");
     REQUIRE_EQ(toks[9], "8d");
@@ -112,6 +162,7 @@ TEST_CASE("test_xref_pattern/rip_lea_wildcards_disp32") {
     REQUIRE(token_is_wildcard(toks[13]));
     REQUIRE(token_is_wildcard(toks[14]));
     REQUIRE_EQ(toks[15], "48");
+#endif
     REQUIRE_FALSE(token_is_wildcard(toks[0]));
 }
 
@@ -147,6 +198,15 @@ TEST_CASE("test_xref_pattern/mov_imm32_wildcards_imm") {
 TEST_CASE("test_xref_pattern/mid_body_xref_negative_pattern_offset") {
     REQUIRE(ensure_reloc_context());
     std::vector<uint8_t> body(64, 0x90);
+#if defined(__i386__) || defined(_M_IX86)
+    body[24] = 0x8d;
+    body[25] = 0x8b;
+    body[26] = 0xaa;
+    body[27] = 0xbb;
+    body[28] = 0xcc;
+    body[29] = 0xdd;
+    constexpr size_t expected_insn_len = 6;
+#else
     body[24] = 0x48;
     body[25] = 0x8d;
     body[26] = 0x0d;
@@ -154,17 +214,26 @@ TEST_CASE("test_xref_pattern/mid_body_xref_negative_pattern_offset") {
     body[28] = 0xbb;
     body[29] = 0xcc;
     body[30] = 0xdd;
+    constexpr size_t expected_insn_len = 7;
+#endif
     const auto xp = function_relocation::make_xref_wildcard_pattern(
             std::span<const uint8_t>{body.data(), body.size()}, 24, /*pad=*/8);
     REQUIRE_FALSE(xp.pattern.empty());
-    REQUIRE_EQ(xp.insn_len, 7);
+    REQUIRE_EQ(xp.insn_len, expected_insn_len);
     // window_start = 24-8 = 16, pattern_offset = -16 (entry is byte 0)
     REQUIRE_EQ(xp.pattern_offset, -16);
     const auto toks = split_tokens(xp.pattern);
+#if defined(__i386__) || defined(_M_IX86)
+    REQUIRE_EQ(toks[8], "8d");
+    REQUIRE_EQ(toks[9], "8b");
+    REQUIRE(token_is_wildcard(toks[10]));
+    REQUIRE(token_is_wildcard(toks[13]));
+#else
     REQUIRE_EQ(toks[8], "48");
     REQUIRE_EQ(toks[9], "8d");
     REQUIRE_EQ(toks[10], "0d");
     REQUIRE(token_is_wildcard(toks[11]));
+#endif
 }
 
 TEST_CASE("test_xref_pattern/unknown_insn_empty") {

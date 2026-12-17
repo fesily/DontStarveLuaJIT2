@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <chrono>
 #include <functional>
@@ -50,7 +51,10 @@ namespace {
     static_assert(W_VOTE_CAP == 8.0f, "W_VOTE_CAP locked by plan");
     static_assert(W_VOTE_PER_WINDOW == 1.0f, "W_VOTE_PER_WINDOW locked by plan");
     static_assert(W_CALL_STILL == 1.0f, "W_CALL_STILL locked by plan");
-    static_assert(W_CALL_INLINED == 0.8f, "W_CALL_INLINED locked by plan");
+    // GCC 13 on i386 mis-folds float literal == in constant expressions
+    // (e.g. 0.8f vs 0.8f); compare the locked IEEE-754 bit pattern instead.
+    static_assert(std::bit_cast<uint32_t>(W_CALL_INLINED) == 0x3f4ccccdu,
+                  "W_CALL_INLINED locked by plan");
     static_assert(W_CALL_MISSING == -0.5f, "W_CALL_MISSING locked by plan");
 } // namespace
 
@@ -193,7 +197,7 @@ namespace function_relocation {
             const uint8_t *binary = static_cast<uint8_t *>(func);
             const auto hcs = get_ctx().hcs;
             const auto insn = cs_malloc(hcs);
-            uint64_t address = (uint64_t) func;
+            uint64_t address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(func));
             size_t insn_len = 1024;
             size_t count = 0;
             uint64_t maybe_end = 0;
@@ -218,18 +222,29 @@ namespace function_relocation {
             Signature signature{};
             disasm ds{address, size};
             uintptr_t real_address = (uintptr_t) address;
+            bool ebx_is_got = false;
             for (const auto &insn: ds) {
+                const auto &x86 = insn.detail->x86;
+#if defined(__i386__) || defined(_M_IX86)
+                if (insn.id == X86_INS_ADD && section->got_base != 0 &&
+                    x86.op_count == 2 && x86.operands[0].type == X86_OP_REG &&
+                    x86.operands[0].reg == X86_REG_EBX &&
+                    x86.operands[1].type == X86_OP_IMM &&
+                    insn.address + static_cast<uintptr_t>(x86.operands[1].imm) == section->got_base) {
+                    ebx_is_got = true;
+                }
+#endif
                 if (offset-- > 0) {
                     real_address = insn.address + insn.size;
                     continue;
                 }
                 if (max_len-- == 0) break;
-                const auto &x86 = insn.detail->x86;
                 const bool module_immediate =
                         (insn.id == X86_INS_MOV || insn.id == X86_INS_MOVABS) &&
                         x86.op_count == 2 && x86.operands[1].type == X86_OP_IMM &&
                         section->in_module(static_cast<uintptr_t>(x86.operands[1].imm));
-                signature.asm_codes.push_back(instruction_pattern(insn, module_immediate) + " ");
+                signature.asm_codes.push_back(
+                        instruction_pattern(insn, module_immediate, section->got_base, ebx_is_got) + " ");
             }
             return {signature, real_address};
         }
@@ -632,8 +647,19 @@ namespace function_relocation {
             {
                 disasm ds{std::span{reinterpret_cast<uint8_t *>(original->address),
                                     original->size}};
+                uintptr_t ebx_base = 0;
                 for (auto &insn: ds) {
                     const auto &x86 = insn.detail->x86;
+#if defined(__i386__) || defined(_M_IX86)
+                    if (insn.id == X86_INS_ADD && original->module->got_base != 0 &&
+                        x86.op_count == 2 && x86.operands[0].type == X86_OP_REG &&
+                        x86.operands[0].reg == X86_REG_EBX &&
+                        x86.operands[1].type == X86_OP_IMM &&
+                        insn.address + static_cast<uintptr_t>(x86.operands[1].imm) ==
+                                original->module->got_base) {
+                        ebx_base = original->module->got_base;
+                    }
+#endif
                     if (x86.op_count != 2 || x86.operands[0].type != X86_OP_REG) continue;
                     const char *str = nullptr;
                     if (insn.id == X86_INS_LEA) {
@@ -641,6 +667,15 @@ namespace function_relocation {
                         if (op.type == X86_OP_MEM && reg_is_ip(op.mem.base) &&
                             op.mem.index == X86_REG_INVALID) {
                             const auto tgt = insn.address + insn.size + op.mem.disp;
+                            if (original->module->in_module(tgt) &&
+                                !original->module->in_text(tgt)) {
+                                str = reinterpret_cast<const char *>(tgt);
+                            }
+                        } else if (ebx_base != 0 && op.type == X86_OP_MEM &&
+                                   op.mem.base == X86_REG_EBX &&
+                                   op.mem.index == X86_REG_INVALID &&
+                                   op.mem.segment == X86_REG_INVALID) {
+                            const auto tgt = ebx_base + static_cast<intptr_t>(op.mem.disp);
                             if (original->module->in_module(tgt) &&
                                 !original->module->in_text(tgt)) {
                                 str = reinterpret_cast<const char *>(tgt);
@@ -695,8 +730,20 @@ namespace function_relocation {
                 for (const auto &fn: target->functions) {
                     if (fn.address < limit_address || fn.size == 0) continue;
                     disasm code{reinterpret_cast<uint8_t *>(fn.address), fn.size};
+                    uintptr_t ebx_base = 0;
                     for (const auto &insn: code) {
-                        if (instruction_address_reference(insn) == str_va) note(insn.address);
+                        const auto &x86 = insn.detail->x86;
+#if defined(__i386__) || defined(_M_IX86)
+                        if (insn.id == X86_INS_ADD && target->got_base != 0 &&
+                            x86.op_count == 2 && x86.operands[0].type == X86_OP_REG &&
+                            x86.operands[0].reg == X86_REG_EBX &&
+                            x86.operands[1].type == X86_OP_IMM &&
+                            insn.address + static_cast<uintptr_t>(x86.operands[1].imm) ==
+                                    target->got_base) {
+                            ebx_base = target->got_base;
+                        }
+#endif
+                        if (instruction_address_reference(insn, ebx_base) == str_va) note(insn.address);
                     }
                 }
                 return entry_earliest;
@@ -1014,6 +1061,19 @@ namespace function_relocation {
                     }
                     return false;
                 };
+                const auto is_insn_end = [](uintptr_t entry, size_t span,
+                                            uintptr_t addr) -> bool {
+                    if (addr == entry) return true;
+                    if (addr < entry || addr >= entry + span) return false;
+                    const size_t window = static_cast<size_t>(addr - entry);
+                    function_relocation::disasm ds{std::span{
+                            reinterpret_cast<uint8_t *>(entry), (std::min)(span, window)}};
+                    for (auto &insn: ds) {
+                        if (insn.address + insn.size == addr) return true;
+                        if (insn.address >= addr) return false;
+                    }
+                    return false;
+                };
                 // Unique bytes prove nothing about identity: a generic epilogue
                 // (cmovne/mov/ret) also ends unrelated helpers. When the reference
                 // function calls an already-identified Lua function (index2adr and
@@ -1078,12 +1138,69 @@ namespace function_relocation {
                     return true;
                 };
 
+                // Fixed bytes must never include address-dependent bytes (call/jmp
+                // rel32 immediates, PIC GOT displacements, etc.). On i386 a raw call
+                // displacement byte can collide with a literal instruction byte in
+                // another function and select the wrong entry (e.g. lua_setfenv vs
+                // lua_setmetatable). Build the same wildcard mask used by
+                // instruction_pattern for both the training and target functions.
+                const auto relocation_wild_mask = [](const Function &fn, size_t max_bytes) {
+                    std::vector<uint8_t> wild;
+                    const size_t span = std::min(fn.size, max_bytes);
+                    wild.assign(span, 0);
+                    if (span == 0 || fn.module == nullptr) return wild;
+                    function_relocation::disasm ds{std::span{
+                            reinterpret_cast<uint8_t *>(fn.address), span}};
+                    bool ebx_is_got = false;
+                    for (const auto &insn: ds) {
+                        bool module_immediate = false;
+#if defined(__i386__) || defined(_M_IX86)
+                        const auto &x86 = insn.detail->x86;
+                        if (insn.id == X86_INS_ADD && fn.module->got_base != 0 &&
+                            x86.op_count == 2 && x86.operands[0].type == X86_OP_REG &&
+                            x86.operands[0].reg == X86_REG_EBX &&
+                            x86.operands[1].type == X86_OP_IMM &&
+                            insn.address + static_cast<uintptr_t>(x86.operands[1].imm) ==
+                                    fn.module->got_base) {
+                            ebx_is_got = true;
+                        }
+#endif
+                        const auto pat = instruction_pattern(insn, module_immediate,
+                                                             fn.module->got_base, ebx_is_got);
+                        size_t token = 0;
+                        size_t pos = 0;
+                        while (pos < pat.size()) {
+                            const auto next = pat.find(' ', pos);
+                            const auto token_len =
+                                    (next == std::string::npos ? pat.size() : next) - pos;
+                            const uintptr_t byte_addr = insn.address + token;
+                            if (byte_addr >= fn.address && byte_addr < fn.address + span &&
+                                token_len == 2 && pat[pos] == '?' && pat[pos + 1] == '?') {
+                                wild[byte_addr - fn.address] = 1;
+                            }
+                            ++token;
+                            if (next == std::string::npos) break;
+                            pos = next + 1;
+                        }
+                    }
+                    return wild;
+                };
+                const auto original_wild = relocation_wild_mask(*original, leaf);
                 // A needle longer than the leaf would wrap n - len + 1 (size_t).
                 for (size_t len = (std::min)(size_t{12}, n); len >= 6; --len) {
                     // Prefer mid/late needles over shared prologues.
                     for (size_t off = n - len + 1; off-- > 0; ) {
                         // Shared equal-family prologues start with push r12; skip.
                         if (off < 8) continue;
+                        if (off + len > original_wild.size()) continue;
+                        bool reloc_free = true;
+                        for (size_t k = 0; k < len; ++k) {
+                            if (original_wild[off + k] != 0) {
+                                reloc_free = false;
+                                break;
+                            }
+                        }
+                        if (!reloc_free) continue;
                         size_t nonzero = 0;
                         for (size_t k = 0; k < len; ++k) {
                             if (bytes[off + k] != 0) ++nonzero;
@@ -1117,6 +1234,22 @@ namespace function_relocation {
                         auto *fn = target->find_function(entry);
                         if (!fn || fn->size == 0) continue;
                         if (match >= entry + fn->size) continue;
+                        if (match + len > entry + fn->size) continue;
+                        // The target match must also be free of address-dependent
+                        // bytes, otherwise a literal training byte can collide with
+                        // the target's call displacement.
+                        const auto target_wild = relocation_wild_mask(
+                                *fn, static_cast<size_t>(match - entry) + len);
+                        bool target_reloc_free = true;
+                        const size_t target_off = static_cast<size_t>(match - entry);
+                        for (size_t k = 0; k < len; ++k) {
+                            if (target_wild.size() <= target_off + k ||
+                                target_wild[target_off + k] != 0) {
+                                target_reloc_free = false;
+                                break;
+                            }
+                        }
+                        if (!target_reloc_free) continue;
                         // Train needle at +off must land at roughly +off on target
                         // (rejects equal-family prologue collisions).
                         const auto rel = static_cast<int64_t>(match - entry);
@@ -1133,9 +1266,13 @@ namespace function_relocation {
                         if (!is_insn_boundary(original->address, original->size,
                                               original->address + off))
                             continue;
+                        if (!is_insn_end(original->address, original->size,
+                                         original->address + off + len))
+                            continue;
                         const size_t target_window =
                                 (std::min)(fn->size, std::max(leaf * 2, size_t{256}));
                         if (!is_insn_boundary(entry, target_window, match)) continue;
+                        if (!is_insn_end(entry, target_window, match + len)) continue;
                         collect_expected_calls();
                         if (!expected_calls.empty()) {
                             const auto calls = function_relocation::collect_rel32_call_targets(

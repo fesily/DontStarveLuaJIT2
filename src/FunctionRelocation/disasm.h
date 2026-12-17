@@ -48,7 +48,7 @@ namespace function_relocation {
                 this->buffer = addr;
                 next_buffer = addr;
                 left_buffer_length = buffer.size() - (addr - buffer.data());
-                next_addr = (uint64_t) addr;
+                next_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(addr));
                 scan_insn_size = INT_MAX;
                 return true;
             }
@@ -98,7 +98,8 @@ namespace function_relocation {
             auto code = static_cast<const uint8_t*>(addr);
             const auto hcs  = get_ctx().hcs;
             auto insn = malloc_insn(hcs);
-            if (!cs_disasm_iter(hcs, &code, &size, (uint64_t * ) & addr, insn.get()))
+            uint64_t next_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(addr));
+            if (!cs_disasm_iter(hcs, &code, &size, &next_addr, insn.get()))
                 return {};
             return insn;
         }

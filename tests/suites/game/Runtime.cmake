@@ -5,13 +5,26 @@ if(GAME_DIR)
     set(DS_TEST_GAME_DIR "${GAME_DIR}")
 endif()
 
+# 32-bit builds must drive the 32-bit game binaries (bin/), not the x64
+# binaries that SteamCMD also installs in the same directory (bin64/).
+set(DS_TEST_BIN32 "")
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(DS_TEST_BIN32 "1")
+endif()
+set(DS_TEST_INJECTOR "")
+set(DS_TEST_PLUGIN_DIR "")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(DS_TEST_INJECTOR "${CMAKE_BINARY_DIR}/src/DontStarveInjector/libInjector.so")
+    set(DS_TEST_PLUGIN_DIR "${CMAKE_BINARY_DIR}/src/DontStarveInjector/plugins")
+endif()
+
 function(ds_add_game_runtime_test group name timeout script)
     ds_add_test(${group} ${name}
         COMMAND ${PYTHON_EXECUTABLE_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${script}" ${ARGN})
     # Run Python directly so CTest can see its skip exit code.
     set_tests_properties(${name} PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        ENVIRONMENT "REPO_ROOT=${CMAKE_SOURCE_DIR};PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR};GAME_DIR=${DS_TEST_GAME_DIR};DST_GAME_DIR=${DS_TEST_GAME_DIR};DS_CTEST_REPORT_SKIP=1"
+        ENVIRONMENT "REPO_ROOT=${CMAKE_SOURCE_DIR};PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR};GAME_DIR=${DS_TEST_GAME_DIR};DST_GAME_DIR=${DS_TEST_GAME_DIR};DS_CTEST_REPORT_SKIP=1;DS_TEST_BIN32=${DS_TEST_BIN32};DS_TEST_INJECTOR=${DS_TEST_INJECTOR};DS_TEST_PLUGIN_DIR=${DS_TEST_PLUGIN_DIR}"
         SKIP_RETURN_CODE 77
         TIMEOUT ${timeout}
         LABELS game

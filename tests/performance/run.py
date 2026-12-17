@@ -83,6 +83,14 @@ def release_shell(game: Path, injector: Path):
             path.write_bytes(previous)
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def confirm_runtime(lines: list[str], injector: Path) -> None:
     root = injector.parent.resolve()
     bootstrap = f"[ds-bootstrap] loaded Injector: {injector}"
@@ -91,7 +99,7 @@ def confirm_runtime(lines: list[str], injector: Path) -> None:
             raise RuntimeError("requested Release injector was not confirmed by bootstrap")
     for line in lines:
         match = PLUGIN_LOADED.search(line)
-        if match and not Path(match.group(1).strip()).resolve().is_relative_to(root):
+        if match and not _is_within(Path(match.group(1).strip()).resolve(), root):
             raise RuntimeError(f"plugin outside the Release runtime was loaded: {match.group(1)}")
 
 

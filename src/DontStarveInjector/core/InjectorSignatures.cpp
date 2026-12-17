@@ -63,6 +63,8 @@ EntryDef g_entries[] = {
                 .pattern_offset = 0,
 #if defined(DS_SIG_TARGET_WINDOWS_X64)
                 .platform_mask = kPlatformWindowsX64,
+#elif defined(DS_SIG_TARGET_LINUX_X86)
+                .platform_mask = kPlatformLinuxX86,
 #else
                 .platform_mask = kPlatformLinuxX64,
 #endif

@@ -18,13 +18,17 @@
 #include <unistd.h>
 #endif
 
+static uint64_t address_of(const void *p) {
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+}
+
 // E8/E9 inside movabs's immediate are data, not direct calls, and a false
 // rel32 prefix must not truncate the reloc-free prefix walk. These checks ran
 // before the scenario bodies in the old main().
 TEST_CASE("test_graph_seed/call_bytes_are_not_relocations") {
     REQUIRE(ensure_reloc_context());
     unsigned char embedded[] = {0x48, 0xb8, 0xe8, 0xe9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc3};
-    REQUIRE(function_relocation::collect_rel32_call_targets(reinterpret_cast<uint64_t>(embedded), sizeof(embedded)).empty());
+    REQUIRE(function_relocation::collect_rel32_call_targets(address_of(embedded), sizeof(embedded)).empty());
     unsigned char fake_reloc[] = {0x48, 0x81, 0xc1, 0xe8, 0xe9, 0x00, 0x00, 0xc3};
     REQUIRE_EQ(function_relocation::reloc_free_prefix_len(fake_reloc, sizeof(fake_reloc)), sizeof(fake_reloc));
 }
@@ -38,7 +42,7 @@ TEST_CASE("test_graph_seed/rel32_collects_call_target") {
     buf[2] = 0x00;
     buf[3] = 0x00;
     buf[4] = 0x00;
-    const auto start = reinterpret_cast<uint64_t>(buf);
+    const auto start = address_of(buf);
     const auto tgts = function_relocation::collect_rel32_call_targets(start, sizeof(buf));
     REQUIRE_EQ(tgts.size(), 1);
     REQUIRE_EQ(tgts[0], start + 11);
@@ -87,10 +91,17 @@ TEST_CASE("test_graph_seed/intersect_two_commons_need_fingerprint") {
 
 TEST_CASE("test_graph_seed/reloc_free_prefix_stops_at_rip_lea") {
     REQUIRE(ensure_reloc_context());
+#if defined(__i386__) || defined(_M_IX86)
+    unsigned char loadbuffer[] = {
+            0x55, 0x89, 0xe5, 0x53, 0x83, 0xec, 0x18, 0x90,
+            0x8d, 0x83, 0x00, 0x00, 0x00, 0x00,
+    };
+#else
     unsigned char loadbuffer[] = {
             0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0x34, 0x24,
             0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,
     };
+#endif
     REQUIRE_EQ(function_relocation::reloc_free_prefix_len(loadbuffer, sizeof(loadbuffer)), 8);
 }
 
@@ -101,7 +112,7 @@ TEST_CASE("test_graph_seed/first_rel32_callee_picks_loadbuffer") {
     unsigned char loadstring[64];
     std::memset(loadstring, 0x90, sizeof(loadstring));
     loadbuffer[21] = 0xe8;
-    const auto lb = reinterpret_cast<uint64_t>(loadbuffer);
+    const auto lb = address_of(loadbuffer);
     const int32_t rel = 0x10;
     std::memcpy(loadbuffer + 22, &rel, 4);
     const uint64_t lua_load = lb + 21 + 5 + rel;
@@ -110,7 +121,7 @@ TEST_CASE("test_graph_seed/first_rel32_callee_picks_loadbuffer") {
     const int32_t rel2 = 0x20;
     std::memcpy(loadstring + 6, &rel2, 4);
     const auto hit = function_relocation::filter_by_first_rel32_callee(
-            {lb, reinterpret_cast<uint64_t>(loadstring)}, lua_load);
+            {lb, address_of(loadstring)}, lua_load);
     REQUIRE_EQ(hit.size(), 1);
     REQUIRE_EQ(hit[0], lb);
 }
@@ -120,16 +131,16 @@ TEST_CASE("test_graph_seed/filter_prefix_picks_loadbuffer_shape") {
     unsigned char a[32] = {0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0x34, 0x24, 0x90};
     unsigned char b[32] = {0x55, 0x48, 0x89, 0xfd, 0x48, 0x89, 0xf7, 0x53, 0x90};
     const auto hit = function_relocation::filter_by_reloc_free_prefix(
-            {reinterpret_cast<uint64_t>(a), reinterpret_cast<uint64_t>(b)}, a, 8);
+            {address_of(a), address_of(b)}, a, 8);
     REQUIRE_EQ(hit.size(), 1);
-    REQUIRE(hit[0] == reinterpret_cast<uint64_t>(a));
+    REQUIRE(hit[0] == address_of(a));
 }
 
 struct PltFixture {
     std::array<uint8_t, 512> bytes;
     function_relocation::ModuleSections module{};
 
-    uint64_t address(size_t offset) const { return reinterpret_cast<uint64_t>(bytes.data() + offset); }
+    uint64_t address(size_t offset) const { return address_of(bytes.data() + offset); }
 
     void branch(size_t offset, size_t target, uint8_t opcode = 0xe8) {
         bytes[offset] = opcode;
@@ -138,7 +149,8 @@ struct PltFixture {
     }
 
     void slot(size_t offset, uint64_t target) {
-        std::memcpy(bytes.data() + offset, &target, sizeof(target));
+        const auto value = static_cast<uintptr_t>(target);
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
     }
 
     PltFixture() {
@@ -150,6 +162,18 @@ struct PltFixture {
         bytes[128] = bytes[160] = 0xc3;
         // Plain PLT and CET/NOP-prefixed PLT entries use distinct GOT slots
         // pointing at the same exact callee, inside a coarser FunctionTable span.
+#if defined(__i386__) || defined(_M_IX86)
+        // i386 PIC PLT: jmp *disp(%ebx), with EBX holding the GOT base.
+        module.got_base = static_cast<uintptr_t>(address(384));
+        bytes[256] = 0xff;
+        bytes[257] = 0xa3;
+        const int32_t plain_disp = 0; // slot 384 - got_base 384
+        std::memcpy(bytes.data() + 258, &plain_disp, sizeof(plain_disp));
+        const uint8_t prefixed[] = {0xf3, 0x0f, 0x1e, 0xfb, 0x90, 0x66, 0x90, 0xff, 0xa3};
+        std::memcpy(bytes.data() + 288, prefixed, sizeof(prefixed));
+        const int32_t cet_disp = 8; // slot 392 - got_base 384
+        std::memcpy(bytes.data() + 297, &cet_disp, sizeof(cet_disp));
+#else
         bytes[256] = 0xff;
         bytes[257] = 0x25;
         const int32_t plain_disp = 384 - 262;
@@ -158,6 +182,7 @@ struct PltFixture {
         std::memcpy(bytes.data() + 288, prefixed, sizeof(prefixed));
         const int32_t cet_disp = 392 - 301;
         std::memcpy(bytes.data() + 297, &cet_disp, sizeof(cet_disp));
+#endif
         slot(384, address(128));
         slot(392, address(128));
         module.details.range = {address(0), bytes.size()};
@@ -271,15 +296,23 @@ TEST_CASE("test_graph_seed/unreadable_got_slot") {
     const int32_t call_disp = 32 - 5;
     std::memcpy(bytes + 1, &call_disp, sizeof(call_disp));
     bytes[32] = 0xff;
+#if defined(__i386__) || defined(_M_IX86)
+    bytes[33] = 0xa3;
+    const int32_t got_disp = 0; // EBX = got_base = address + page
+#else
     bytes[33] = 0x25;
     const int32_t got_disp = static_cast<int32_t>(page - 38);
+#endif
     std::memcpy(bytes + 34, &got_disp, sizeof(got_disp));
     REQUIRE_EQ(mprotect(bytes + page, page, PROT_NONE), 0);
     function_relocation::ModuleSections module{};
-    const auto address = reinterpret_cast<uint64_t>(bytes);
+    const auto address = address_of(bytes);
     module.details.range = {address, page * 2};
     module.plt = {address + 32, 16};
     module.got_plt = {address + page, page};
+#if defined(__i386__) || defined(_M_IX86)
+    module.got_base = static_cast<uintptr_t>(address + page);
+#endif
     REQUIRE(function_relocation::collect_rel32_call_targets(module, address, 5) == std::vector<uint64_t>{address + 32});
     // The thunk decoder must also handle a partially readable code prefix.
     bytes[page - 1] = 0xff;

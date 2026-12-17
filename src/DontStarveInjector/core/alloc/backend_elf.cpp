@@ -214,7 +214,10 @@ namespace ds::alloc::detail {
                 }
             };
 
-#if defined(__x86_64__)
+#if defined(__i386__)
+            constexpr unsigned kJumpSlot = R_386_JMP_SLOT;
+            constexpr unsigned kGlobDat = R_386_GLOB_DAT;
+#elif defined(__x86_64__)
             constexpr unsigned kJumpSlot = R_X86_64_JUMP_SLOT;
             constexpr unsigned kGlobDat = R_X86_64_GLOB_DAT;
 #elif defined(__aarch64__)

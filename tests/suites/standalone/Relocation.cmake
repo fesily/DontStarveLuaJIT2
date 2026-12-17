@@ -40,26 +40,27 @@ if (APPLE)
 endif()
 
 # network.stats decoder: synthetic x86-64 windows -> NetStatsLayout (plan step 2).
-# Both shapes are host-independent, and the Linux build ships the Linux shape, so
-# the fixtures run on every platform (only the optional real-binary probe inside
-# the source is Windows-only).
-add_executable(test_net_stats_decode
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_net_stats_decode.cpp
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_stats/ClientPingDecode.cpp)
-target_include_directories(test_net_stats_decode PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_stats
-    ${FUNCTION_RELOCATION_INCLUDE_DIR}
-    ${FRIDA_GUM_INCLUDE_DIR})
-target_compile_features(test_net_stats_decode PRIVATE cxx_std_23)
-target_link_libraries(test_net_stats_decode PRIVATE function_relocation_static Frida::Gum)
-if (DEFINED FRIDA_GUM_RUNTIME)
-  add_custom_command(TARGET test_net_stats_decode POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${FRIDA_GUM_RUNTIME}"
-        "$<TARGET_FILE_DIR:test_net_stats_decode>"
-    VERBATIM)
+# The decoder and the network.stats plugin are x86-64 only; 32-bit builds do not
+# ship that plugin and the decoder fails closed with unsupported architecture.
+if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+  add_executable(test_net_stats_decode
+      ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_net_stats_decode.cpp
+      ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_stats/ClientPingDecode.cpp)
+  target_include_directories(test_net_stats_decode PRIVATE
+      ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_stats
+      ${FUNCTION_RELOCATION_INCLUDE_DIR}
+      ${FRIDA_GUM_INCLUDE_DIR})
+  target_compile_features(test_net_stats_decode PRIVATE cxx_std_23)
+  target_link_libraries(test_net_stats_decode PRIVATE function_relocation_static Frida::Gum)
+  if (DEFINED FRIDA_GUM_RUNTIME)
+    add_custom_command(TARGET test_net_stats_decode POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${FRIDA_GUM_RUNTIME}"
+          "$<TARGET_FILE_DIR:test_net_stats_decode>"
+      VERBATIM)
+  endif()
+  ds_add_test(offline_relocation net_stats_decode COMMAND test_net_stats_decode)
 endif()
-ds_add_test(offline_relocation net_stats_decode COMMAND test_net_stats_decode)
 
 if (UNIX AND NOT APPLE)
   # src/FunctionRelocation finds libdwarf in its own directory scope, so the
@@ -79,23 +80,63 @@ if (UNIX AND NOT APPLE)
   set_tests_properties(eh_frame_starts PROPERTIES
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
-  add_library(elf_plt_collision_fixture SHARED
-      function_relocation/elf_plt_local_fixture.c function_relocation/elf_plt_global_fixture.c)
+  include(CheckLinkerFlag OPTIONAL)
+  set(_ds_has_no_symbolic FALSE)
+  if(COMMAND check_linker_flag)
+      check_linker_flag(C "-Wl,-Bno-symbolic" _ds_has_no_symbolic)
+  endif()
+  if(_ds_has_no_symbolic)
+      add_library(elf_plt_collision_fixture SHARED
+          function_relocation/elf_plt_local_fixture.c function_relocation/elf_plt_global_fixture.c)
+      target_compile_options(elf_plt_collision_fixture PRIVATE -fno-inline)
+      # These fixtures must retain interposable PLT calls despite the project's
+      # default -Bsymbolic-functions policy for production shared libraries.
+      target_link_options(elf_plt_collision_fixture PRIVATE -Wl,-Bno-symbolic)
+      set_target_properties(elf_plt_collision_fixture PROPERTIES C_VISIBILITY_PRESET default)
+      set(_ds_plt_collision_dep elf_plt_collision_fixture)
+  else()
+      # Older GNU ld (e.g. Ubuntu 20.04 binutils 2.34) lacks -Bno-symbolic.
+      # Link the collision fixture through a direct driver command so the global
+      # -Wl,-Bsymbolic-functions flag cannot bind its calls locally (the test
+      # specifically exercises interposable PLT/GOT symbol resolution).
+      add_library(elf_plt_collision_objects OBJECT
+          function_relocation/elf_plt_local_fixture.c function_relocation/elf_plt_global_fixture.c)
+      target_compile_options(elf_plt_collision_objects PRIVATE -fno-inline)
+      set_target_properties(elf_plt_collision_objects PROPERTIES
+          POSITION_INDEPENDENT_CODE ON
+          C_VISIBILITY_PRESET default)
+      set(_ds_collision_out "${CMAKE_CURRENT_BINARY_DIR}/libelf_plt_collision_fixture.so")
+      set(_ds_collision_link_flags "${CMAKE_SHARED_LINKER_FLAGS}")
+      string(REPLACE "-Wl,-Bsymbolic-functions" "" _ds_collision_link_flags "${_ds_collision_link_flags}")
+      separate_arguments(_ds_collision_link_flags UNIX_COMMAND "${_ds_collision_link_flags}")
+      add_custom_command(OUTPUT "${_ds_collision_out}"
+          COMMAND ${CMAKE_C_COMPILER} ${_ds_collision_link_flags} -shared
+              -o "${_ds_collision_out}" $<TARGET_OBJECTS:elf_plt_collision_objects>
+          DEPENDS elf_plt_collision_objects
+          COMMAND_EXPAND_LISTS
+          VERBATIM)
+      add_custom_target(elf_plt_collision_fixture_build ALL DEPENDS "${_ds_collision_out}")
+      add_dependencies(elf_plt_collision_fixture_build elf_plt_collision_objects)
+      add_library(elf_plt_collision_fixture SHARED IMPORTED GLOBAL)
+      set_target_properties(elf_plt_collision_fixture PROPERTIES
+          IMPORTED_LOCATION "${_ds_collision_out}")
+      set(_ds_plt_collision_dep elf_plt_collision_fixture_build)
+  endif()
   add_library(elf_plt_external_fixture SHARED
       function_relocation/elf_plt_local_fixture.c function_relocation/elf_plt_external_fixture.c)
   add_library(elf_plt_provider_fixture SHARED function_relocation/elf_plt_provider_fixture.c)
   target_link_libraries(elf_plt_external_fixture PRIVATE elf_plt_provider_fixture)
-  foreach(_ds_plt_fixture IN ITEMS elf_plt_collision_fixture elf_plt_external_fixture elf_plt_provider_fixture)
+  foreach(_ds_plt_fixture IN ITEMS elf_plt_external_fixture elf_plt_provider_fixture)
       target_compile_options(${_ds_plt_fixture} PRIVATE -fno-inline)
-      # These fixtures must retain interposable PLT calls despite the project's
-      # default -Bsymbolic-functions policy for production shared libraries.
-      target_link_options(${_ds_plt_fixture} PRIVATE -Wl,-Bno-symbolic)
+      if(_ds_has_no_symbolic)
+          target_link_options(${_ds_plt_fixture} PRIVATE -Wl,-Bno-symbolic)
+      endif()
       set_target_properties(${_ds_plt_fixture} PROPERTIES C_VISIBILITY_PRESET default)
   endforeach()
   add_executable(test_elf_plt_symbols function_relocation/test_elf_plt_symbols.cpp)
   target_compile_features(test_elf_plt_symbols PRIVATE cxx_std_23)
   target_link_libraries(test_elf_plt_symbols PRIVATE function_relocation_static Frida::Gum)
-  add_dependencies(test_elf_plt_symbols elf_plt_collision_fixture elf_plt_external_fixture elf_plt_provider_fixture)
+  add_dependencies(test_elf_plt_symbols ${_ds_plt_collision_dep} elf_plt_external_fixture elf_plt_provider_fixture)
   if (TARGET stage_lua51_training)
       add_dependencies(test_elf_plt_symbols stage_lua51_training)
   endif()

@@ -127,20 +127,34 @@ TEST_CASE("test_unique_signature/absolute_image_addresses_stay_masked") {
     REQUIRE(ensure_reloc_context());
     std::array<uint8_t, 128> bytes;
     bytes.fill(0xcc);
+#if defined(__i386__) || defined(_M_IX86)
+    // mov eax, imm32; ret
+    constexpr size_t kImmLen = sizeof(uintptr_t);
+    bytes[16] = 0xb8;
+    constexpr size_t kImmOff = 17;
+    const std::string expected = "b8 ?? ?? ?? ?? c3";
+#else
+    // movabs rax, imm64; ret
+    constexpr size_t kImmLen = sizeof(uintptr_t);
     bytes[16] = 0x48;
     bytes[17] = 0xb8;
+    constexpr size_t kImmOff = 18;
+    const std::string expected = "48 b8 ?? ?? ?? ?? ?? ?? ?? ?? c3";
+#endif
     const auto pointer = reinterpret_cast<uintptr_t>(bytes.data() + 64);
-    std::memcpy(bytes.data() + 18, &pointer, sizeof(pointer));
-    bytes[26] = 0xc3;
+    std::memcpy(bytes.data() + kImmOff, &pointer, kImmLen);
+    const size_t ret_off = kImmOff + kImmLen;
+    bytes[ret_off] = 0xc3;
+    const size_t body_size = ret_off + 1 - 16;
     auto module = module_for(bytes.data(), bytes.size());
     const auto entry = module.text.base_address + 16;
-    module.function_table.add({entry, entry + 11});
+    module.function_table.add({entry, entry + body_size});
     SignatureInfo signature{16, {}, 0};
     REQUIRE(make_unique_signature(module, {&module.text, 1}, entry, signature));
-    REQUIRE_EQ(signature.pattern, "48 b8 ?? ?? ?? ?? ?? ?? ?? ?? c3");
+    REQUIRE_EQ(signature.pattern, expected);
     auto moved_bytes = bytes;
     const auto moved_pointer = reinterpret_cast<uintptr_t>(moved_bytes.data() + 64);
-    std::memcpy(moved_bytes.data() + 18, &moved_pointer, sizeof(moved_pointer));
+    std::memcpy(moved_bytes.data() + kImmOff, &moved_pointer, kImmLen);
     auto moved = module_for(moved_bytes.data(), moved_bytes.size());
     REQUIRE(validate_unique_signature({&moved.text, 1}, signature, moved.text.base_address + 16));
 }

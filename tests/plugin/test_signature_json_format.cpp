@@ -84,6 +84,8 @@ static PlatformWant want_for(const std::string &platform) {
         return {2, 0x77};
     if (platform == "linux-x64")
         return {756039, 0x4321};
+    if (platform == "linux-x86")
+        return {760001, 0x86};
     if (platform == "macos-x64")
         return {1, 0x99};
     return {3, 0x55}; // linux-arm64
@@ -100,6 +102,7 @@ static void test_reads_own_platform_section(const fs::path &dir) {
                               {{"windows-x64", section(759671, {{"lua_gettop", entry(0x1234)}})},
                                {"windows-arm64", section(2, {{"lua_gettop", entry(0x77)}})},
                                {"linux-x64", section(756039, {{"lua_gettop", entry(0x4321)}})},
+                               {"linux-x86", section(760001, {{"lua_gettop", entry(0x86)}})},
                                {"linux-arm64", section(3, {{"lua_gettop", entry(0x55)}})},
                                {"macos-x64", section(1, {{"lua_gettop", entry(0x99)}})}})
                           .dump());

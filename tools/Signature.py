@@ -9,12 +9,12 @@ import argparse
 FORMAT_VERSION = 2
 # Sections are keyed by "<system>-<arch>" (SignatureJson::platform_name()).
 PLATFORMS = ("windows-x64", "windows-arm64", "linux-x64", "linux-arm64",
-             "macos-x64", "macos-arm64")
+             "linux-x86", "macos-x64", "macos-arm64")
 
 
 def host_platform() -> str:
     machine = host.machine().lower()
-    arch = "x64" if machine in ("amd64", "x86_64") else "arm64" if machine in ("arm64", "aarch64") else machine
+    arch = "x64" if machine in ("amd64", "x86_64") else "x86" if machine in ("i386", "i486", "i586", "i686", "x86") else "arm64" if machine in ("arm64", "aarch64") else machine
     system = "windows" if sys.platform.startswith("win") else "macos" if sys.platform == "darwin" else "linux"
     return f"{system}-{arch}"
 

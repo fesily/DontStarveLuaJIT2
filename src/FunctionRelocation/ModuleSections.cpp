@@ -157,6 +157,12 @@ namespace function_relocation {
             return TRUE;
         }, (void *) &sections);
 #endif
+        sections.got_base = 0;
+        if (sections.got_plt.base_address != 0) {
+            sections.got_base = sections.got_plt.base_address;
+        } else if (const auto got_it = sections.sections.find(".got"); got_it != sections.sections.end()) {
+            sections.got_base = got_it->second.base_address;
+        }
         sections.details = {
                 .name = gum_module_get_name(module),
                 .range = *gum_module_get_range(module),
@@ -184,6 +190,7 @@ namespace function_relocation {
         sections.symbol_names.clear();
         // Static GOT/PLT slot -> symbol name table (file semantics, interposition-proof).
         sections.import_slot_names.clear();
+        sections.import_slot_by_index.clear();
         sections.own_symbol_addresses.clear();
 #if defined(__linux__)
         // ELF: enumerate every JUMP_SLOT relocation. Self-references matter here —
@@ -201,8 +208,13 @@ namespace function_relocation {
                             details->symbol->name == nullptr || details->symbol->name[0] == '\0') {
                             return TRUE;
                         }
-                        secs->import_slot_names.try_emplace(static_cast<uintptr_t>(details->address),
-                                                            details->symbol->name);
+                        const auto slot_va = static_cast<uintptr_t>(details->address);
+                        secs->import_slot_names.try_emplace(slot_va, details->symbol->name);
+                        if (details->parent != nullptr && details->parent->name != nullptr &&
+                            (std::string_view{details->parent->name}.ends_with(".rel.plt") ||
+                             std::string_view{details->parent->name}.ends_with(".rela.plt"))) {
+                            secs->import_slot_by_index.push_back(slot_va);
+                        }
                         // This relocation references a particular dynamic symbol.
                         // Prefer its own definition to any same-name .symtab entry.
                         const auto &symbol = *details->symbol;
@@ -521,6 +533,23 @@ namespace function_relocation {
                     continue;
                 }
                 const auto &x86 = insn->detail->x86;
+#if defined(__i386__) || defined(_M_IX86)
+                // i386 lazy PLT stubs are `endbr32; push $reloc_index; jmp plt0`.
+                // The push operand is the .rel.plt entry index, resolved through
+                // the same static import table used by .plt.sec.
+                if (insn->id == X86_INS_PUSH && x86.op_count == 1 &&
+                    x86.operands[0].type == X86_OP_IMM) {
+                    const auto index = static_cast<uint64_t>(x86.operands[0].imm);
+                    if (index < import_slot_by_index.size()) {
+                        const auto it = import_slot_names.find(import_slot_by_index[index]);
+                        if (it != import_slot_names.end()) {
+                            name = &it->second;
+                            break;
+                        }
+                    }
+                    break;
+                }
+#endif
                 if (insn->id != X86_INS_JMP || x86.op_count != 1) {
                     break;
                 }
@@ -529,7 +558,17 @@ namespace function_relocation {
                     next_stub = static_cast<uintptr_t>(op.imm);
                 } else if (op.type == X86_OP_MEM) {
                     // Slot address only — deliberately NOT the slot's runtime value.
-                    const uintptr_t slot = read_operand_rip_mem(*insn, op);
+                    uintptr_t slot = 0;
+#if defined(__i386__) || defined(_M_IX86)
+                    // i386 PIC PLT stubs jump through the module GOT: `jmp *disp(%ebx)`.
+                    if (op.mem.base == X86_REG_EBX && op.mem.index == X86_REG_INVALID &&
+                        got_base != 0) {
+                        slot = got_base + static_cast<intptr_t>(op.mem.disp);
+                    } else
+#endif
+                    {
+                        slot = read_operand_rip_mem(*insn, op);
+                    }
                     const auto it = import_slot_names.find(slot);
                     if (it != import_slot_names.end()) {
                         name = &it->second;
