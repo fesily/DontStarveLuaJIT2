@@ -7,7 +7,13 @@ import re
 import sys
 from pathlib import Path
 
-from steam_env import detect_steam_root, find_game_by_appid, steam_library_paths
+from steam_env import (
+    detect_steam_root,
+    find_game_by_appid,
+    game_root,
+    steam_library_paths,
+    steamapps_of,
+)
 
 
 DEFAULT_APPID = "322330"
@@ -55,13 +61,25 @@ def update_settings(settings_path: Path, steamapps_dir: Path) -> bool:
     return _write_if_changed(settings_path, updated)
 
 
+def steam_appid_path(game_dir: Path) -> Path:
+    """Where the engine looks for ``steam_appid.txt``.
+
+    Windows/Linux read it next to the binary in ``bin64/``; the macOS bundle keeps
+    its executables in ``Contents/MacOS/`` and has no ``bin64/`` at all (writing
+    one there would create a directory nothing reads).
+    """
+    if (game_dir / "MacOS").is_dir():
+        return game_dir / "MacOS" / "steam_appid.txt"
+    return game_dir / "bin64" / "steam_appid.txt"
+
+
 def update_steam_appid(game_dir: Path, appid: str) -> bool:
-    """Write ``bin64/steam_appid.txt`` so the binary can start outside Steam.
+    """Write ``steam_appid.txt`` so the binary can start outside Steam.
 
     Without it ``SteamAPI_Init`` fails ("Steam doesn't seem to be running") and
     the game exits before loading any mod.
     """
-    return _write_if_changed(game_dir / "bin64" / "steam_appid.txt", appid)
+    return _write_if_changed(steam_appid_path(game_dir), appid)
 
 
 def resolve_paths(workspace_root: Path, appid: str, steam_root_arg: str | None) -> tuple[Path, Path]:
@@ -70,12 +88,19 @@ def resolve_paths(workspace_root: Path, appid: str, steam_root_arg: str | None) 
         raise RuntimeError("Steam root not found. Use --steam-root to specify it explicitly.")
 
     libraries = steam_library_paths(steam_root)
-    game_dir = find_game_by_appid(libraries, appid)
-    if game_dir is None:
+    installed = find_game_by_appid(libraries, appid)
+    if installed is None:
         raise RuntimeError(f"Steam app {appid} is not installed in the detected Steam libraries.")
 
-    steamapps_dir = game_dir.parent.parent
-    if steamapps_dir.name.casefold() != "steamapps":
+    # `find_game_by_appid` returns the install directory: the game root on
+    # Windows/Linux, the folder holding `<game>.app` on macOS. GAME_DIR must be the
+    # directory the game runs from, i.e. `.../<game>.app/Contents` there.
+    game_dir = game_root(installed)
+    if game_dir is None:
+        raise RuntimeError(f"Unexpected game path layout: {installed}")
+
+    steamapps_dir = steamapps_of(game_dir)
+    if steamapps_dir is None:
         raise RuntimeError(f"Unexpected game path layout: {game_dir}")
 
     return steamapps_dir.resolve(), game_dir.resolve()
@@ -130,7 +155,7 @@ def main() -> int:
 
     print(f"Updated {game_dir_cmake_path}: {'yes' if cmake_changed else 'no change'}")
     print(f"Updated {settings_path}: {'yes' if settings_changed else 'no change'}")
-    print(f"Updated {game_dir / 'bin64' / 'steam_appid.txt'}: {'yes' if appid_changed else 'no change'}")
+    print(f"Updated {steam_appid_path(game_dir)}: {'yes' if appid_changed else 'no change'}")
     return 0
 
 

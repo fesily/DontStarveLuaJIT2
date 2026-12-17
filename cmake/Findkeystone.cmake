@@ -21,6 +21,7 @@ if (_KEYSTONE_VCPKG_ROOT AND EXISTS "${_KEYSTONE_VCPKG_ROOT}/include/keystone/ke
 
     # Prefer shared; fall back to static basenames used by MSVC/static triplets.
     foreach(_cand IN ITEMS
+            "${_KEYSTONE_VCPKG_ROOT}/lib/libkeystone.dylib"
             "${_KEYSTONE_VCPKG_ROOT}/lib/libkeystone.so"
             "${_KEYSTONE_VCPKG_ROOT}/lib/keystone.lib"
             "${_KEYSTONE_VCPKG_ROOT}/lib/libkeystone.a"
@@ -32,6 +33,7 @@ if (_KEYSTONE_VCPKG_ROOT AND EXISTS "${_KEYSTONE_VCPKG_ROOT}/include/keystone/ke
     endforeach()
 
     foreach(_cand IN ITEMS
+            "${_KEYSTONE_VCPKG_ROOT}/debug/lib/libkeystone.dylib"
             "${_KEYSTONE_VCPKG_ROOT}/debug/lib/libkeystone.so"
             "${_KEYSTONE_VCPKG_ROOT}/debug/lib/keystone.lib"
             "${_KEYSTONE_VCPKG_ROOT}/debug/lib/libkeystone.a"

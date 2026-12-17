@@ -64,5 +64,11 @@
       "name": "libdwarf",
       "platform": "linux"
     }
+  ],
+  "overrides": [
+    {
+      "name": "fmt",
+      "version": "11.2.0"
+    }
   ]
 }

@@ -1,0 +1,25 @@
+Apple: do not use pipe2() in lib/socketpair.c.
+
+The macOS 27 SDK declares pipe2() with an availability of macOS 27.0 while the
+deployment target stays at the host version, so the port fails on
+-Werror=partial-availability:
+
+  lib/socketpair.c:55:6: error: 'pipe2' is only available on macOS 27.0 or newer
+    [-Werror,-Wunguarded-availability-new]
+
+-Wunguarded-availability-new is a sub-diagnostic of -Wpartial-availability,
+which the port enables as an error. Fall back to the portable pipe()+fcntl()
+path on Apple; it produces the same CLOEXEC/non-blocking pair. Upstream fixed
+this class of build break after 8.15.0.
+
+--- a/lib/socketpair.c
++++ b/lib/socketpair.c
+@@ -50,7 +50,7 @@
+ 
+ int Curl_pipe(curl_socket_t socks[2], bool nonblocking)
+ {
+-#ifdef HAVE_PIPE2
++#if defined(HAVE_PIPE2) && !defined(__APPLE__)
+   int flags = nonblocking ? O_NONBLOCK | O_CLOEXEC : O_CLOEXEC;
+   if(pipe2(socks, flags))
+     return -1;

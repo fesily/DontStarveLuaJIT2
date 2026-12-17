@@ -152,12 +152,38 @@ if (ENABLE_STEAM_SUPPORT)
     target_link_libraries(Injector PRIVATE ${STEAM_LIBRARIES})
 endif()
 
-# Portable: only $ORIGIN (no host abs paths). BUILD==INSTALL so RPATH_CHANGE works.
-# Local debug: stage deps into Mod/deps (cmake --install) or set LD_LIBRARY_PATH.
-set_target_properties(Injector PROPERTIES
-    INSTALL_RPATH "$ORIGIN/deps"
-    BUILD_RPATH "$ORIGIN/deps"
-)
+# Portable: only the loader-relative token (no host abs paths). BUILD==INSTALL so
+# RPATH_CHANGE works. Local debug: stage deps into Mod/deps (cmake --install) or
+# set LD_LIBRARY_PATH / DYLD_LIBRARY_PATH.
+if (APPLE)
+    set(DS_LOADER_DIR "@loader_path")
+    # The Steam SDK dylib records @loader_path/libsteam_api.dylib; for the
+    # mod-root Injector that means "next to the mod", where nothing ships it, and
+    # a second copy would give the process two Steam API states. The game's own
+    # copy lives in <app>/Contents/Library, i.e. @executable_path/../Library.
+    # BUILD_RPATH additionally carries the Steam SDK directory: the POST_BUILD rewrite below
+    # turns the dependency into @rpath/libsteam_api.dylib, and CMake does not add a linked
+    # dylib's own directory to the build tree, which left the build-tree module unloadable.
+    set(_ds_steam_rpath "")
+    if (STEAM_LIBRARIES)
+        get_filename_component(_ds_steam_dir "${STEAM_LIBRARIES}" DIRECTORY)
+        set(_ds_steam_rpath "${_ds_steam_dir}")
+    endif()
+    set_target_properties(Injector PROPERTIES
+        INSTALL_RPATH "${DS_LOADER_DIR}/deps;@executable_path/../Library"
+        BUILD_RPATH "${DS_LOADER_DIR}/deps;${_ds_steam_rpath}")
+    add_custom_command(TARGET Injector POST_BUILD
+        COMMAND /usr/bin/install_name_tool
+            -change "@loader_path/libsteam_api.dylib" "@rpath/libsteam_api.dylib"
+            "$<TARGET_FILE:Injector>"
+        VERBATIM)
+else()
+    set(DS_LOADER_DIR "$ORIGIN")
+    set_target_properties(Injector PROPERTIES
+        INSTALL_RPATH "${DS_LOADER_DIR}/deps"
+        BUILD_RPATH "${DS_LOADER_DIR}/deps"
+    )
+endif()
 
 add_dependencies(Injector create_missfuncs)
 add_dependencies(Injector create_modinfo_hpp)
@@ -217,8 +243,10 @@ if (TARGET liblua_static)
     # (liblua_static is built with hidden visibility on ELF).
     target_link_libraries(Injector PRIVATE liblua_static)
     add_dependencies(Injector liblua_static)
-    if (NOT MSVC)
+    if (NOT MSVC AND NOT APPLE)
         # Defense in depth: do not re-export static lib symbols from Injector.so
+        # (--exclude-libs is GNU ld only; on Darwin liblua_static is already
+        # compiled with -fvisibility=hidden, which Mach-O honors).
         target_link_options(Injector PRIVATE "-Wl,--exclude-libs,ALL")
     endif()
 else()
@@ -320,7 +348,8 @@ if (NOT WIN32)
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
     )
-    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
+        # STB_GNU_UNIQUE only exists in ELF; clang on Darwin rejects the flag.
         target_compile_options(InjectorStub PRIVATE -fno-gnu-unique)
     endif()
     # The shell keeps its file name (the game PRELOADs bin64/lib64/libInjector.so)
@@ -413,16 +442,38 @@ function(ds_add_dynamic_plugin name)
         ${PROJECT_SOURCE_DIR}/src/SignatureProvider)
     target_compile_features(${name} PRIVATE cxx_std_23)
     target_link_libraries(${name} PRIVATE Injector)
+    if (APPLE)
+        # Plugins call DS_LUAJIT_* entry points that live in the host module /
+        # other plugins and are resolved from the loaded process (ELF shared
+        # objects allow that by default; MH_BUNDLE defaults to -undefined error).
+        target_link_options(${name} PRIVATE "LINKER:-undefined,dynamic_lookup")
+        # The Apple-facing loaders (CoreVmBootstrap::kCoreVmModuleName,
+        # DynamicPluginLoader::plugin_module_extension, PackagedModule
+        # kPlatformModuleSuffix, ExternalPluginDiscovery) all spell the module
+        # suffix ".dylib"; CMake's MODULE default on Apple is the ELF ".so",
+        # which the core.vm bootstrap never looks for.
+        set_target_properties(${name} PROPERTIES SUFFIX ".dylib")
+    endif()
     # Multi-config generators (Ninja Multi-Config / VS) need per-config props;
     # bare RUNTIME_OUTPUT_DIRECTORY alone can leave stale flat plugins/plugin_*.dll.
-    # plugins/<name>/plugin.so → Mod/deps is $ORIGIN/../../deps (portable, no host paths).
+    # plugins/<name>/plugin.so → deps is <loader>/../../deps (portable, no host paths).
+    # ELF spells the loader-relative token $ORIGIN, Mach-O spells it @loader_path.
+    # ELF also packs a run-path into one ":"-joined string, while each Mach-O
+    # LC_RPATH takes a single path, i.e. the property has to be a real list.
+    if (APPLE)
+        set(_ds_plugin_loader "@loader_path")
+        set(_ds_plugin_rpath "${_ds_plugin_loader}/../..;${_ds_plugin_loader}/../../deps")
+    else()
+        set(_ds_plugin_loader "$ORIGIN")
+        set(_ds_plugin_rpath "${_ds_plugin_loader}/../..:${_ds_plugin_loader}/../../deps")
+    endif()
     set_target_properties(${name} PROPERTIES
         PREFIX ""
         OUTPUT_NAME "${name}"
-        # $ORIGIN/../.. first: plugins DT_NEEDED libInjector.so, and that module
+        # loader/../.. first: plugins DT_NEEDED libInjector.so, and that module
         # lives at the mod root (deps/ only carries third-party + the VM).
-        INSTALL_RPATH "$ORIGIN/../..:$ORIGIN/../../deps"
-        BUILD_RPATH "$ORIGIN/../..:$ORIGIN/../../deps"
+        INSTALL_RPATH "${_ds_plugin_rpath}"
+        BUILD_RPATH "${_ds_plugin_rpath}"
         RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/plugins/${name}"
         LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/plugins/${name}"
         ARCHIVE_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/plugins/${name}"

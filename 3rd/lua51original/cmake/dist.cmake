@@ -83,7 +83,12 @@ endif ()
 
 # RPath and relative linking
 option ( USE_RPATH "Use relative linking." ON)
-if ( USE_RPATH )
+# These are CACHE FORCE assignments, i.e. they leak into every later target in the
+# enclosing project (Injector, plugins, LuaJIT variants) and bake macOS install
+# names like @executable_path/../lib plus an ELF "$ORIGIN/..." rpath into the
+# portable Mod/ tree. The portable layout sets its own loader-relative rpaths, so
+# only the upstream standalone-layout case (non-Apple) keeps this block.
+if ( USE_RPATH AND NOT APPLE )
   string ( REGEX REPLACE "[^!/]+" ".." UP_DIR ${INSTALL_BIN} )
   set ( CMAKE_SKIP_BUILD_RPATH FALSE CACHE STRING "" FORCE )
   set ( CMAKE_BUILD_WITH_INSTALL_RPATH FALSE CACHE STRING "" FORCE )
