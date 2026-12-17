@@ -23,6 +23,7 @@
 #include "CallTargetResolver.hpp"
 #include "Signature.hpp"
 #include "GraphSeed.hpp"
+#include "LuaLibRegistry.hpp"
 #include "InstructionPattern.hpp"
 #include "UniqueSignature.hpp"
 #include "SignatureJson.hpp"
@@ -44,21 +45,11 @@ bool is_lua_signature_export(std::string_view name) {
 
 static gboolean ListLuaFuncCb(const GumExportDetails *details,
                               void *user_data) {
-constexpr auto only_base_api =
-#ifdef __APPLE__
-            //TODO: fix luaL_
-            true;
-#else
-    false;
-#endif
     if (details->type != GumExportType::GUM_EXPORT_FUNCTION) {
         return true;
     }
     const auto name = std::string_view{details->name};
     if (!is_lua_signature_export(name))
-        return true;
-
-    if (only_base_api && name.starts_with(("luaL_")))
         return true;
 
     auto &exports = *(ListExports_t *) user_data;
@@ -74,6 +65,8 @@ static auto get_lua51_exports() {
     return exports;
 }
 
+static std::string rank_order_violations(const Signatures &signatures, const ListExports_t &exports);
+
 static std::expected<std::tuple<ListExports_t, Signatures>, std::string>
 create_signature(uintptr_t targetLuaModuleBase, const std::function<void(const Signatures &)> &updated) {
     spdlog::warn("try create all signatures");
@@ -87,11 +80,43 @@ create_signature(uintptr_t targetLuaModuleBase, const std::function<void(const S
         return std::unexpected(errormsg);
     }
     signatures.version = SignatureJson::current_version();
+    if (const auto violations = rank_order_violations(signatures, exports); !violations.empty()) {
+        return std::unexpected("signature rank order violation (matcher mis-pair): " + violations);
+    }
     updated(signatures);
     for (auto &[name, signature]: signatures.funcs) {
         spdlog::info("create signature [{}]: {}", name, signature.offset);
     }
     return std::make_tuple(std::move(exports), std::move(signatures));
+}
+
+// The matcher pairs training-module symbols with game addresses, and a mis-pair still passes
+// `validate_unique_signature` (the wrong bytes match uniquely at the wrong place). The training
+// export table is address-ordered, so the resolved game addresses must be order-preserving; a
+// violation names the entries the pairing got wrong. Observed once on macOS: luaL_checktype
+// resolved to an engine function 47 KB past the Lua block (and would have been hooked).
+static std::string rank_order_violations(const Signatures &signatures, const ListExports_t &exports) {
+    std::vector<std::pair<uint64_t, std::string_view>> train;
+    train.reserve(exports.size());
+    for (const auto &[name, address]: exports) {
+        if (signatures.funcs.contains(name)) {
+            train.emplace_back(static_cast<uint64_t>(address), std::string_view{name});
+        }
+    }
+    std::sort(train.begin(), train.end());
+    std::string violations;
+    for (size_t i = 1; i < train.size(); ++i) {
+        const auto &prev = signatures.funcs.at(std::string{train[i - 1].second}).offset;
+        const auto &cur = signatures.funcs.at(std::string{train[i].second}).offset;
+        if (cur < prev) {
+            if (!violations.empty()) {
+                violations += "; ";
+            }
+            violations += std::string{train[i - 1].second} + "=" + std::to_string(prev) + " > " +
+                          std::string{train[i].second} + "=" + std::to_string(cur);
+        }
+    }
+    return violations;
 }
 
 static std::expected<ListExports_t, std::string>
@@ -135,6 +160,9 @@ get_signatures(Signatures &signatures, uintptr_t targetLuaModuleBase,
             return std::unexpected(errormsg);
         }
         signatures.version = SignatureJson::current_version();
+        if (const auto violations = rank_order_violations(signatures, exports); !violations.empty()) {
+            return std::unexpected("signature rank order violation (matcher mis-pair): " + violations);
+        }
         updated(signatures);
     }
     return exports;
@@ -310,6 +338,74 @@ Generator<int> update_signatures(Signatures &signatures, uintptr_t targetLuaModu
     // the previous DB's RVAs as claims: every not-yet-processed entry still holds
     // one, and those are precisely the stale values this pass is rewriting.
     std::unordered_map<uintptr_t, std::string> claimed_this_pass;
+    // Static-library helpers as callers. A stripped build has no names for
+    // luaB_* / tinsert / str_*, but the game still ships the luaL_Reg tables
+    // that register them, so the reference module tells us WHICH helper names
+    // call an export and the target module gives those same helpers' call
+    // targets. This is the only caller channel for exports that no API
+    // function calls directly (luaL_checktype), and it does not care that the
+    // bodies differ between compilers.
+    const auto ref_registry = function_relocation::scan_lua_lib_registry(modulelua51);
+    const auto tgt_registry = function_relocation::scan_lua_lib_registry(moduleMain);
+    std::unordered_map<std::string, const function_relocation::LuaLibRegEntry *> tgt_registry_by_name;
+    tgt_registry_by_name.reserve(tgt_registry.size());
+    for (const auto &entry: tgt_registry) {
+        tgt_registry_by_name.emplace(entry.name, &entry);
+    }
+    // macOS links Lua into the game image and the DB base is an interior
+    // anchor 0x20000 below the block, so the reference's own text size bounds
+    // it. On Windows/Linux the DB base IS the module and this envelope stays
+    // off: there a unique shared callee is already convincing.
+    const bool linked_lua = targetLuaModuleBase != moduleMain.text.base_address;
+    const uintptr_t lua_block_start = linked_lua ? targetLuaModuleBase + 0x20000 : targetLuaModuleBase;
+    const uintptr_t lua_block_end = lua_block_start + modulelua51.text.size + 0x1000;
+    if (!ref_registry.empty() && !tgt_registry.empty()) {
+        spdlog::info("graph-seed: luaL_Reg registry helpers ref={} target={} (linked_lua={})",
+                     ref_registry.size(), tgt_registry.size(), linked_lua);
+    } else {
+        spdlog::info("graph-seed: no luaL_Reg registry (ref={} target={}); helper channel off",
+                     ref_registry.size(), tgt_registry.size());
+    }
+
+    // Intersection of the call targets of every helper that the REFERENCE
+    // registry says calls `name`. The helper names are the only thing that
+    // crosses builds here; their bodies and addresses do not. >= 3 helpers
+    // are required (measured: one or two helpers can share an engine callee
+    // by accident), and with Lua linked into the game image every candidate
+    // must sit inside the Lua block.
+    struct RegistryConsensus {
+        std::vector<uint64_t> candidates;
+        size_t callers = 0;
+    };
+    const auto registry_consensus = [&](const function_relocation::Function *train_fn)
+            -> RegistryConsensus {
+        RegistryConsensus out;
+        if (ref_registry.empty() || tgt_registry.empty() || train_fn == nullptr) return out;
+        std::vector<std::unordered_set<uint64_t>> sets;
+        for (const auto &ref_entry: ref_registry) {
+            if (ref_entry.name == train_fn->name) continue;
+            if (!function_relocation::body_calls_entry(modulelua51, ref_entry.function, ref_entry.bound,
+                                                       train_fn->address)) {
+                continue;
+            }
+            const auto it = tgt_registry_by_name.find(ref_entry.name);
+            if (it == tgt_registry_by_name.end()) continue;
+            std::unordered_set<uint64_t> set;
+            for (auto target: function_relocation::collect_rel32_call_targets(
+                         moduleMain, it->second->function, it->second->bound)) {
+                if (!moduleMain.in_text(target) || moduleMain.in_plt(target)) continue;
+                if (linked_lua && (target < lua_block_start || target >= lua_block_end)) continue;
+                set.insert(target);
+            }
+            if (set.empty()) continue;
+            sets.push_back(std::move(set));
+        }
+        out.callers = sets.size();
+        if (sets.size() < 3) return out;
+        out.candidates = function_relocation::intersect_callee_sets(sets);
+        return out;
+    };
+
     // fix all signatures
     for (size_t i = 0; i < exports.size(); i++) {
         auto &[name, _] = exports[i];
@@ -331,6 +427,33 @@ Generator<int> update_signatures(Signatures &signatures, uintptr_t targetLuaModu
         // so it never executed on any platform.
         auto target =
                 moduleMain.try_fix_func_address(*originalFunc, &signature, targetLuaModuleBase);
+
+        if (target != 0 && target >= targetLuaModuleBase) {
+            // Byte evidence from a drifted reference body is weaker than it looks:
+            // luaL_checktype's short window is absent from the real function and
+            // present in an unrelated engine one, so the matcher picks a plausible
+            // wrong entry. The registry consensus never compares bytes, so it wins
+            // a conflict.
+            const auto registry = registry_consensus(originalFunc);
+            // Never move an entry onto an address another export already owns;
+            // this entry's own stale offset must not count as such an owner.
+            std::unordered_set<uintptr_t> claimed;
+            for (const auto &[other_name, other_sig]: funcs) {
+                if (other_sig.offset != 0) {
+                    claimed.insert(targetLuaModuleBase + static_cast<uintptr_t>(other_sig.offset));
+                }
+            }
+            if (signature.offset != 0) {
+                claimed.erase(targetLuaModuleBase + static_cast<uintptr_t>(signature.offset));
+            }
+            if (registry.callers >= 3 && registry.candidates.size() == 1 &&
+                registry.candidates.front() != target && !claimed.contains(registry.candidates.front())) {
+                spdlog::warn("registry veto [{}]: matcher={:#x} registry={:#x} ({} helpers)", name, target,
+                             registry.candidates.front(), registry.callers);
+                signature.pattern_offset = 0;
+                target = registry.candidates.front();
+            }
+        }
 
         if (!target || target < targetLuaModuleBase) {
             if (old_offset != 0) {
@@ -595,6 +718,18 @@ Generator<int> update_signatures(Signatures &signatures, uintptr_t targetLuaModu
                     caller_names.push_back(caller_name);
                 }
 
+                // Registry helpers as extra caller sets: the intersection above
+                // then also enforces "every registering helper calls it".
+                if (auto registry = registry_consensus(train_fn);
+                    registry.callers >= 3 && registry.candidates.size() == 1) {
+                    std::unordered_set<uint64_t> set(registry.candidates.begin(), registry.candidates.end());
+                    function_relocation::erase_claimed(set, claimed);
+                    if (set.size() == 1) {
+                        caller_sets.push_back(std::move(set));
+                        caller_names.push_back(fmt::format("luaL_Reg x{}", registry.callers));
+                    }
+                }
+
                 std::vector<uint64_t> common;
                 if (caller_sets.size() >= 2) {
                     common = function_relocation::intersect_callee_sets(caller_sets);
@@ -627,6 +762,7 @@ Generator<int> update_signatures(Signatures &signatures, uintptr_t targetLuaModu
                     }
                 }
                 if (chosen == 0 || chosen < targetLuaModuleBase) continue;
+                if (linked_lua && (chosen < lua_block_start || chosen >= lua_block_end)) continue;
                 const auto new_offset = chosen - targetLuaModuleBase;
                 if (claimed.contains(chosen)) continue;
 

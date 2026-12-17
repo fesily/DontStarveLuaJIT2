@@ -526,6 +526,531 @@
       },
       "version": 765779
     },
+    "macos-x64": {
+      "funcs": {
+        "luaL_addlstring": {
+          "offset": 139346,
+          "pattern": "56 41 55 41 54 53 48 85",
+          "pattern_offset": -3
+        },
+        "luaL_addvalue": {
+          "offset": 139741,
+          "pattern": "48 83 ec 10 48 89 fb 4c",
+          "pattern_offset": -5
+        },
+        "luaL_argerror": {
+          "offset": 136501,
+          "pattern": "81 ec 88 00 00 00 49 89 d6",
+          "pattern_offset": -7
+        },
+        "luaL_buffinit": {
+          "offset": 139327,
+          "pattern": "48 89 7e 10 48 8d 46 18",
+          "pattern_offset": 0
+        },
+        "luaL_callmeta": {
+          "offset": 138331,
+          "pattern": "57 41 56 53 49 89 d7 89",
+          "pattern_offset": -1
+        },
+        "luaL_checkany": {
+          "offset": 137825,
+          "pattern": "fb e8 ?? ?? ?? ?? 83 f8 ff",
+          "pattern_offset": -7
+        },
+        "luaL_checkboolean": {
+          "offset": 138083,
+          "pattern": "fb e8 ?? ?? ?? ?? 83 f8 01",
+          "pattern_offset": -7
+        },
+        "luaL_checkinteger": {
+          "offset": 138010,
+          "pattern": "56 53 41 89 f6 48 89 fd",
+          "pattern_offset": -2
+        },
+        "luaL_checklstring": {
+          "offset": 137423,
+          "pattern": "56 53 41 89 f6 48 89 fb",
+          "pattern_offset": -2
+        },
+        "luaL_checknumber": {
+          "offset": 137873,
+          "pattern": "fb e8 ?? ?? ?? ?? 66 0f",
+          "pattern_offset": -7
+        },
+        "luaL_checkoption": {
+          "offset": 137189,
+          "pattern": "56 41 54 53 49 89 cc 41",
+          "pattern_offset": -4
+        },
+        "luaL_checkstack": {
+          "offset": 137717,
+          "pattern": "50 49 89 d6 48 89 fb e8",
+          "pattern_offset": -3
+        },
+        "luaL_checktype": {
+          "offset": 137771,
+          "pattern": "55 41 56 53 89 d5 41 89 f6 48 89 fb e8 ?? ?? ?? ??",
+          "pattern_offset": 0
+        },
+        "luaL_checkudata": {
+          "offset": 137592,
+          "pattern": "d7 89 f5 48 89 fb e8 ?? ?? ?? ?? 48",
+          "pattern_offset": -9
+        },
+        "luaL_error": {
+          "offset": 136741,
+          "pattern": "57 41 56 53 48 81 ec d0",
+          "pattern_offset": -1
+        },
+        "luaL_findtable": {
+          "offset": 138786,
+          "pattern": "41 56 41 54 53 41 89 ce",
+          "pattern_offset": -3
+        },
+        "luaL_getmetafield": {
+          "offset": 138229,
+          "pattern": "55 41 56 53 48 89 d5 48",
+          "pattern_offset": 0
+        },
+        "luaL_gsub": {
+          "offset": 139044,
+          "pattern": "53 48 81 ec 28 04 00 00 49 89 cc",
+          "pattern_offset": -9
+        },
+        "luaL_loadbuffer": {
+          "offset": 140866,
+          "pattern": "08 48 89 30 48 89 50 08 48 8d",
+          "pattern_offset": -8
+        },
+        "luaL_loadstring": {
+          "offset": 140929,
+          "pattern": "56 53 48 83 ec 18 48 89 f3",
+          "pattern_offset": -1
+        },
+        "luaL_newmetatable": {
+          "offset": 137481,
+          "pattern": "49 89 f6 48 89 fb be f0",
+          "pattern_offset": -4
+        },
+        "luaL_openlib": {
+          "offset": 138435,
+          "pattern": "55 41 54 53 50 41 89 cf",
+          "pattern_offset": -6
+        },
+        "luaL_openlibs": {
+          "offset": 171855,
+          "pattern": "53 50 49 89 fe 48 8d 1d",
+          "pattern_offset": -2
+        },
+        "luaL_optboolean": {
+          "offset": 138143,
+          "pattern": "41 56 53 41 89 d6 89 f3",
+          "pattern_offset": -1
+        },
+        "luaL_optinteger": {
+          "offset": 138186,
+          "pattern": "53 49 89 d6 89 f5 48 89 fb e8 ?? ?? ?? ?? 85",
+          "pattern_offset": -3
+        },
+        "luaL_optlstring": {
+          "offset": 137334,
+          "pattern": "57 41 56 53 50 49 89 cf",
+          "pattern_offset": -2
+        },
+        "luaL_optnumber": {
+          "offset": 137960,
+          "pattern": "55 53 50 f2 0f 11 04 24",
+          "pattern_offset": 0
+        },
+        "luaL_prepbuffer": {
+          "offset": 139509,
+          "pattern": "53 48 89 fb e8 15 00 00",
+          "pattern_offset": 0
+        },
+        "luaL_pushresult": {
+          "offset": 139479,
+          "pattern": "53 48 89 fb e8 33 00 00",
+          "pattern_offset": 0
+        },
+        "luaL_ref": {
+          "offset": 139879,
+          "pattern": "41 57 41 56 53 41 89 f6",
+          "pattern_offset": 0
+        },
+        "luaL_unref": {
+          "offset": 140057,
+          "pattern": "85 d2 78 ?? 55 41 56 53",
+          "pattern_offset": 0
+        },
+        "luaL_where": {
+          "offset": 137036,
+          "pattern": "48 8b 00 48 89 84 24 80 00 00 00 48 8d 54 24 08 e8",
+          "pattern_offset": -20
+        },
+        "lua_atpanic": {
+          "offset": 131343,
+          "pattern": "48 8b 4f 20 48 8b 81 98",
+          "pattern_offset": 0
+        },
+        "lua_call": {
+          "offset": 134882,
+          "pattern": "53 50 89 d5 48 89 fb f7",
+          "pattern_offset": -1
+        },
+        "lua_checkstack": {
+          "offset": 131094,
+          "pattern": "55 41 56 53 45 31 f6 81",
+          "pattern_offset": 0
+        },
+        "lua_close": {
+          "offset": 199352,
+          "pattern": "41 56 53 50 48 8b 47 20",
+          "pattern_offset": 0
+        },
+        "lua_concat": {
+          "offset": 135702,
+          "pattern": "53 50 89 f3 49 89 fe 83",
+          "pattern_offset": -2
+        },
+        "lua_createtable": {
+          "offset": 134010,
+          "pattern": "89 d6 41 89 f7 48 89 fb 80",
+          "pattern_offset": -8
+        },
+        "lua_dump": {
+          "offset": 135325,
+          "pattern": "48 8b 47 10 83 78 f8 06",
+          "pattern_offset": 0
+        },
+        "lua_equal": {
+          "offset": 132285,
+          "pattern": "49 89 c6 48 89 df 89 ee e8 ?? ?? ?? ?? 48 89",
+          "pattern_offset": -14
+        },
+        "lua_error": {
+          "offset": 135636,
+          "pattern": "50 e8 80 5f 00 00 31 c0 59 c3",
+          "pattern_offset": 0
+        },
+        "lua_gc": {
+          "offset": 135374,
+          "pattern": "41 57 41 56 53 83 fe 08",
+          "pattern_offset": 0
+        },
+        "lua_getfenv": {
+          "offset": 134187,
+          "pattern": "53 48 89 fb e8 ?? ?? ?? ?? 8b",
+          "pattern_offset": 0
+        },
+        "lua_getfield": {
+          "offset": 133827,
+          "pattern": "48 89 df 4c 89 f6 48 89 c2 e8 ?? ?? ?? ?? 48 89 e2 48 89 02 c7 42 08 04 00 00 00 48 8b 4b 10 48 89",
+          "pattern_offset": -31
+        },
+        "lua_getfuncchunkname": {
+          "offset": 136455,
+          "pattern": "75 ?? 48 8b 00 80 78 0a 00 74 ?? 31",
+          "pattern_offset": -10
+        },
+        "lua_getinfo": {
+          "offset": 156207,
+          "pattern": "54 53 48 83 ec 38 48 89 d5",
+          "pattern_offset": -8
+        },
+        "lua_getmetatable": {
+          "offset": 134102,
+          "pattern": "fb e8 ?? ?? ?? ?? 48 63",
+          "pattern_offset": -3
+        },
+        "lua_getstack": {
+          "offset": 155824,
+          "pattern": "48 8b 4f 28 85 f6 7e 23",
+          "pattern_offset": 0
+        },
+        "lua_gettable": {
+          "offset": 133795,
+          "pattern": "e8 ?? ?? ?? ?? 48 8b 4b 10 48 83",
+          "pattern_offset": -4
+        },
+        "lua_gettop": {
+          "offset": 131426,
+          "pattern": "48 8b 47 10 48 2b 47 18",
+          "pattern_offset": 0
+        },
+        "lua_getupvalue": {
+          "offset": 135983,
+          "pattern": "50 89 d5 48 89 fb e8 a5",
+          "pattern_offset": -2
+        },
+        "lua_insert": {
+          "offset": 131734,
+          "pattern": "53 48 89 fb e8 42 ff ff",
+          "pattern_offset": 0
+        },
+        "lua_iscfunction": {
+          "offset": 132073,
+          "pattern": "50 e8 f2 fd ff ff 48 89",
+          "pattern_offset": 0
+        },
+        "lua_isnumber": {
+          "offset": 132104,
+          "pattern": "ec 18 e8 ?? ?? ?? ?? 48",
+          "pattern_offset": -2
+        },
+        "lua_isstring": {
+          "offset": 132153,
+          "pattern": "05 ?? ?? ?? ?? 74 ?? 8b 48",
+          "pattern_offset": -8
+        },
+        "lua_lessthan": {
+          "offset": 132369,
+          "pattern": "49 89 c6 48 89 df 89 ee e8 ?? ?? ?? ?? 4c 3b",
+          "pattern_offset": -14
+        },
+        "lua_load": {
+          "offset": 135253,
+          "pattern": "53 48 83 ec 30 48 89 d0",
+          "pattern_offset": -4
+        },
+        "lua_newstate": {
+          "offset": 198674,
+          "pattern": "50 49 89 f7 49 89 fc 45",
+          "pattern_offset": -7
+        },
+        "lua_newthread": {
+          "offset": 131362,
+          "pattern": "53 48 89 fb 80 bf c0 00",
+          "pattern_offset": 0
+        },
+        "lua_newuserdata": {
+          "offset": 135870,
+          "pattern": "50 49 89 f6 48 89 fb 80",
+          "pattern_offset": -3
+        },
+        "lua_next": {
+          "offset": 135646,
+          "pattern": "e8 ?? ?? ?? ?? 48 8b 30",
+          "pattern_offset": -4
+        },
+        "lua_objlen": {
+          "offset": 132693,
+          "pattern": "e8 ?? ?? ?? ?? 48 89 c3 8b",
+          "pattern_offset": -7
+        },
+        "lua_pcall": {
+          "offset": 134938,
+          "pattern": "48 83 ec 10 41 89 d6 89",
+          "pattern_offset": -4
+        },
+        "lua_pushboolean": {
+          "offset": 133713,
+          "pattern": "48 8b 47 10 31 c9 85 f6",
+          "pattern_offset": 0
+        },
+        "lua_pushcclosure": {
+          "offset": 133551,
+          "pattern": "d5 49 89 f6 48 89 fb 80",
+          "pattern_offset": -5
+        },
+        "lua_pushfstring": {
+          "offset": 133326,
+          "pattern": "ec d8 00 00 00 49 89 f6",
+          "pattern_offset": -5
+        },
+        "lua_pushinteger": {
+          "offset": 133069,
+          "pattern": "48 8b 47 10 f2 48 0f 2a",
+          "pattern_offset": 0
+        },
+        "lua_pushlightuserdata": {
+          "offset": 133739,
+          "pattern": "48 8b 47 10 48 89 30 c7",
+          "pattern_offset": 0
+        },
+        "lua_pushlstring": {
+          "offset": 133095,
+          "pattern": "50 49 89 d6 49 89 f7 48 89 fb 80",
+          "pattern_offset": -7
+        },
+        "lua_pushnil": {
+          "offset": 133028,
+          "pattern": "48 8b 47 10 c7 40 08 00",
+          "pattern_offset": 0
+        },
+        "lua_pushnumber": {
+          "offset": 133048,
+          "pattern": "48 8b 47 10 f2 0f 11 00",
+          "pattern_offset": 0
+        },
+        "lua_pushstring": {
+          "offset": 133191,
+          "pattern": "fe 48 85 f6 74 ?? 48 89 f3 48",
+          "pattern_offset": -6
+        },
+        "lua_pushthread": {
+          "offset": 133759,
+          "pattern": "48 8b 47 10 48 89 38 c7",
+          "pattern_offset": 0
+        },
+        "lua_pushvalue": {
+          "offset": 131986,
+          "pattern": "53 48 89 fb e8 46 fe ff",
+          "pattern_offset": 0
+        },
+        "lua_pushvfstring": {
+          "offset": 133262,
+          "pattern": "53 49 89 d6 49 89 f7 48 89 fb 80",
+          "pattern_offset": -4
+        },
+        "lua_rawequal": {
+          "offset": 132216,
+          "pattern": "56 53 41 89 d6 48 89 fd",
+          "pattern_offset": -2
+        },
+        "lua_rawget": {
+          "offset": 133915,
+          "pattern": "e8 ?? ?? ?? ?? 48 8b 38 48",
+          "pattern_offset": -4
+        },
+        "lua_rawgeti": {
+          "offset": 133959,
+          "pattern": "e8 ?? ?? ?? ?? 48 8b 38 89",
+          "pattern_offset": -8
+        },
+        "lua_rawset": {
+          "offset": 134404,
+          "pattern": "57 41 56 53 49 89 ff e8",
+          "pattern_offset": -1
+        },
+        "lua_rawseti": {
+          "offset": 134507,
+          "pattern": "53 50 41 89 d7 48 89 fb",
+          "pattern_offset": -5
+        },
+        "lua_remove": {
+          "offset": 131498,
+          "pattern": "53 48 89 fb e8 2e 00 00",
+          "pattern_offset": 0
+        },
+        "lua_replace": {
+          "offset": 131795,
+          "pattern": "55 53 50 48 89 fb 81 fe",
+          "pattern_offset": 0
+        },
+        "lua_resume": {
+          "offset": 162992,
+          "pattern": "55 53 50 48 89 fb 8a 47",
+          "pattern_offset": 0
+        },
+        "lua_setfenv": {
+          "offset": 134759,
+          "pattern": "50 48 89 fb e8 ?? ?? ?? ?? 8b",
+          "pattern_offset": -2
+        },
+        "lua_setfield": {
+          "offset": 134312,
+          "pattern": "48 89 df 4c 89 f6 48 89 c2 e8 ?? ?? ?? ?? 48 89 e2 48 89 02 c7 42 08 04 00 00 00 48 8b 4b 10 48 83",
+          "pattern_offset": -31
+        },
+        "lua_setfuncchunkname": {
+          "offset": 136260,
+          "pattern": "e8 8d ed ff ff 83 78 08",
+          "pattern_offset": -11
+        },
+        "lua_setmetatable": {
+          "offset": 134619,
+          "pattern": "e8 ?? ?? ?? ?? 48 8b 4b 10 83",
+          "pattern_offset": -4
+        },
+        "lua_settable": {
+          "offset": 134273,
+          "pattern": "48 8b 4b 10 48 8d 51 e0 48 83",
+          "pattern_offset": -9
+        },
+        "lua_settop": {
+          "offset": 131439,
+          "pattern": "48 01 c8 48 83 c0 10 48",
+          "pattern_offset": -47
+        },
+        "lua_setupvalue": {
+          "offset": 136140,
+          "pattern": "57 41 56 53 50 89 d5 48",
+          "pattern_offset": -2
+        },
+        "lua_status": {
+          "offset": 135369,
+          "pattern": "0f b6 47 0a c3",
+          "pattern_offset": 0
+        },
+        "lua_toboolean": {
+          "offset": 132533,
+          "pattern": "50 e8 26 fc ff ff 48 89",
+          "pattern_offset": 0
+        },
+        "lua_tocfunction": {
+          "offset": 132812,
+          "pattern": "50 e8 0f fb ff ff 83 78",
+          "pattern_offset": 0
+        },
+        "lua_tointeger": {
+          "offset": 132486,
+          "pattern": "74 24 08 48 89 c7 e8 ?? ?? ?? ?? 48 85 c0 74 ?? f2 48",
+          "pattern_offset": -17
+        },
+        "lua_tolstring": {
+          "offset": 132571,
+          "pattern": "f5 48 89 fb e8 ?? ?? ?? ?? 83 78",
+          "pattern_offset": -8
+        },
+        "lua_tonumber": {
+          "offset": 132439,
+          "pattern": "74 24 08 48 89 c7 e8 ?? ?? ?? ?? 48 85 c0 74 ?? f2 0f",
+          "pattern_offset": -17
+        },
+        "lua_topointer": {
+          "offset": 132901,
+          "pattern": "50 89 f5 48 89 fb e8 af",
+          "pattern_offset": -2
+        },
+        "lua_tothread": {
+          "offset": 132880,
+          "pattern": "50 e8 cb fa ff ff 83 78",
+          "pattern_offset": 0
+        },
+        "lua_touserdata": {
+          "offset": 132843,
+          "pattern": "50 e8 f0 fa ff ff 8b 48",
+          "pattern_offset": 0
+        },
+        "lua_type": {
+          "offset": 132018,
+          "pattern": "05 ?? ?? ?? ?? 74 ?? 8b 40",
+          "pattern_offset": -8
+        },
+        "lua_typename": {
+          "offset": 132045,
+          "pattern": "83 fe ff 74 ?? 48 63 c6",
+          "pattern_offset": 0
+        },
+        "lua_xmove": {
+          "offset": 131210,
+          "pattern": "48 39 f7 74 76 4c 8b 47",
+          "pattern_offset": 0
+        },
+        "lua_yield": {
+          "offset": 163381,
+          "pattern": "53 50 89 f5 48 89 fb 0f",
+          "pattern_offset": -1
+        },
+        "luaopen_io": {
+          "offset": 172026,
+          "pattern": "56 53 50 48 89 fb 48 8d",
+          "pattern_offset": -1
+        }
+      },
+      "version": 765779
+    },
     "windows-x64": {
       "funcs": {
         "luaL_addlstring": {

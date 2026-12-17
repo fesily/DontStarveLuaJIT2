@@ -12,6 +12,7 @@ set(SOURCE
         FunctionRanges.cpp
         FunctionDiscovery.cpp
         GraphSeed.cpp
+        LuaLibRegistry.cpp
         CallTargetResolver.cpp
         UniqueSignature.cpp
 )
@@ -147,11 +148,16 @@ else()
     target_compile_definitions(function_relocation PRIVATE FUNCTION_RELOCATION_BUILD)
     _function_relocation_common_config(function_relocation)
     target_link_libraries(function_relocation PRIVATE Frida::Gum)
+    if (APPLE)
+        set(_ds_fr_loader "@loader_path")
+    else()
+        set(_ds_fr_loader "$ORIGIN")
+    endif()
     set_target_properties(function_relocation PROPERTIES
             CXX_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON
-            INSTALL_RPATH "$ORIGIN"
-            BUILD_RPATH "$ORIGIN"
+            INSTALL_RPATH "${_ds_fr_loader}"
+            BUILD_RPATH "${_ds_fr_loader}"
     )
     install(TARGETS function_relocation
             LIBRARY DESTINATION deps COMPONENT deps)

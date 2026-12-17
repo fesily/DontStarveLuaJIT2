@@ -150,6 +150,65 @@
         }
       }
     },
+    "macos-x64": {
+      "module": {
+        "digest": "45e51c53c3fa9a0e",
+        "size": 6225920,
+        "version": "765779"
+      },
+      "owners": {
+        "core.vm": {
+          "entries": {
+            "core.vm.lua_module": {
+              "client_only": false,
+              "definition_revision": 1,
+              "hits_policy": 0,
+              "pattern": "89 48 08 48 83 47 10 10 C3",
+              "pattern_offset": -13,
+              "platform_mask": 4,
+              "raw_hit_rvas": [
+                4881589
+              ],
+              "resolve_kind": 0,
+              "target_rva": 4881576
+            },
+            "core.vm.macos_version": {
+              "client_only": false,
+              "definition_revision": 1,
+              "hits_policy": 2,
+              "pattern": "B8 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3",
+              "pattern_offset": 6,
+              "platform_mask": 4,
+              "raw_hit_rvas": [
+                2834178,
+                1186846,
+                1193376,
+                1213264,
+                1217648,
+                1227500,
+                1234978,
+                1240888
+              ],
+              "resolve_kind": 0,
+              "target_rva": 2834184
+            },
+            "core.vm.register_debug_getsize": {
+              "client_only": false,
+              "definition_revision": 1,
+              "hits_policy": 0,
+              "pattern": "53 48 89 FB 48 8D 15 ?? ?? ?? ?? BE EE D8 FF FF",
+              "pattern_offset": 0,
+              "platform_mask": 4,
+              "raw_hit_rvas": [
+                2000637
+              ],
+              "resolve_kind": 0,
+              "target_rva": 2000637
+            }
+          }
+        }
+      }
+    },
     "windows-x64": {
       "module": {
         "digest": "c53d95ad916292b5",
