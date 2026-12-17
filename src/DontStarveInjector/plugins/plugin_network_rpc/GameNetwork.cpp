@@ -187,6 +187,23 @@ DONTSTARVEINJECTOR_GAME_API EntityNetWorkExtension::EntityNetWorkExtensionVal *D
     return EntityNetWorkExtension::registerEntityNetworkComponent(*(networkComponentLuaProxy + 1), networkid);
 }
 
+// The entity-channel registration is Windows-only (see RegisterNetworkRpcHostServices): the
+// cNetwork vtable mirror and every signature it needs exist for the MSVC build alone.
+static constexpr bool network_rpc_entity_channel_supported() noexcept {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
+
+// Non-Windows stand-in for the entity-channel registration. Returning null marshals to Lua `nil`,
+// and the Lua face never calls it (it gates on ctx.is_windows), so this only satisfies the
+// manifest's provide count.
+static EntityNetWorkExtension::EntityNetWorkExtensionVal *EntityChannelUnavailable(void *, int64_t) {
+    return nullptr;
+}
+
 static_assert(sizeof(SLNet::RPC4) == 392);
 
 static std::optional<PacketPriority> next_packetPriority;
@@ -359,8 +376,19 @@ bool RegisterNetworkRpcHostServices(const ds_plugin_registration_v1 &registratio
     // The signature and invoke trampoline both come from the C++ pointers, so the
     // exposed services match their real ABI (USERDATA/I64, VOID + OptI32 x3). A
     // non-lua_CFunction service cannot be exposed to Lua without that trampoline.
-    return ds::plugin::sdk::provide(registration, "network.rpc.register_entity",
-                                    &DS_LUAJIT_EntityNetWorkExtension_Register) &&
+    //
+    // `network.rpc.register_entity` needs the cNetwork vtable: its installer
+    // (GameNetWorkHookRpc4) and all four signatures it resolves (rpc4_signal /
+    // component_serialize / ordered_streams / component_ctor) are Windows-only, so
+    // elsewhere it can never produce an extension. The service is still *provided* on every
+    // platform -- the manifest declares it and the host requires an exact provide count -- but
+    // it hands back null, and the Lua face gates its SpawnPrefab wrap on `ctx.is_windows`.
+    auto register_entity = &DS_LUAJIT_EntityNetWorkExtension_Register;
+    if (!network_rpc_entity_channel_supported()) {
+        register_entity = &EntityChannelUnavailable;
+    }
+    return ds::plugin::sdk::provide(registration, "network.rpc.register_entity", register_entity) &&
            ds::plugin::sdk::provide(registration, "network.rpc.set_next_info",
                                     &DS_LUAJIT_SetNextRpcInfo_C);
+}
 }

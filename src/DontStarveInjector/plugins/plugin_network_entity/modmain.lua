@@ -27,6 +27,13 @@ end
 if get_config("NetworkOptEntity") == false then
     return
 end
+-- The entity-channel registration is Windows-only: its cNetwork vtable mirror and every signature
+-- it resolves exist for the MSVC build alone. The native service is still published elsewhere
+-- (manifest provide count) but only returns nil, so wrapping SpawnPrefab there would just call a
+-- no-op once per networked prefab.
+if not ctx.is_windows then
+    return
+end
 
 local register_entity = ctx.services:get("network.rpc.register_entity")
 

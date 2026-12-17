@@ -301,7 +301,17 @@ int update(bool isClient, const char *path, ToolMode mode) {
 
     // --- Lua group (existing matcher/generator, unchanged) -------------------
     std::string anchor_detail;
-    const uintptr_t lua_base = resolve_lua_anchor(target.view, /*use_cache=*/false, anchor_detail);
+    const uintptr_t anchor = resolve_lua_anchor(target.view, /*use_cache=*/false, anchor_detail);
+    // Same base rule as the runtime (macOS anchors inside the image and wins a bounded window):
+    // a different rule would shift every stored offset. `target.path` is the loader-canonical
+    // spelling -- the raw argument can fail the module lookup, which now fails closed.
+    std::string base_detail;
+    const uintptr_t lua_base = ds::core_vm::lua_signature_base(anchor, target.path.c_str(), &base_detail);
+    if (lua_base == 0) {
+        fprintf(stderr, "[%s] %s: %s\n", tool_mode_name(mode), path,
+                base_detail.empty() ? "cannot compute the Lua signature base" : base_detail.c_str());
+        return 1;
+    }
     if (mode == ToolMode::Check) {
         // The DB check never trusts a cached anchor: it re-scans the module (which
         // is not injected in this tool) and proves every stored entry.

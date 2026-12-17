@@ -383,6 +383,18 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         }
     }
 
+#ifdef __APPLE__
+    // LaunchServices discards the process' stderr, so without a file sink a failed
+    // bootstrap/plugin chain is invisible on macOS. `state_dir` is the client save's
+    // unsafedata root created above; spdlog takes UTF-8 on POSIX, so the path goes through
+    // path_to_utf8 rather than path::string() (the narrowing the path gate rejects).
+    if (!state_dir.empty()) {
+        const auto sink_path = state_dir / std::format("DontStarveInjector_{}.log", isClient ? "client"s : std::format("server_{}", server_is_master() ? "master" : "caves"));
+        spdlog::default_logger()->sinks().push_back(
+            std::make_shared<spdlog::sinks::basic_file_sink_st>(ds::util::path_to_utf8(sink_path), false));
+    }
+#endif
+
     if (!check_crash(state_dir)) {
         spdlog::error("skip inject: waiting for confirmation to retry after a failed startup");
         return;

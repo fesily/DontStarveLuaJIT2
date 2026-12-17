@@ -306,6 +306,55 @@ def _get_appstate(acf: Dict[str, Any]) -> Dict[str, Any]:
     return acf  # fallback
 
 
+def game_root(path: Path) -> Optional[Path]:
+    """Real game root for whatever a Steam install hands back.
+
+    Windows/Linux install straight into the game root (it carries ``bin64/`` or the
+    executable); a macOS install is a bundle, so ``find_game_by_appid`` returns
+    ``<steamapps>/common/<installdir>`` which holds ``<game>.app/Contents``. Accept
+    any of the three shapes and return the directory the game actually runs from
+    (``.../<game>.app/Contents`` on macOS), or ``None`` when nothing matches.
+    """
+    if path is None:
+        return None
+
+    def _looks_like_root(candidate: Path) -> bool:
+        return (candidate / "bin64").is_dir() or (candidate / "MacOS").is_dir()
+
+    if _looks_like_root(path):
+        return path
+    if path.suffix == ".app":
+        contents = path / "Contents"
+        return contents if _looks_like_root(contents) else None
+    if not path.is_dir():
+        return None
+    bundles = sorted(path.glob("*.app"))
+    # Prefer the bundle that carries the game (a stray helper .app has no Contents/MacOS).
+    for bundle in bundles:
+        contents = bundle / "Contents"
+        if _looks_like_root(contents):
+            return contents
+    return None
+
+
+def steamapps_of(game_root_path: Path) -> Optional[Path]:
+    """Nearest ``steamapps`` ancestor of a game root, or ``None``.
+
+    Windows/Linux: ``<steamapps>/common/<game>`` (2 up); macOS:
+    ``<steamapps>/common/<installdir>/<game>.app/Contents`` (4 up). Walk instead of
+    counting so a differently nested install still resolves, and never index past
+    the root.
+    """
+    current = game_root_path
+    for _ in range(8):
+        current = current.parent
+        if current == current.parent:
+            return None
+        if current.name.casefold() == "steamapps":
+            return current
+    return None
+
+
 def find_game_by_appid(libraries: List[Path], appid: str) -> Optional[Path]:
     for lib in libraries:
         manifest = lib / "steamapps" / f"appmanifest_{appid}.acf"
@@ -437,7 +486,9 @@ def main() -> int:
             appid = DEFAULT_ALIASES[key]
 
     if appid:
-        p = find_game_by_appid(libs, str(appid))
+        # Print the directory the game runs from (macOS: the bundle's Contents), not
+        # the install dir Steam reports -- that is what every consumer needs.
+        p = game_root(find_game_by_appid(libs, str(appid)))
         if p:
             print(str(p))
             return 0

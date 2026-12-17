@@ -112,6 +112,12 @@ def source_commit(src: Path) -> str:
         return "unknown"
 
 
+# Minimum macOS deployment target for the staged dylib. A raw clang link without
+# -mmacosx-version-min records the host SDK default (LC_BUILD_VERSION minos), which dyld
+# refuses on any older macOS - while the static archive it force-loads is built for 10.13.
+MACOS_MIN: str | None = None
+
+
 def fingerprint(
     version: str,
     src: Path,
@@ -130,6 +136,13 @@ def fingerprint(
     h.update(DEF_PATH.read_bytes())
     h.update(b"\0")
     h.update(SHELL_C.read_bytes())
+    # The staged shared library is produced by link_shell_posix/_windows, so its
+    # link line (install name, arch) is an input too - otherwise a link-flag fix
+    # keeps serving the previously linked dylib from the cache.
+    h.update(b"\0link-v3\0")
+    h.update(apple_target_arch().encode())
+    h.update(b"\0")
+    h.update((MACOS_MIN or "").encode())
     if skip_static is not None and skip_static.is_file():
         h.update(b"\0skip-static\0")
         h.update(str(skip_static.resolve()).encode())
@@ -147,6 +160,37 @@ def marker_path(stage: Path, version: str) -> Path:
     return stage / f"version-{version}.txt"
 
 
+def archive_archs(archive: Path) -> set[str]:
+    """Architectures inside a static archive (empty when the tool cannot tell)."""
+    try:
+        out = subprocess.run(
+            ["lipo", "-archs", str(archive)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return set()
+    return {token for token in out.split() if token}
+
+
+def check_archive_arch(archive: Path, arch: str) -> None:
+    """Fail early when a cached archive cannot link for the requested arch.
+
+    The static inputs under `frida-gum-build/input/` are reused by every configure; without this
+    a native arm64 build silently links an x86_64 archive and dies inside the linker with a
+    message that never names the real cause.
+    """
+    if not arch or platform.system() != "Darwin":
+        return
+    archs = archive_archs(archive)
+    if archs and arch not in archs:
+        raise SystemExit(
+            f"{archive} holds {sorted(archs)}, but this configure targets {arch}; "
+            "re-run tools/setup_frida_gum.py for that arch or remove the cached archive"
+        )
+
+
 def is_staged(stage: Path, version: str, fp: str) -> bool:
     m = marker_path(stage, version)
     if not m.is_file():
@@ -157,6 +201,9 @@ def is_staged(stage: Path, version: str, fp: str) -> bool:
         return False
     if data.get("fingerprint") != fp:
         return False
+    recorded = data.get("artifact_sha256")
+    if not recorded:
+        return False  # a pre-digest marker cannot prove the staged bytes are the linked ones
     if os.name == "nt":
         required = [
             stage / "include" / "frida-gum.h",
@@ -173,7 +220,28 @@ def is_staged(stage: Path, version: str, fp: str) -> bool:
             stage / "include" / "frida-gum.h",
             stage / "lib" / "libfrida-gum.so",
         ]
-    return all(p.is_file() for p in required)
+    if not all(p.is_file() for p in required):
+        return False
+    # Hash the staged library itself: the fingerprint only covers the link *inputs*, so a
+    # hand-copied or truncated artifact (or a link-line change not modelled there) is caught here.
+    for candidate in (stage / "lib" / "libfrida-gum.dylib", stage / "bin" / "frida-gum.dll",
+                      stage / "lib" / "libfrida-gum.so"):
+        if candidate.is_file():
+            if sha256_file(candidate) != recorded:
+                return False
+            # A cached dylib for the wrong arch must not be reused: `cc` picks the host arch for
+            # a native build, and the archive it links may be the other one.
+            if candidate.suffix == ".dylib":
+                expected = apple_target_arch() or platform.machine()
+                archs = archive_archs(candidate)
+                if archs and expected not in archs:
+                    print(
+                        f"staged {candidate.name} holds {sorted(archs)}, expected {expected}; restaging",
+                        flush=True,
+                    )
+                    return False
+            return True
+    return False
 
 
 def ensure_source(src: Path, version: str) -> None:
@@ -247,6 +315,27 @@ def run_with_retries(steps: list[list[str]], *, cwd: Path | None, attempts: int 
             time.sleep(attempt * 20)
 
 
+def apple_target_arch() -> str:
+    """Cross arch for the Apple frida-gum build, "" when native.
+
+    The shipped DST macOS binary is x86_64 while the build host may be arm64;
+    frida's machine file pins ``-target <arch>-apple-macosX.Y`` from the machine
+    spec, so a CFLAGS override cannot reach it — the arch has to be passed as
+    ``--host``. CMake forwards CMAKE_OSX_ARCHITECTURES through this variable.
+    """
+    if platform.system() != "Darwin":
+        return ""
+    arch = os.environ.get("DS_FRIDA_GUM_ARCH", "").strip()
+    if ";" in arch:
+        raise SystemExit(
+            f"DS_FRIDA_GUM_ARCH={arch!r} is a universal list; frida-gum is staged per arch "
+            "(configure with a single -DCMAKE_OSX_ARCHITECTURES)"
+        )
+    if not arch or arch == platform.machine():
+        return ""
+    return arch
+
+
 def meson_build_static(src: Path, build_dir: Path, prefix: Path, version: str) -> tuple[Path, Path]:
     """Configure + build + install static frida-gum. Returns (static_lib, header)."""
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -282,6 +371,14 @@ def meson_build_static(src: Path, build_dir: Path, prefix: Path, version: str) -
             run(["cmd", "/c", "make", "install"], cwd=src)
     else:
         configure = src / "configure"
+        # Cross to another Apple arch: --host picks the machine spec; the SDK
+        # prebuild bundles only cover non-Apple targets, so skip those lookups.
+        cross = apple_target_arch()
+        # frida's MachineSpec spells this "<os>-<arch>" (see releng/README.md:
+        # --host=macos-arm64), not a GNU triplet. Prebuilt SDK bundles stay
+        # enabled: the build-machine glib/ninja come from the sdk:build bundle
+        # (building them from source trips meson's duplicate-summary check).
+        cross_args = [f"--host=macos-{cross}"] if cross else []
         run_with_retries(
             [
                 [
@@ -290,6 +387,7 @@ def meson_build_static(src: Path, build_dir: Path, prefix: Path, version: str) -
                     f"--prefix={prefix}",
                     "--with-devkits=gum",
                     "--disable-tests",
+                    *cross_args,
                 ]
             ],
             cwd=src,
@@ -482,11 +580,19 @@ def link_shell_posix(static_lib: Path, header: Path, stage: Path) -> None:
     out = work / so_name
     cc = os.environ.get("CC", "cc")
     if platform.system() == "Darwin":
+        arch = apple_target_arch()
         cmd = [
             cc,
             "-shared",
+            *(["-arch", arch] if arch else []),
+            # Without this the dylib inherits the host SDK floor (minos 26.x on a new Xcode)
+            # and every older macOS refuses to load it.
+            *([f"-mmacosx-version-min={MACOS_MIN}"] if MACOS_MIN else []),
             "-o",
             str(out),
+            # Without an explicit id the staged dylib records its absolute build
+            # path, which then leaks into every consumer's LC_LOAD_DYLIB.
+            f"-Wl,-install_name,@rpath/{so_name}",
             str(SHELL_C),
             f"-I{inc}",
             "-DGUM_EXPORTS",
@@ -495,6 +601,9 @@ def link_shell_posix(static_lib: Path, header: Path, stage: Path) -> None:
             "-lpthread",
             "-ldl",
             "-lm",
+            # glib's GThreadedResolver calls res_9_* (libresolv); the meson
+            # devkit link line carries it, this raw clang link has to.
+            "-lresolv",
         ]
     else:
         cmd = [
@@ -580,12 +689,19 @@ def prepare_shared_header(header: Path) -> Path:
 
 
 def write_marker(stage: Path, version: str, fp: str, src: Path) -> None:
+    artifact = None
+    for candidate in (stage / "lib" / "libfrida-gum.dylib", stage / "bin" / "frida-gum.dll",
+                      stage / "lib" / "libfrida-gum.so"):
+        if candidate.is_file():
+            artifact = candidate
+            break
     payload = {
         "version": version,
         "fingerprint": fp,
         "platform": map_plat(),
         "source_commit": source_commit(src),
         "def_sha256": sha256_file(DEF_PATH),
+        "artifact_sha256": sha256_file(artifact) if artifact is not None else "",
     }
     marker_path(stage, version).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -781,6 +897,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--macos-min",
+        default=os.environ.get("MACOSX_DEPLOYMENT_TARGET") or None,
+        help=(
+            "macOS deployment target for the staged dylib (Darwin only; forwards "
+            "-mmacosx-version-min and participates in the stage fingerprint)"
+        ),
+    )
+    p.add_argument(
         "--static-lib",
         type=Path,
         default=None,
@@ -797,6 +921,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    global MACOS_MIN
+    MACOS_MIN = args.macos_min if platform.system() == "Darwin" else None
     plat = map_plat()
     stage = STAGE_ROOT / plat
     src = args.source.resolve()
@@ -839,6 +965,10 @@ def main() -> int:
         static_lib, header = meson_build_static(src, BUILD_ROOT / "meson", prefix, args.version)
 
     header = prepare_shared_header(header)
+
+    # A cached archive for another arch would only fail deep inside the linker. `apple_target_arch()`
+    # returns "" for a native build, so resolve the effective link arch (that is what `cc` picks).
+    check_archive_arch(static_lib, apple_target_arch() or platform.machine())
 
     if os.name == "nt":
         link_shell_windows(static_lib, header, stage)

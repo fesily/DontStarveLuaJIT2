@@ -127,18 +127,17 @@ char* ent   = *(char**)proxy;         // proxy+0x00 = cEntity*
 ### 文件结构
 
 ```
-src/DontStarveInjector/
-├── GameSimHook.hpp      # 空（仅 #pragma once，无导出声明）
-├── GameSimHook.cpp      # 原生辅助函数实现（~147行）
+src/DontStarveInjector/plugins/plugin_sim_lagcomp/
+├── GameSimHook.hpp      # 空占位（仅 #pragma once，无导出声明）
+├── GameSimHook.cpp      # 原生辅助函数实现（157 行，当前仅 _WIN32）
 │                        #   DS_LUAJIT_entity_get_raw_ptr
 │                        #   DS_LUAJIT_lag_comp_init / clear_slot
 │                        #   DS_LUAJIT_lag_comp_update_snapshot
 │                        #   DS_LUAJIT_lag_comp_apply_all / restore_all
-└── CMakeLists.txt       # MSVC else() 块添加 GameSimHook.cpp
-
-Mod/scripts/
-└── lag_compensation.lua # Lua 层：monkey-patch TheSim:FindEntities，
-                         # 通过 FFI 调用上述原生函数
+├── plugin_sim_lagcomp.cpp  # 插件清单与门槛（LuaFace 绑定、选项）
+└── scripts/
+    └── lag_compensation.lua # Lua 层：monkey-patch TheSim:FindEntities（171 行），
+                             # 通过 FFI 调用上述原生函数
 ```
 
 ### 核心逻辑伪代码
@@ -209,8 +208,9 @@ Y 轴外推被有意跳过（避免跳跃/落地时的位置噪声）。若有�
 
 ## 相关文件
 
-- `src/DontStarveInjector/GameSimHook.cpp` — 原生辅助函数实现（entity 解包、快照/外推/覆写/还原）
-- `src/DontStarveInjector/GameSimHook.hpp` — 空文件（仅 `#pragma once`）
-- `Mod/scripts/lag_compensation.lua` — Lua 层实现（monkey-patch TheSim:FindEntities，FFI 调用原生函数）
+- `docs/lag-compensation-android-2.3.1.md` — Android 2.3.1 arm64 的 C 层补偿面、方向性、动作时间回退分析
+- `src/DontStarveInjector/plugins/plugin_sim_lagcomp/GameSimHook.cpp` — 原生辅助函数实现（entity 解包、快照/外推/覆写/还原，当前仅 `_WIN32`）
+- `src/DontStarveInjector/plugins/plugin_sim_lagcomp/GameSimHook.hpp` — 空占位（仅 `#pragma once`；导出声明都在 `GameSimHook.cpp` 里，另有 `plugin_sim_lagcomp.cpp` 一处 `extern "C"`）
+- `src/DontStarveInjector/plugins/plugin_sim_lagcomp/scripts/lag_compensation.lua` — Lua 层实现（monkey-patch TheSim:FindEntities，FFI 调用原生函数）
 - `docs/movement-prediction.md` — cTransformComponent 移动预测（nPredictionEnabled 四态状态机）分析
 - `docs/ghidra-struct-analysis.md` — cPhysicsComponent、cTransformComponent、GroundCreep 等 struct 逆向分析

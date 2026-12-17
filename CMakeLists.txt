@@ -51,6 +51,14 @@ else ()
     message(FATAL_ERROR "Not supported platform")
 endif ()
 
+# Minimum macOS version every produced artifact records (LC_BUILD_VERSION minos). Left unset,
+# clang stamps the *host* SDK default, so a mod built on a new Xcode refuses to load on any
+# older macOS. 13.3 is the floor the code itself imposes (std::format); the frida-gum static
+# archive is built for 10.13, and tools/setup_frida_gum.py forwards this value to its raw link.
+if (APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS deployment target")
+endif ()
+
 project(DontStarveLuaJIT VERSION 3.5.4)
 
 # LuaJIT's LUA_REGISTRYINDEX2 is an alias for LUA_REGISTRYINDEX by default (the
@@ -120,6 +128,24 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif (APPLE)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-undefined,error")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-undefined,error")
+    # range-v3 0.12 maps META_TEMPLATE_VIS to _LIBCPP_TEMPLATE_VIS, which libc++
+    # 21 removed. The undefined token survives macro expansion, so meta.hpp's
+    # std-container forward declarations become `class _LIBCPP_TEMPLATE_VIS ...`
+    # ("redefinition of 'unordered_map' as different kind of symbol"). Defining
+    # it empty restores the intended empty attribute; libc++ itself no longer
+    # uses the name. See meta/meta_fwd.hpp: `#if _LIBCPP_VERSION >= 4000`.
+    # Only define it where the SDK really dropped the name (older libc++ re-declares it, which
+    # would otherwise surface as -Wmacro-redefined).
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #include <version>
+        #ifndef _LIBCPP_TEMPLATE_VIS
+        #error libc++ still defines _LIBCPP_TEMPLATE_VIS
+        #endif
+        int main() { return 0; }" DS_LIBCPP_HAS_TEMPLATE_VIS)
+    if (NOT DS_LIBCPP_HAS_TEMPLATE_VIS)
+        add_compile_definitions(_LIBCPP_TEMPLATE_VIS=)
+    endif()
 endif()
 
 # --- LuaJIT variant registry (early setup) ---
@@ -319,6 +345,15 @@ function(setup_frida_gum version)
 
     set(_ds_gum_extra_skip_args "")
 
+    # Apple: the frida machine file pins -target from the machine spec, so a
+    # single-arch CMAKE_OSX_ARCHITECTURES has to reach setup_frida_gum.py as a
+    # cross --host (the shipped game binary is x86_64 on arm64 hosts).
+    if (APPLE AND CMAKE_OSX_ARCHITECTURES AND NOT "${CMAKE_OSX_ARCHITECTURES}" MATCHES ";")
+        if (NOT DEFINED ENV{DS_FRIDA_GUM_ARCH})
+            set(ENV{DS_FRIDA_GUM_ARCH} "${CMAKE_OSX_ARCHITECTURES}")
+        endif ()
+    endif ()
+
     # Auto skip when meson-prefix/devkits, a stage marker, or durable static
     # inputs are present. Full meson only when forced or when no skip inputs exist.
     # meson-prefix/devkits (amalgamated frida-gum.h from --with-devkits=gum) wins
@@ -380,6 +415,10 @@ function(setup_frida_gum version)
     if (_ds_gum_skip AND NOT _ds_gum_force_meson)
         list(APPEND _setup_args "--skip-meson" ${_ds_gum_extra_skip_args})
     endif()
+
+    if (APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND _setup_args "--macos-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif ()
 
     execute_process(
         COMMAND ${PYTHON_EXECUTABLE_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/tools/setup_frida_gum.py" ${_setup_args}

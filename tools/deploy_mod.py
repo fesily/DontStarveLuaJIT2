@@ -50,6 +50,7 @@ REPO_ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 from pack_payload import published_name  # noqa: E402  (single publishing rule)
+from steam_env import game_root  # noqa: E402  (single "what is a game root" rule)
 
 APP_ID = "322330"
 WORKSHOP_ITEM = "3444078585"
@@ -101,24 +102,47 @@ def cmake_game_dir() -> Path | None:
         if line.lower().startswith("set(game_dir") and '"' in line:
             value = line[line.index('"') + 1 : line.rindex('"')]
             if value:
-                return Path(value)
+                return game_root(Path(value))
     return None
 
 
+def is_game_root(path: Path) -> bool:
+    """True for a game root: Windows/Linux ship bin64/, the macOS bundle MacOS/."""
+    return (path / "bin64").is_dir() or (path / "MacOS").is_dir()
+
+
+def steamapps_dir(game_dir: Path) -> Path | None:
+    """`<steamapps>` above a game root, or None when the root is not inside one.
+
+    Windows/Linux roots sit at `<steamapps>/common/<game>`; the macOS root is the
+    bundle's `Contents` at `<steamapps>/common/<installdir>/<game>.app/Contents`.
+    Walking for the ancestor name keeps both layouts (and any extra nesting) right
+    without parent-count arithmetic that raises IndexError on a short path.
+    """
+    from steam_env import steamapps_of
+
+    return steamapps_of(game_dir)
+
+
 def detect_game_dir() -> Path | None:
-    """Game root: GAME_DIR from the generated cmake include, then Steam discovery."""
+    """Game root: GAME_DIR from the generated cmake include, then Steam discovery.
+
+    Steam discovery returns the *install* directory, which on macOS is the folder
+    holding `<game>.app` -- `game_root` turns any of the three shapes into the
+    directory the game runs from (`.../<game>.app/Contents` on macOS).
+    """
     candidate = cmake_game_dir()
-    if candidate and (candidate / "bin64").is_dir():
+    if candidate and is_game_root(candidate):
         return candidate
     try:
-        from steam_env import detect_steam_root, find_game_by_appid, steam_library_paths
+        from steam_env import detect_steam_root, find_game_by_appid, game_root, steam_library_paths
     except ImportError:
         return None
     root = detect_steam_root()
     if not root:
         return None
-    game = find_game_by_appid(steam_library_paths(root), APP_ID)
-    if game and (game / "bin64").is_dir():
+    game = game_root(find_game_by_appid(steam_library_paths(root), APP_ID))
+    if game and is_game_root(game):
         return game
     return None
 
@@ -129,7 +153,7 @@ def resolve_target(
     """Return (target mod dir, reason)."""
     if override:
         return override, "override"
-    steamapps = game_dir.parent.parent if game_dir else None
+    steamapps = steamapps_dir(game_dir) if game_dir else None
     if steamapps:
         workshop = steamapps / "workshop" / "content" / APP_ID / item
         if workshop.is_dir():
@@ -359,7 +383,19 @@ def main(argv: list[str] | None = None) -> int:
         print("deploy: %s is not a mod package (modinfo.lua missing)" % source, file=sys.stderr)
         return 1
 
-    game_dir = args.game_dir.resolve() if args.game_dir else detect_game_dir()
+    if args.game_dir:
+        from steam_env import game_root
+
+        game_dir = game_root(args.game_dir.resolve())
+        if game_dir is None:
+            print(
+                "deploy: --game-dir %s is not a game root (expected bin64/ or a bundle\'s Contents)"
+                % args.game_dir,
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        game_dir = detect_game_dir()
     target, reason = resolve_target(args.target, game_dir, args.mod_folder, args.workshop_item)
     if target is None:
         print("deploy: game directory not found; pass --game-dir or --target", file=sys.stderr)

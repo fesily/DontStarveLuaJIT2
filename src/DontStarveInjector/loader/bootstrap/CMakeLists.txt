@@ -17,7 +17,8 @@ set_target_properties(injector_bootstrap PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
 )
-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
+    # STB_GNU_UNIQUE only exists in ELF; clang on Darwin rejects the flag.
     target_compile_options(injector_bootstrap PRIVATE -fno-gnu-unique)
 endif()
 

@@ -10,6 +10,7 @@
 #include "ProviderDesc.hpp"
 
 #include <cstdint>
+#include <string>
 
 namespace ds::core_vm::detail {
 
@@ -24,6 +25,11 @@ struct ExecutionErrorStorage {
 };
 ExecutionErrorStorage decode_execution_error_storage(uintptr_t helper);
 
+// Target of a `lea reg, [rip + disp]` at `code` (x86-64), 0 for anything else. The macOS
+// version accessors are one such instruction followed by `ret`; the resolver returns the
+// instruction address, so the string has to be followed from here.
+uintptr_t decode_rip_lea_target(uintptr_t code);
+
 } // namespace ds::core_vm::detail
 
 namespace ds::core_vm {
@@ -32,6 +38,19 @@ namespace ds::core_vm {
 // through PluginHost::register_signature_provider(); the offline tool links the
 // same TU and drives the table through the stateless runner.
 const ds::sig::ProviderDesc &signature_provider();
+
+// The base that DB offsets are stored relative to, derived from the resolved
+// core.vm.lua_module anchor. macOS links Lua into the game image and anchors on a
+// body inside it, so offsets come from a bounded window below the anchor (see the
+// implementation); every other platform uses the anchor as-is. The runtime and
+// tools/Creater MUST both go through this: a different rule silently shifts every
+// shipped offset by the window size.
+//
+// Returns 0 (with `detail` filled) when the module's sections cannot be resolved on
+// macOS -- i.e. when the window cannot be computed. Callers must treat that as a hard
+// error: falling back to the bare anchor would silently switch to a different offset
+// domain, and the stored DB would then look "verified" while addressing other bytes.
+uintptr_t lua_signature_base(uintptr_t anchor, const char *module_path, std::string *detail = nullptr);
 
 // Base address of the Lua module this process resolved (core.vm.lua_module).
 // Set once, before any consumer installs base-API hooks; the Lua signature DB
