@@ -8,3 +8,7 @@
 [submodule "3rd/frida-gum-src"]
 	path = 3rd/frida-gum-src
 	url = https://github.com/frida/frida-gum.git
+[submodule "3rd/bullet282"]
+	path = 3rd/bullet282
+	url = https://github.com/fesily/bullet2.git
+	branch = bullet-2.82-parallel
