@@ -23,7 +23,7 @@ description                = translate(
 
 author                     = "fesil"
 
-version                    = "3.6.1"
+version                    = "3.7.0"
 
 --forumthread = "https://github.com/fesily/DontStarveLuaJit2"
 
