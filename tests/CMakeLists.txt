@@ -1,5 +1,11 @@
 # Keep registrations in this directory scope so executable paths, test fixtures,
 # and resource locks stay shared across the suites.
+if(MSVC)
+    # Fixtures use distinct function addresses as identity (e.g. CfunctionHook);
+    # identical bodies must not fold into one address.
+    add_link_options("/OPT:NOICF")
+endif()
+
 function(ds_add_test group name)
     add_test(NAME "${name}" ${ARGN})
     set_property(TEST "${name}" PROPERTY DS_TEST_GROUP "${group}")
