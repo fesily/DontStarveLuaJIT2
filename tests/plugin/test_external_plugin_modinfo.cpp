@@ -236,13 +236,13 @@ TEST_CASE("test_external_plugin_modinfo/io2_is_reserved_for_the_host") {
 
 TEST_CASE("test_external_plugin_modinfo/options_project_scalar_rows") {
     auto info = parse_body("ds_modinfo_options_scalar", R"lua(
-plugin_id = "render.shadow"
+plugin_id = "example.options"
 version = "1.0.0"
 phases = { "EarlyNative" }
 configuration_options = {
-    AddSection(translate({ en = "Shadows" })),
+    AddSection(translate({ en = "Options" })),
     {
-        name = "ShadowSunDrive",
+        name = "ExampleToggle",
         default = false,
         options = {
             { description = "Off", data = false },
@@ -250,12 +250,12 @@ configuration_options = {
         },
     },
     {
-        name = "ShadowLengthBoost",
+        name = "ExampleScale",
         default = 1.0,
         options = { { data = 0.5 }, { data = 1.0 }, { data = 2.0 } },
     },
     {
-        name = "ShadowHemisphere",
+        name = "ExampleMode",
         default = "north",
         options = { { data = "north" }, { data = "south" } },
     },
@@ -265,17 +265,17 @@ native = {}
     REQUIRE(info.ok);
     REQUIRE_EQ(info.configuration.size(), 3);
     // Declaration order, `false` kept as false.
-    REQUIRE_EQ(info.configuration[0].key, "ShadowSunDrive");
+    REQUIRE_EQ(info.configuration[0].key, "ExampleToggle");
     REQUIRE(info.configuration[0].type == ConfigValueType::Bool);
     REQUIRE_FALSE(info.configuration[0].default_value.b);
     // Non-string `data` adds no allowed value: the client keeps its numeric index.
     REQUIRE(info.configuration[0].allowed.empty());
-    REQUIRE_EQ(info.configuration[1].key, "ShadowLengthBoost");
+    REQUIRE_EQ(info.configuration[1].key, "ExampleScale");
     REQUIRE(info.configuration[1].type == ConfigValueType::Number);
     REQUIRE_EQ(info.configuration[1].default_value.n, 1.0);
     REQUIRE(info.configuration[1].allowed.empty());
     // String `data` is the allowed set, in declaration order.
-    REQUIRE_EQ(info.configuration[2].key, "ShadowHemisphere");
+    REQUIRE_EQ(info.configuration[2].key, "ExampleMode");
     REQUIRE(info.configuration[2].type == ConfigValueType::String);
     REQUIRE_EQ(info.configuration[2].default_value.s, "north");
     REQUIRE_EQ(info.configuration[2].allowed.size(), 2);

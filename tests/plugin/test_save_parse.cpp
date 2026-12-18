@@ -62,57 +62,57 @@ private:
 } // namespace
 
 TEST_CASE("test_save_parse/saved_wins_over_saved_client") {
-    // Diverged exactly as the live -Server file did: the client-side copy is the
+    // Diverged as the live -Server file did: the client-side copy is the
     // inverse of the server value on both options.
     TempSaveFile file(R"({
-  { name="ShadowSunDrive", default=false, saved=false, saved_client=true },
-  { name="ShadowSilhouetteBatch", default=false, saved=true, saved_client=false },
-  { name="ShadowLengthBoost", default=1, saved=0.5, saved_client=2 },
+  { name="EnableVBPool", default=false, saved=false, saved_client=true },
+  { name="EnableRenderFps", default=false, saved=true, saved_client=false },
+  { name="TargetRenderFPS", default=60, saved=30, saved_client=120 },
 })");
 
     ds::plugin::ConfigSchemaRegistry schema;
-    REQUIRE(schema.add(bool_key("ShadowSunDrive", false)));
-    REQUIRE(schema.add(bool_key("ShadowSilhouetteBatch", false)));
-    REQUIRE(schema.add(number_key("ShadowLengthBoost", 1.0)));
+    REQUIRE(schema.add(bool_key("EnableVBPool", false)));
+    REQUIRE(schema.add(bool_key("EnableRenderFps", false)));
+    REQUIRE(schema.add(number_key("TargetRenderFPS", 60.0)));
 
     ds::plugin::ConfigView out;
     REQUIRE(ds::config::save_parse::read_save_file(file.path(), schema, out));
 
-    REQUIRE(out.count("ShadowSunDrive") == 1);
-    CHECK(out.at("ShadowSunDrive").b == false);
-    REQUIRE(out.count("ShadowSilhouetteBatch") == 1);
-    CHECK(out.at("ShadowSilhouetteBatch").b == true);
-    REQUIRE(out.count("ShadowLengthBoost") == 1);
-    CHECK(out.at("ShadowLengthBoost").n == doctest::Approx(0.5));
+    REQUIRE(out.count("EnableVBPool") == 1);
+    CHECK(out.at("EnableVBPool").b == false);
+    REQUIRE(out.count("EnableRenderFps") == 1);
+    CHECK(out.at("EnableRenderFps").b == true);
+    REQUIRE(out.count("TargetRenderFPS") == 1);
+    CHECK(out.at("TargetRenderFPS").n == doctest::Approx(30.0));
 }
 
 TEST_CASE("test_save_parse/saved_server_wins_over_saved") {
     TempSaveFile file(R"({
-  { name="ShadowSunDrive", default=false, saved=false, saved_server=true },
+  { name="EnableVBPool", default=false, saved=false, saved_server=true },
 })");
 
     ds::plugin::ConfigSchemaRegistry schema;
-    REQUIRE(schema.add(bool_key("ShadowSunDrive", false)));
+    REQUIRE(schema.add(bool_key("EnableVBPool", false)));
 
     ds::plugin::ConfigView out;
     REQUIRE(ds::config::save_parse::read_save_file(file.path(), schema, out));
 
-    REQUIRE(out.count("ShadowSunDrive") == 1);
-    CHECK(out.at("ShadowSunDrive").b == true);
+    REQUIRE(out.count("EnableVBPool") == 1);
+    CHECK(out.at("EnableVBPool").b == true);
 }
 
 TEST_CASE("test_save_parse/saved_client_is_the_last_resort") {
     // A client-only file may carry only the player's value.
     TempSaveFile file(R"({
-  { name="ShadowSunDrive", default=false, saved_client=true },
+  { name="EnableVBPool", default=false, saved_client=true },
 })");
 
     ds::plugin::ConfigSchemaRegistry schema;
-    REQUIRE(schema.add(bool_key("ShadowSunDrive", false)));
+    REQUIRE(schema.add(bool_key("EnableVBPool", false)));
 
     ds::plugin::ConfigView out;
     REQUIRE(ds::config::save_parse::read_save_file(file.path(), schema, out));
 
-    REQUIRE(out.count("ShadowSunDrive") == 1);
-    CHECK(out.at("ShadowSunDrive").b == true);
+    REQUIRE(out.count("EnableVBPool") == 1);
+    CHECK(out.at("EnableVBPool").b == true);
 }

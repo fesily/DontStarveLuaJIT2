@@ -13,8 +13,6 @@ set(DS_DOCTEST_RUNNER_TARGETS
     test_alloc_shim_install
     test_plugin_host_graph
     test_config_schema
-    test_sun_model
-    test_shadow_matrix
     test_config_source_whitelist
     test_packaged_module
     test_config_resolve

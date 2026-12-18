@@ -276,45 +276,6 @@ configuration_options = {
         default = "off",
         host_gate = "any_of",
     },
-    AddSection("Render Shadow (Sun Drive)"),
-    {
-        name = "EnableShadowNative",
-        label = translate({ en = "Enable shadow plugin", zh = "启用阴影插件" }),
-        options = toggle,
-        default = true,
-        require_restart = true,
-    },
-    {
-        name = "ShadowSilhouetteBatch",
-        label = translate({ en = "Silhouette batch shadows", zh = "剪影批阴影" }),
-        hover = translate({ en = "Silhouette first: dynamic shadows that cannot be replaced keep the engine ellipse.", zh = "剪影优先：无法替换的动态阴影仍按引擎自带椭圆绘制。" }),
-        options = {
-            { description = translate({ en = "Off", zh = "关闭" }), data = false },
-            { description = translate({ en = "On", zh = "开启" }), data = true },
-        },
-        default = false,
-    },
-    {
-        name = "ShadowLengthBoost",
-        label = translate({ en = "Shadow length boost", zh = "阴影长度增强" }),
-        options = {
-            { description = "0.5", data = 0.5 },
-            { description = "1.0", data = 1 },
-            { description = "1.5", data = 1.5 },
-            { description = "2.0", data = 2 },
-        },
-        default = 1,
-    },
-    {
-        name = "ShadowHemisphere",
-        label = translate({ en = "Shadow hemisphere", zh = "阴影半球" }),
-        hover = translate({ en = "Northern: dawn shadow SE, dusk NW (TL). Southern: mirrored.", zh = "北半球：黎明影子朝东南、黄昏朝西北（晨昏线）。南半球取反。" }),
-        options = {
-            { description = translate({ en = "Northern", zh = "北半球" }), data = "north" },
-            { description = translate({ en = "Southern", zh = "南半球" }), data = "south" },
-        },
-        default = "north",
-    },
     AddSection("Render VBPool"),
     {
         name = "EnableVBPool",

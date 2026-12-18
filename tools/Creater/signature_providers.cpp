@@ -6,7 +6,6 @@
 #include "NetworkTickSignatures.hpp"
 #include "FpsSignatures.hpp"
 #include "ProfilerSignatures.hpp"
-#include "ShadowSignatures.hpp"
 #include "VbpoolSignatures.hpp"
 
 #include "CoreVmSignatures.hpp"
@@ -37,9 +36,6 @@ const std::vector<ProviderBinding> &repository_providers() {
 #endif
 #if defined(DS_SIG_HAVE_NETWORK_TICK)
             {"network.tick", &network_tick::signature_provider},
-#endif
-#if defined(DS_SIG_HAVE_RENDER_SHADOW)
-            {"render.shadow", &shadow::signature_provider},
 #endif
 #if defined(DS_SIG_HAVE_RENDER_VBPOOL)
             {"render.vbpool", &render_vbpool::signature_provider},

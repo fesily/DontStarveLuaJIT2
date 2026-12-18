@@ -69,7 +69,7 @@ def build_runtime(build_dir: Path) -> Path:
                     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], cwd=ROOT, check=True)
     targets = [
         "Winmm", "stage_mod_deps", "plugin_save_fork", "plugin_network_stats", "plugin_network_sim",
-        "plugin_sim_lagcomp", "plugin_render_vbpool", "plugin_render_shadow",
+        "plugin_sim_lagcomp", "plugin_render_vbpool",
     ] if sys.platform.startswith("win") else ["Injector", "plugin_core_vm"]
     subprocess.run(["cmake", "--build", str(build_dir), "--config", "Release",
                     "--target", *targets, "--parallel", "6"], check=True)

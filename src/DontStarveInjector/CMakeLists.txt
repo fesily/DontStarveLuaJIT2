@@ -486,7 +486,7 @@ if (_ds_gum_stage_ok)
     # reference symbols it never defines. The platform is expressed by what is built,
     # not by a manifest gate.
     #   network.sim / sim.lagcomp   - Win engine addresses (ReliabilityLayer, entity walk)
-    #   render.vbpool/angle/shadow  - ANGLE stage (3rd/angle/win64) + GLES headers
+    #   render.vbpool/angle         - ANGLE stage (3rd/angle/win64) + GLES headers
     if (WIN32)
         add_subdirectory(plugins/plugin_fps_render)
         add_subdirectory(plugins/plugin_network_tick)
@@ -496,10 +496,8 @@ if (_ds_gum_stage_ok)
         add_subdirectory(plugins/plugin_sim_lagcomp)
         add_subdirectory(plugins/plugin_render_vbpool)
         add_subdirectory(plugins/plugin_render_angle)
-        add_subdirectory(plugins/plugin_render_shadow)
         list(APPEND _ds_gum_plugins plugin_fps_render plugin_network_tick plugin_network_rpc
-                plugin_network_sim plugin_sim_lagcomp plugin_render_vbpool plugin_render_angle
-                plugin_render_shadow)
+                plugin_network_sim plugin_sim_lagcomp plugin_render_vbpool plugin_render_angle)
     endif()
     foreach(_ds_gum_plugin IN LISTS _ds_gum_plugins)
         target_link_libraries(${_ds_gum_plugin} PRIVATE Frida::Gum)

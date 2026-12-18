@@ -108,7 +108,7 @@ def main() -> int:
                 pdb = dll.with_suffix(".pdb")
                 if pdb.is_file():
                     cp(pdb, dest / pdb.name)
-                # Runtime assets next to the module (plugin_render_shadow: shaders/sil.ksh).
+                # Runtime assets next to the module (shaders/*.ksh).
                 shaders = pkg / "shaders"
                 if shaders.is_dir():
                     for sh in sorted(shaders.glob("*.ksh")):

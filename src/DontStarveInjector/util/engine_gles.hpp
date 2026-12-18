@@ -13,7 +13,7 @@
 // once the IAT has been rebound — every call through it is a silent no-op
 // (ANGLE entry points early-return without a context).
 //
-// Header-only: plugin_render_vbpool and plugin_render_shadow both resolve GL
+// Header-only: plugin_render_vbpool resolves GL
 // this way; it depends only on the Injector's module_enumerate_* exports.
 
 #ifdef _WIN32

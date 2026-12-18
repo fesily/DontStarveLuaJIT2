@@ -15,7 +15,6 @@ set(DS_PROVIDER_SOURCES
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_stats/NetStatsSignatures.cpp
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_stats/ClientPingDecode.cpp
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_tick/NetworkTickSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_render_shadow/ShadowSignatures.cpp
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_render_vbpool/VbpoolSignatures.cpp
 )
 set(DS_PROVIDER_INCLUDE_DIRS
@@ -25,7 +24,6 @@ set(DS_PROVIDER_INCLUDE_DIRS
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_sim
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_stats
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_tick
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_render_shadow
         ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_render_vbpool
 )
 
