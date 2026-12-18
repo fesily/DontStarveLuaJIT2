@@ -77,6 +77,20 @@ ds_add_game_runtime_test(game_server game_plugin_services 150 game_mods/test_plu
     $<TARGET_FILE:Injector> $<TARGET_FILE:plugin_core_vm> ${_ds_service_expected_vm}
     $<TARGET_FILE:ds_lua_bridge_fixture>)
 set_property(TEST game_plugin_services APPEND PROPERTY LABELS plugin)
+ds_add_game_runtime_test(game_client game_external_native_client 120 game_mods/test_external_native_client.py
+    $<TARGET_FILE:Injector> $<TARGET_FILE:plugin_core_vm> ${_ds_service_expected_vm}
+    $<TARGET_FILE:ds_lua_bridge_fixture>)
+set_property(TEST game_external_native_client APPEND PROPERTY LABELS plugin)
+if(NOT DS_PUC_ONLY)
+    ds_add_game_runtime_test(game_server game_plugin_services_puc 150 game_mods/test_plugin_services.py
+        $<TARGET_FILE:Injector> $<TARGET_FILE:plugin_core_vm> game
+        $<TARGET_FILE:ds_lua_bridge_fixture>)
+    set_property(TEST game_plugin_services_puc APPEND PROPERTY LABELS plugin)
+    ds_add_game_runtime_test(game_client game_external_native_client_puc 120 game_mods/test_external_native_client.py
+        $<TARGET_FILE:Injector> $<TARGET_FILE:plugin_core_vm> game
+        $<TARGET_FILE:ds_lua_bridge_fixture>)
+    set_property(TEST game_external_native_client_puc APPEND PROPERTY LABELS plugin)
+endif()
 
 option(DS_TEST_GAME_PERFORMANCE "Run worldgen and startup performance profiles." OFF)
 if(DS_TEST_GAME_PERFORMANCE)

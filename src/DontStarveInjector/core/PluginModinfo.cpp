@@ -492,6 +492,7 @@ PluginModinfo parse_plugin_modinfo_bytes(std::string_view bytes, std::string_vie
         out.parse_error = chunk.error;
         return out;
     }
+    raw_field_bool(chunk.L, chunk.env, "client_only_mod", &out.client_only_mod);
     out.ok = project_configuration_options(chunk.L, chunk.env, &out.configuration, &out.parse_error);
     return out;
 }

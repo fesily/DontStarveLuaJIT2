@@ -37,7 +37,7 @@ if not GLOBAL.rawget(GLOBAL, "WORLDGEN_MAIN") then
     assert(file:close())
 end
 local owner_name, injector, framework, shared_io = ctx.services:get("probe.value")()
-GLOBAL.assert(owner_name == "ds_harness_service_z")
+GLOBAL.assert(owner_name == "ds_hs_z")
 GLOBAL.assert(injector == ctx.injector and framework == ctx.game_lua_injector)
 GLOBAL.assert(shared_io == host_io)
 ds_surface_main = 1
@@ -93,20 +93,57 @@ print("[probe] failed provider leaked")
         plugin_root = work / "plugins"
         shutil.copytree(core_vm.parent, plugin_root / core_vm.parent.name)
         shutil.copytree(core_vm.parents[2] / "deps", work / "deps")
-        native = plugin_root / fixture.stem
-        native.mkdir()
-        shutil.copy2(fixture, native)
-        (native / "modinfo.lua").write_text('name = "Lua bridge fixture"\n', encoding="ascii")
-        (native / "plugin.json").write_text(json.dumps({
-            "id": "probe.native",
-            "native": {"entry": fixture.stem, "provides": [
-                {"id": "probe.native.mix", "expose_to_lua": True},
-            ]},
-        }), encoding="ascii")
         executor.install_mod(TESTS_DIR.parent / "Mod", installer)
         mods = [installer]
+        for name in ("native", "native_gate", "native_off"):
+            folder = "ds_hs_" + name
+            native = work / folder
+            native.mkdir()
+            shutil.copy2(fixture, native)
+            (native / "modinfo.lua").write_text(f'''
+name = "{folder}"
+description = "Native service test"
+author = "Test"
+version = "1"
+api_version = 10
+dst_compatible = true
+configuration_options = {{
+    {{name = "EnableProbe", label = "Enable", default = false, options = {{
+        {{description = "On", data = true}}, {{description = "Off", data = false}}
+    }}}},
+    {{name = "ProbeValue", label = "Value", default = 0, options = {{
+        {{description = "Zero", data = 0}}, {{description = "Answer", data = 42}}
+    }}}}
+}}
+''', encoding="ascii")
+            (native / "plugin.json").write_text(json.dumps({
+                "id": "probe." + name,
+                "native": {"entry": fixture.stem, "enabled_by": "EnableProbe", "provides": [
+                    {"id": "probe.native.mix", "expose_to_lua": True},
+                ]},
+                "lua": {"entry": "entry.lua", **(
+                    {"requires": ["probe.native.mix"]} if name == "native" else {}
+                )},
+            }), encoding="ascii")
+            for filename in ("modmain.lua", "modworldgenmain.lua"):
+                (native / filename).write_text("owner_ready = modname\n", encoding="ascii")
+            source = '''
+local ctx = ...
+GLOBAL.assert(ctx.mod_env == env and owner_ready == modname)
+GLOBAL.assert(ctx.config.ProbeValue == 42 and ctx.config.EnableProbe == true)
+GLOBAL.assert(ctx.services:get("probe.native.mix")("A", -64, 2.5, 10.25, true) == 12.75)
+print("[probe] external native owner Lua ran")
+''' if name == "native" else f'''
+local ctx = ...
+GLOBAL.assert(ctx.mod_env == env and owner_ready == modname)
+print("[probe] {name} Lua ran")
+'''
+            (native / "entry.lua").write_text(source, encoding="ascii")
+            executor.install_mod(native, folder)
+            if name != "native_off":
+                mods.append(folder)
         for name, manifest, source in cases:
-            folder = "ds_harness_service_" + name
+            folder = "ds_hs_" + name
             path = work / folder
             path.mkdir()
             (path / "modinfo.lua").write_text(
@@ -137,12 +174,23 @@ return GLOBAL.getfenv(1),
             mods.append(folder)
 
         log = executor.shard_log
-        overrides = "return {" + ",".join(f'["{mod}"]={{enabled=true}}' for mod in mods) + "}\n"
+        entries = []
+        for mod in mods:
+            options = (",configuration_options={EnableProbe=true,ProbeValue=42}"
+                       if mod == "ds_hs_native" else "")
+            if mod == installer:
+                lua_vm_type = "jit" if vm == "luajit" else "game"
+                options = f',configuration_options={{LuaVmType="{lua_vm_type}"}}'
+            entries.append(f'["{mod}"]={{enabled=true{options}}}')
+        entries.append('["ds_hs_native_off"]={enabled=false,'
+                       'configuration_options={EnableProbe=true,ProbeValue=42}}')
+        overrides = "return {" + ",".join(entries) + "}\n"
         log.parents[1].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
         log.parents[2].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
         inject_env = {
             "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
             "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
+            "lua_vm_type": lua_vm_type,
         }
         install_probe = executor.game_dir / "data" / "unsafedata" / probe_name
         save_probe = log.parent / "save" / "unsafedata" / probe_name
@@ -150,6 +198,9 @@ return GLOBAL.getfenv(1),
             with executor.server(force_mods=";".join(mods), extra_env=inject_env) as proc:
                 ok = all(proc.logs.wait_any([message], 30) is not None for message in (
                     "ReplaceLuaModule OK vm=" + vm,
+                    "[probe] external native started",
+                    "[probe] external native owner Lua ran",
+                    "[probe] native_gate Lua ran",
                     "[probe] plugin service available main",
                     "[probe] plugin service available worldgen",
                     "[probe] private LuaJIT modules available" if vm == "luajit" else
@@ -158,6 +209,9 @@ return GLOBAL.getfenv(1),
                     "probe.cycle_a: service dependency cycle",
                     "probe.duplicate_a: probe.duplicate provided by",
                 ))
+                joined = proc.logs.joined()
+                ok = ok and joined.find("[probe] external native started") < joined.find(
+                    "ReplaceLuaModule OK vm=" + vm)
             if install_probe.exists() or not save_probe.is_file() or save_probe.read_bytes() != b"save":
                 print(f"[probe] wrong Lua IO path, expected {save_probe}")
                 ok = False
@@ -165,7 +219,8 @@ return GLOBAL.getfenv(1),
             install_probe.unlink(missing_ok=True)
 
         forbidden = ("[probe] failed provider leaked", "[probe] cyclic entry ran",
-                     "[probe] duplicate entry ran")
+                     "[probe] duplicate entry ran", "[probe] native_off Lua ran",
+                     "ds_hs_native_off: registered:")
         if vm != "luajit":
             forbidden += ("[probe] private LuaJIT modules available",)
         if ok and not any(proc.logs.contains(marker) for marker in forbidden):
