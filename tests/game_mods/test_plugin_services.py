@@ -185,8 +185,7 @@ return GLOBAL.getfenv(1),
         entries.append('["ds_hs_native_off"]={enabled=false,'
                        'configuration_options={EnableProbe=true,ProbeValue=42}}')
         overrides = "return {" + ",".join(entries) + "}\n"
-        log.parents[1].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
-        log.parents[2].joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
+        log.parent.joinpath("modoverrides.lua").write_text(overrides, encoding="ascii")
         inject_env = {
             "DS_LUAJIT_INJECTOR": str(Path(injector).resolve()),
             "DS_LUAJIT_PLUGIN_DIR": str(plugin_root),
