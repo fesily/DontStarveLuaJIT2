@@ -31,7 +31,11 @@ end)
 
 ## Native 包
 
-将相应平台的模块、清单和选项放入 Injector 的插件目录。Native 加载器从部署目录发现模块。DST 启用列表用于发现 Lua mod 入口。
+外部 Native 插件直接放在正常 DST Mod 根目录，和 `plugin.json`、`modinfo.lua` 同级；不需要复制到 Injector 的 `plugins/` 目录。`native.entry` 是动态库文件名的 stem，例如 `plugin_counter.dll`、`plugin_counter.so` 或 `plugin_counter.dylib`。Windows 仍支持 `.dll.pkg` 分发。
+
+Native 插件会在游戏 VM 初始化前加载。客户端使用当前账户的 `modindex` / `modindex_dev`，专服使用当前存档的 `modoverrides.lua`，只发现其中已启用的 Mod。客户端不要求 `client_only_mod = true`。启用状态和 Native 配置在进程启动时确定，修改后需要重启游戏进程。
+
+内置与外部 Native 插件共享 ID 和服务依赖图；内置 ID 优先，重复的外部 Native ID 不加载。外部插件读取自身 `modinfo.lua` 的默认选项及所属 Mod 的存档配置，不使用安装器的配置。客户端非 `client_only_mod` 的 Mod 使用 DST 的 `_CLIENT` 本地配置文件，不读取服务器配置。双入口包的 Lua 部分仍由 DST 实际加载成功的 owner 环境触发；`native.enabled_by` 只控制 Native 部分的启动。
 
 ```json
 {

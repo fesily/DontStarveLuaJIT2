@@ -1,4 +1,5 @@
 #include "core/EnabledDstMods.hpp"
+#include "core/ExternalPluginDiscovery.hpp"
 #include "config/path/ConfigPaths.hpp"
 #include "config/sources/ConfigSources.hpp"
 #include "util/PersistentString.hpp"
@@ -106,7 +107,107 @@ void clear_seams() {
     }
 }
 
+void native_package(const fs::path &root, const std::string &id, bool packaged = false,
+                    bool client_only = false) {
+    write_file(root / "modinfo.lua", std::string(R"lua(
+        configuration_options = {
+            {name = "EnableProbe", default = true, options = {
+                {description = "On", data = true}, {description = "Off", data = false},
+            }},
+        }
+    )lua") + (client_only ? "client_only_mod = true\n" : "client_only_mod = false\n"));
+    write_file(root / "plugin.json", "{\"id\":\"" + id + R"json(",
+        "native":{"entry":"plugin_probe","enabled_by":"EnableProbe"},
+        "lua":{"entry":"entry.lua"}})json");
+    write_file(root / "entry.lua", "return true");
+#if defined(_WIN32)
+    const std::string module = "plugin_probe.dll";
+#elif defined(__APPLE__)
+    const std::string module = "plugin_probe.dylib";
+#else
+    const std::string module = "plugin_probe.so";
+#endif
+    write_file(root / (module + (packaged ? ".pkg" : "")), "fixture");
+}
+
 } // namespace
+
+TEST_CASE("test_enabled_dst_mods/external_native_server_owner_config_and_duplicates") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto sandbox = make_temp_dir("ds_external_native_server");
+    const auto install = sandbox / "game";
+    const auto mods = install / "mods";
+    native_package(mods / "on", "probe.on");
+    native_package(mods / "gate", "probe.gate", true);
+    native_package(mods / "off", "probe.off");
+    native_package(mods / "duplicate_a", "probe.duplicate");
+    native_package(mods / "duplicate_b", "probe.duplicate");
+    native_package(mods / "reserved", "probe.builtin");
+    native_package(mods / "core", "core.vm");
+    const auto profile = sandbox / "modoverrides.lua";
+    write_file(profile, R"lua(return {
+        on = {enabled = true},
+        gate = {enabled = true, configuration_options = {EnableProbe = false}},
+        off = {enabled = false},
+        duplicate_a = {enabled = true}, duplicate_b = {enabled = true},
+        reserved = {enabled = true}, core = {enabled = true},
+    })lua");
+    set_env("DS_LUAJIT_TEST_GAME_INSTALL", install.string().c_str());
+    set_env("DS_LUAJIT_TEST_MODOVERRIDES_PATH", profile.string().c_str());
+    const auto scan = scan_external_native_plugins(false, {"probe.builtin"});
+    REQUIRE_EQ(scan.packages.size(), 2);
+    REQUIRE_EQ(scan.rejected.size(), 3);
+    const auto &gate = scan.packages[0];
+    const auto &on = scan.packages[1];
+    CHECK_EQ(gate.info.plugin_id, "probe.gate");
+    CHECK_EQ(gate.owner_modname, "gate");
+    CHECK(gate.external);
+    CHECK(gate.root_id.valid);
+    CHECK_EQ(gate.module.extension(), ".pkg");
+    CHECK_EQ(gate.lua_entry.filename(), "entry.lua");
+    CHECK_FALSE(gate.config.at("EnableProbe").b);
+    CHECK_EQ(on.info.plugin_id, "probe.on");
+    CHECK(on.config.at("EnableProbe").b);
+}
+
+TEST_CASE("test_enabled_dst_mods/external_native_client_uses_enabled_profile_and_owner_options") {
+    auto guard = guard_env();
+    clear_seams();
+    const auto sandbox = make_temp_dir("ds_external_native_client");
+    const auto install = sandbox / "game";
+    const auto save = sandbox / "client_save";
+    const auto workshop = sandbox / "content" / "322330";
+    native_package(install / "mods" / "client", "probe.client");
+    native_package(install / "mods" / "off", "probe.off");
+    native_package(install / "mods" / "bad", "probe.bad");
+    native_package(workshop / "222", "probe.workshop", false, true);
+    write_persistent_string(save / "modindex_dev", R"lua(return {
+        client = {enabled = true},
+        off = {enabled = false},
+        bad = {enabled = true, disabled_bad = true},
+        ["workshop-222"] = {enabled = true},
+    })lua");
+    write_persistent_string(save / "mod_config_data" / "modconfiguration_client_dev_CLIENT",
+                            R"lua(return {{name = "EnableProbe", saved = false}})lua");
+    write_persistent_string(save / "mod_config_data" / "modconfiguration_client_dev",
+                            R"lua(return {{name = "EnableProbe", saved = true}})lua");
+    write_persistent_string(save / "mod_config_data" / "modconfiguration_workshop-222_dev",
+                            R"lua(return {{name = "EnableProbe", saved = false}})lua");
+    write_persistent_string(save / "mod_config_data" / "modconfiguration_workshop-222_dev_CLIENT",
+                            R"lua(return {{name = "EnableProbe", saved = true}})lua");
+    set_env("DS_LUAJIT_TEST_GAME_INSTALL", install.string().c_str());
+    set_env("DS_LUAJIT_TEST_WORKSHOP_CONTENT", workshop.string().c_str());
+    set_env("DS_LUAJIT_TEST_CLIENT_MODINDEX_PATH", (save / "modindex_dev").string().c_str());
+    const auto scan = scan_external_native_plugins(true, {});
+    REQUIRE(scan.rejected.empty());
+    REQUIRE_EQ(scan.packages.size(), 2);
+    CHECK_EQ(scan.packages.front().info.plugin_id, "probe.client");
+    CHECK_FALSE(scan.packages.front().config.at("EnableProbe").b);
+    CHECK_EQ(scan.packages.back().info.plugin_id, "probe.workshop");
+    CHECK_EQ(scan.packages.back().root, fs::weakly_canonical(workshop / "222"));
+    CHECK_FALSE(scan.packages.back().config.at("EnableProbe").b);
+}
 
 TEST_CASE("test_enabled_dst_mods/client_save_requires_explicit_account") {
     auto guard = guard_env();

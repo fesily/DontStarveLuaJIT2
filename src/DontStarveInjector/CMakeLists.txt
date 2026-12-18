@@ -45,6 +45,7 @@ set(SOURCES
         core/PluginModinfo.cpp
         core/PluginPackages.cpp
         core/ExternalPackFs.cpp
+        core/ExternalPluginDiscovery.cpp
         core/EnabledDstMods.cpp
 )
 

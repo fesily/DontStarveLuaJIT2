@@ -12,6 +12,7 @@ namespace ds::plugin {
 
 struct PluginModinfo {
     bool ok = false;
+    bool client_only_mod = false;
     std::string parse_error;
     std::vector<OptionSchemaEntry> configuration;
 

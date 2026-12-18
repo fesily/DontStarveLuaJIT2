@@ -425,7 +425,6 @@ void run_service_lua_plugins(lua_State *L, DispatchOutcome &outcome) {
 
     const bool is_client = InjectorCtx::instance()->DontStarveInjectorIsClient;
     std::map<std::string, PluginPackageSpec> packages;
-    std::set<std::string> builtin_ids;
     push_state_field_or_nil(L, "native_exports");
     const int injector = A()._lua_gettop(L);
     A()._lua_newtable(L);
@@ -449,7 +448,6 @@ void run_service_lua_plugins(lua_State *L, DispatchOutcome &outcome) {
     std::set<std::string> native_ids{"vm.luajit", kLuaIo2ServiceId, "ds_core_vm_get_game_lua_context",
                                      "ds_register_lua_event_listener", "ds_lua_puc51_dump"};
     for (const auto &id : plugin_host()->package_ids()) {
-        builtin_ids.insert(id);
         auto package = plugin_host()->package(id);
         if (!package) {
             continue;
@@ -465,7 +463,7 @@ void run_service_lua_plugins(lua_State *L, DispatchOutcome &outcome) {
                 }
             }
         }
-        if (have_installer && !package->lua_entry.empty() && !attempted(id)) {
+        if (!package->external && have_installer && !package->lua_entry.empty() && !attempted(id)) {
             packages.emplace(id, std::move(*package));
         }
     }
@@ -512,11 +510,21 @@ void run_service_lua_plugins(lua_State *L, DispatchOutcome &outcome) {
             package.external = true;
             package.root_id = root_id;
             const auto id = package.info.plugin_id;
-            if (builtin_ids.contains(id)) {
-                std::fprintf(stderr, "[plugin] %s: package ID %s belongs to a built-in\n",
-                             name, id.c_str());
-                outcome.ok = false;
-                continue;
+            if (auto registered = plugin_host()->package(id)) {
+                // Native startup may already own this ID. Only its actual DST owner
+                // can run the corresponding Lua face, with the frozen package config.
+                if (!registered->external || registered->owner_modname != name ||
+                    registered->root != root || registered->root_id.device != root_id.device ||
+                    registered->root_id.file != root_id.file) {
+                    std::fprintf(stderr, "[plugin] %s: package ID %s belongs to another package\n",
+                                 name, id.c_str());
+                    outcome.ok = false;
+                    continue;
+                }
+                if (registered->lua_entry.empty()) {
+                    continue;
+                }
+                package = std::move(*registered);
             }
             if (attempted(id)) {
                 continue;

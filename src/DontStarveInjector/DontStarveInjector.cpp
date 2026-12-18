@@ -11,6 +11,7 @@
 #include "core/SignatureManager.hpp"
 #include "core/PluginHost.hpp"
 #include "core/PluginPackages.hpp"
+#include "core/ExternalPluginDiscovery.hpp"
 #include "core/PluginPath.hpp"
 #include "core/PluginConfigBridge.hpp"
 #include "config/ConfigSchema.hpp"
@@ -488,6 +489,26 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
                 spdlog::warn("plugin package not registered: {}", package.stem);
                 std::fprintf(stderr, "[plugin-package] not registered: %s\n",
                              package.stem.c_str());
+            }
+        }
+
+        std::set<std::string> builtin_ids;
+        for (const auto &package : g_package_scan.packages) {
+            builtin_ids.insert(package.info.plugin_id);
+        }
+        auto external = scan_external_native_plugins(isClient, builtin_ids);
+        for (const auto &line : external.rejected) {
+            std::fprintf(stderr, "[plugin-discover] rejected: %s\n", line.c_str());
+        }
+        for (auto &spec : external.packages) {
+            const auto owner = spec.owner_modname;
+            const auto id = spec.info.plugin_id;
+            if (!host.register_package(std::move(spec))) {
+                std::fprintf(stderr, "[plugin-discover] %s: not registered: %s\n",
+                             owner.c_str(), id.c_str());
+            } else {
+                std::fprintf(stderr, "[plugin-discover] %s: registered: %s\n",
+                             owner.c_str(), id.c_str());
             }
         }
 

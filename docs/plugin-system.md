@@ -10,7 +10,7 @@
 
 ## 包与配置
 
-Native 包部署到 Injector 旁的 `plugins/plugin_<stem>/`，目录中包含 `plugin.json`、`modinfo.lua`、当前平台的动态库和声明的可选 Lua 入口。`native.entry` 使用动态库文件名的 stem。双入口包的 `native.enabled_by` 指向 `modinfo.lua` 中一个布尔选项，客户端和专服沿用各自的 mod 配置。Lua 入口读取业务选项，自行决定何时使用功能。
+内置 Native 包部署到 Injector 旁的 `plugins/plugin_<stem>/`，外部 Native 包直接部署到已启用的 DST Mod 根目录。两者均包含 `plugin.json`、`modinfo.lua`、当前平台的动态库和声明的可选 Lua 入口。`native.entry` 使用动态库文件名的 stem。Native 启动前读取客户端当前账户的 modindex 或专服的 modoverrides.lua，外部插件配置与安装器配置隔离。双入口包的 `native.enabled_by` 指向 `modinfo.lua` 中一个布尔选项。Lua 入口读取业务选项，自行决定何时使用功能。
 
 构建产物和手工部署是包的交付途径。安装包和 Steam Workshop 仍可使用 `.pkg` 形式分发 Windows 动态库。旧的插件安装、更新目录、版本固定及降级功能已经删除。
 

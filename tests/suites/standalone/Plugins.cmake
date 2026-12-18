@@ -5,6 +5,7 @@ set(EXTERNAL_PACK_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPackages.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPluginDiscovery.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/ConfigSchema.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/CascadeEngine.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/sources/SaveParse.cpp

@@ -1,4 +1,5 @@
 #include "core/DynamicPluginLoader.hpp"
+#include "core/ExternalPluginDiscovery.hpp"
 #include "core/PluginPackages.hpp"
 #include "core/PluginPath.hpp"
 #include "core/PluginServices.hpp"
@@ -32,6 +33,18 @@ void set_env(const char *key, const char *value) {
     }
 #endif
 }
+
+struct ScopedEnv {
+    const char *key;
+    std::string previous;
+    ScopedEnv(const char *name, const std::string &value) : key(name) {
+        if (const char *old = std::getenv(key)) {
+            previous = old;
+        }
+        set_env(key, value.c_str());
+    }
+    ~ScopedEnv() { set_env(key, previous.c_str()); }
+};
 
 struct Fixture {
     const char *id = "fixture.sdk";
@@ -101,6 +114,45 @@ struct Fixture {
 };
 
 } // namespace
+
+TEST_CASE("test_dynamic_plugin_loader/external_client_package_starts_from_owner_root") {
+    Fixture fixture("ds_loader_external_client");
+    const auto deployed = fixture.package();
+    const auto game = fixture.root / "game";
+    const auto mod = game / "mods" / "external";
+    fs::create_directories(mod.parent_path());
+    fs::rename(deployed.root, mod);
+    fs::copy(mod, mod.parent_path() / "disabled", fs::copy_options::recursive);
+    std::ofstream(mod / "modinfo.lua") << R"lua(
+        client_only_mod = false
+        configuration_options = {
+            {name = "EnableProbe", default = false, options = {
+                {description = "On", data = true},
+                {description = "Off", data = false},
+            }}
+        }
+    )lua";
+    const auto save = fixture.root / "client_save";
+    fs::create_directories(save / "mod_config_data");
+    const auto profile = save / "modindex";
+    std::ofstream(profile) << "KLEI     1return {external={enabled=true},disabled={enabled=false}}";
+    std::ofstream(save / "mod_config_data" / "modconfiguration_external_CLIENT")
+        << "KLEI     1return {{name='EnableProbe',saved=true}}";
+    ScopedEnv game_env("DS_LUAJIT_TEST_GAME_INSTALL", game.string());
+    ScopedEnv profile_env("DS_LUAJIT_TEST_CLIENT_MODINDEX_PATH", profile.string());
+    auto scan = scan_external_native_plugins(true, {});
+    REQUIRE(scan.rejected.empty());
+    REQUIRE_EQ(scan.packages.size(), 1);
+    REQUIRE_EQ(scan.packages.front().root, fs::weakly_canonical(mod));
+    REQUIRE(fixture.host.register_package(std::move(scan.packages.front())));
+    REQUIRE(fixture.start().ok);
+    REQUIRE_EQ(fixture.host.status("fixture.sdk"), PluginStatus::Loaded);
+    const auto answer = request_service<int (*)()>("fixture.sdk.answer");
+    REQUIRE(answer);
+    CHECK_EQ(answer(), 42);
+    CHECK(unregister_service("fixture.sdk.answer"));
+    CHECK(unregister_game_injector_export("fixture.sdk.answer"));
+}
 
 TEST_CASE("test_dynamic_plugin_loader/sdk_publishes_only_on_success") {
     Fixture fixture("ds_loader_sdk");
