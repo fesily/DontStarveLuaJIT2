@@ -1,0 +1,10 @@
+#pragma once
+#include "DstService.hpp"
+#include "@public_header@"
+
+namespace dst::sdk::generated::@package@ {
+    struct Contract {
+        static constexpr auto id = "@package@";
+        static constexpr auto digest = "@contract@";
+    };
+}

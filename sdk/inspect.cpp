@@ -168,9 +168,10 @@ namespace {
 
 int main(int argc, char **argv) try {
     if (argc > 1 && std::string_view(argv[1]) == "--archive") return archive_command(argc, argv);
-    std::string query, triple;
+    std::string query, triple, extension;
+    std::filesystem::path extension_header;
     std::filesystem::path output;
-    constexpr auto usage = "Usage: dst-sdk --layout CLASS --clang-android64 FILE.hpp | dst-sdk --types [--clang-android64 FILE.hpp]... [FILE.bro ...] | dst-sdk [--lookup NAME_OR_KEY | --emit-cpp DIR [--target TRIPLE] | --knowledge DB.json ...] [--bind PLATFORM RULES.bro]... FILE.bro ...";
+    constexpr auto usage = "Usage: dst-sdk --extension NAMESPACE FILE.hpp --target TRIPLE --emit-cpp DIR | dst-sdk --layout CLASS --clang-android64 FILE.hpp | dst-sdk --types [--clang-android64 FILE.hpp]... [FILE.bro ...] | dst-sdk [--lookup NAME_OR_KEY | --emit-cpp DIR [--target TRIPLE] | --knowledge DB.json ...] [--bind PLATFORM RULES.bro]... FILE.bro ...";
     if (argc > 1 && std::string_view(argv[1]) == "--layout") {
         if (argc != 5 || std::string_view(argv[3]) != "--clang-android64") throw std::runtime_error(usage);
         print_layout(argv[2], argv[4]);
@@ -186,6 +187,10 @@ int main(int argc, char **argv) try {
         std::string_view arg(argv[i]);
         if (arg == "--types" && !types) {
             types = true;
+        } else if (arg == "--extension" && i + 2 < argc && extension.empty()) {
+            extension = argv[++i];
+            extension_header = argv[++i];
+            if (extension.empty() || extension_header.empty()) throw std::runtime_error(usage);
         } else if (arg == "--clang-android64" && i + 1 < argc) {
             headers.emplace_back(argv[++i]);
         } else if (arg == "--target" && i + 1 < argc && triple.empty()) {
@@ -211,7 +216,10 @@ int main(int argc, char **argv) try {
     }
     if (!triple.empty() && output.empty()) throw std::runtime_error(usage);
     if (!types && !headers.empty()) throw std::runtime_error(usage);
-    if (!declarations && knowledge.empty() && headers.empty()) throw std::runtime_error(usage);
+    if (!extension.empty() && (triple.empty() || declarations || types || !rules.empty() || !knowledge.empty() ||
+                               !query.empty() || !headers.empty()))
+        throw std::runtime_error(usage);
+    if (extension.empty() && !declarations && knowledge.empty() && headers.empty()) throw std::runtime_error(usage);
     if (types) {
         if (!query.empty() || !output.empty() || !knowledge.empty() || !rules.empty()) throw std::runtime_error(usage);
         return print_types(input, headers) ? 0 : 1;
@@ -229,16 +237,23 @@ int main(int argc, char **argv) try {
     if (!output.empty()) {
 #ifdef DST_SDK_CLANG
         const TargetBackend target{triple, clang_link_names};
-        const auto headers = generate_cpp(model, triple.empty() ? nullptr : &target);
+        const auto headers = [&] {
+            if (extension.empty()) return generate_cpp(model, triple.empty() ? nullptr : &target);
+            std::ifstream input(extension_header, std::ios::binary);
+            if (!input) throw std::runtime_error("cannot read " + extension_header.string());
+            const std::string source{std::istreambuf_iterator<char>(input), {}};
+            return clang_extension(extension, triple, source);
+        }();
 #else
         if (!triple.empty()) throw std::runtime_error("--target requires DST_SDK_CLANG_ROOT");
         const auto headers = generate_cpp(model);
 #endif
         std::filesystem::create_directories(output);
-        std::map<std::string, const std::string *> files{{"DstSdk.hpp", &headers.declarations},
-                                                         {"DstBindings.hpp", &headers.bindings},
-                                                         {"DstImports.hpp", &headers.imports}};
-        if (!headers.windows_def.empty()) files.emplace("DstSDK.def", &headers.windows_def);
+        const auto prefix = extension.empty() ? "Dst" : extension;
+        std::map<std::string, const std::string *> files{{extension.empty() ? "DstSdk.hpp" : extension + ".hpp", &headers.declarations},
+                                                         {prefix + "Imports.hpp", &headers.imports}};
+        if (!headers.bindings.empty()) files.emplace(prefix + "Bindings.hpp", &headers.bindings);
+        if (!headers.windows_def.empty()) files.emplace(extension.empty() ? "DstSDK.def" : extension + ".def", &headers.windows_def);
         for (const auto &[name, text]: files) {
             const auto path = output / name;
             if (std::filesystem::is_symlink(path)) throw std::runtime_error("refusing output symlink: " + path.string());
@@ -246,9 +261,13 @@ int main(int argc, char **argv) try {
             if (!std::filesystem::is_regular_file(path)) throw std::runtime_error("invalid output: " + path.string());
             std::ifstream existing(path);
             std::string first_line;
-            const auto marker = name == "DstSDK.def" ? "; Generated by dst-sdk." : "// Generated by dst-sdk.";
-            if (!std::getline(existing, first_line) || !first_line.starts_with(marker))
-                throw std::runtime_error("refusing to overwrite non-generated file: " + path.string());
+            const auto marker = name.ends_with(".def") ? "; Generated by dst-sdk." : "// Generated by dst-sdk.";
+            if (std::getline(existing, first_line) && first_line.starts_with(marker)) continue;
+            // The first accessor generator put the include guard above its ownership marker.
+            if (!extension.empty() && name == extension + ".hpp" && first_line == "#pragma once" &&
+                std::getline(existing, first_line) && first_line == "// Generated by dst-sdk. Extension contract: " + extension)
+                continue;
+            throw std::runtime_error("refusing to overwrite non-generated file: " + path.string());
         }
         for (const auto &[name, text]: files) {
             const auto path = output / name;

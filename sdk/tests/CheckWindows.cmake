@@ -1,24 +1,38 @@
 cmake_minimum_required(VERSION 3.21)
 set(src "${CMAKE_CURRENT_LIST_DIR}")
 set(gen "${OUT}/generated")
-set(prefix "${OUT}/package")
+set(prefix "${OUT}/contract-package")
 execute_process(COMMAND "${SDK}" --emit-cpp "${gen}" --target x86_64-pc-windows-msvc
     "${src}/Simulation.bro" "${src}/Codegen.bro" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DINPUT=${gen}" "-DPREFIX=${prefix}"
     "-DDLLTOOL=${llvm-dlltool}" -P "${src}/../cmake/PackageWindows.cmake" COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND "${CMAKE_COMMAND}" -G Ninja -S "${src}/windows" -B "${OUT}/consumer"
-    "-DGENERATED=${gen}" "-Dllvm_nm=${llvm-nm}"
-    "-DCMAKE_PREFIX_PATH=${prefix}" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64
-    "-DCMAKE_CXX_COMPILER=${clang-cl}" -DCMAKE_CXX_COMPILER_TARGET=x86_64-pc-windows-msvc
-    "-DCMAKE_LINKER=${lld-link}" "-DCMAKE_AR=${llvm-lib}" "-DCMAKE_RC_COMPILER=${llvm-rc}"
-    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_BUILD_TYPE=Release
-    COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND "${CMAKE_COMMAND}" --build "${OUT}/consumer" COMMAND_ERROR_IS_FATAL ANY)
+file(GLOB_RECURSE packaged RELATIVE "${prefix}" "${prefix}/*")
+set(expected_files cmake/DstModule.cpp cmake/DstSDKConfig.cmake cmake/DstSDKContract.cpp cmake/DstSDKModule.cmake include/DstModule.hpp include/DstSdk.hpp
+    lib/windows-x64/DstSDK.def lib/windows-x64/DstSDK.lib)
+if(NOT packaged STREQUAL expected_files)
+    message(FATAL_ERROR "Unexpected SDK package contents: ${packaged}")
+endif()
+
+function(build_fixtures dir)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -G Ninja -S "${src}/windows" -B "${OUT}/${dir}"
+        "-DDstSDK_DIR=${prefix}/cmake" ${ARGN}
+        -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64
+        "-DCMAKE_CXX_COMPILER=${clang-cl}" -DCMAKE_CXX_COMPILER_TARGET=x86_64-pc-windows-msvc
+        "-DCMAKE_LINKER=${lld-link}" "-DCMAKE_AR=${llvm-lib}" "-DCMAKE_RC_COMPILER=${llvm-rc}"
+        -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_BUILD_TYPE=Release
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${OUT}/${dir}" COMMAND_ERROR_IS_FATAL ANY)
+endfunction()
+build_fixtures(consumers-only -DPHYSICAL_FIXTURES=OFF)
+build_fixtures(consumer -DPHYSICAL_FIXTURES=ON "-Dllvm_nm=${llvm-nm}" "-DDLLTOOL=${llvm-dlltool}")
+foreach(target IN ITEMS plugin all_calls virtual_plugin)
+    file(COPY_FILE "${OUT}/consumers-only/${target}.dll" "${OUT}/consumer/${target}.dll" ONLY_IF_DIFFERENT)
+endforeach()
 
 file(STRINGS "${gen}/DstSDK.def" exports REGEX "^    \\?")
 list(LENGTH exports count)
-if(NOT count EQUAL 9)
-    message(FATAL_ERROR "Expected nine SDK exports: ${exports}")
+if(NOT count EQUAL 10)
+    message(FATAL_ERROR "Expected ten SDK exports: ${exports}")
 endif()
 set(provider "${OUT}/consumer/DstSDK.dll")
 execute_process(COMMAND "${llvm-readobj}" --coff-exports "${provider}"
@@ -27,7 +41,7 @@ string(REGEX MATCHALL "Name: [^ \r\n]+" provided "${details}")
 list(TRANSFORM provided REPLACE "^Name: " "")
 list(SORT provided)
 foreach(target IN ITEMS plugin all_calls)
-    set(dll "${OUT}/consumer/${target}.dll")
+    set(dll "${OUT}/consumers-only/${target}.dll")
     execute_process(COMMAND "${llvm-readobj}" --coff-imports "${dll}"
         OUTPUT_VARIABLE imports COMMAND_ERROR_IS_FATAL ANY)
     string(REGEX MATCHALL "Name: [^ \r\n]+" providers "${imports}")
@@ -58,7 +72,10 @@ foreach(target IN ITEMS plugin all_calls)
     endif()
 endforeach()
 set(core "${OUT}/consumer/dst-sdk-core.dll")
-set(virtual_plugin "${OUT}/consumer/virtual_plugin.dll")
+set(virtual_plugin "${OUT}/consumers-only/virtual_plugin.dll")
+include("${src}/CheckDescriptor.cmake")
+check_descriptor("${llvm-readobj}" "${gen}" "${core}" .dstsdk 01010100 example.core 1.2.0)
+check_descriptor("${llvm-readobj}" "${gen}" "${virtual_plugin}" .dstsdk 01010100 virtual_plugin 0.0.0)
 foreach(symbol IN ITEMS LocalOnly Add)
     set(name "${exports}")
     list(TRANSFORM name STRIP)
@@ -69,23 +86,34 @@ foreach(symbol IN ITEMS LocalOnly Add)
     endif()
     set(${symbol}_name "${name}")
 endforeach()
-function(check_virtual_import file expected)
+function(check_single_import file provider_name expected)
     execute_process(COMMAND "${llvm-readobj}" --coff-imports "${file}" OUTPUT_VARIABLE details COMMAND_ERROR_IS_FATAL ANY)
     string(REGEX MATCHALL "Name: [^ \r\n]+" modules "${details}")
     string(REGEX MATCHALL "Symbol: [^ \r\n]+" symbols "${details}")
-    if(NOT modules STREQUAL "Name: DstSDK.dll" OR NOT symbols STREQUAL "Symbol: ${expected}")
-        message(FATAL_ERROR "Unexpected virtual imports for ${file}: ${details}")
+    if(NOT modules STREQUAL "Name: ${provider_name}" OR NOT symbols STREQUAL "Symbol: ${expected}")
+        message(FATAL_ERROR "Unexpected imports for ${file}: ${details}")
     endif()
 endfunction()
-check_virtual_import("${virtual_plugin}" "${LocalOnly_name}")
-check_virtual_import("${core}" "${Add_name}")
+check_single_import("${virtual_plugin}" DstSDK.dll "${LocalOnly_name}")
+execute_process(COMMAND "${llvm-readobj}" --coff-exports "${virtual_plugin}" OUTPUT_VARIABLE details COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "Name: [^ \r\n]+" entries "${details}")
+if(NOT entries STREQUAL "Name: DstModuleInitialize;Name: DstModuleShutdown;Name: plugin_tick")
+    message(FATAL_ERROR "Unexpected SDK module exports: ${details}")
+endif()
+check_single_import("${core}" DstSDK.dll "${Add_name}")
+check_single_import("${OUT}/consumer/physical_plugin.dll" dst-sdk-core.dll "${LocalOnly_name}")
 execute_process(COMMAND "${llvm-readobj}" --coff-exports "${core}" OUTPUT_VARIABLE details COMMAND_ERROR_IS_FATAL ANY)
 string(REGEX MATCHALL "Name: [^ \r\n]+" symbols "${details}")
 if(NOT symbols STREQUAL "Name: ${LocalOnly_name}")
     message(FATAL_ERROR "Unexpected physical module exports: ${details}")
 endif()
 if(GUM_READER)
-    execute_process(COMMAND "${GUM_READER}" "${virtual_plugin}" "${core}" --virtual "${LocalOnly_name}" "${Add_name}"
+    file(SHA256 "${gen}/DstSdk.hpp" declarations)
+    file(SHA256 "${gen}/DstImports.hpp" imports)
+    string(SHA256 digest "${declarations}:${imports}")
+    execute_process(COMMAND "${GUM_READER}" "${provider}" "expected one SDK descriptor v5 section" --reject
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${GUM_READER}" "${virtual_plugin}" "${core}" --virtual "${LocalOnly_name}" "${Add_name}" "${digest}"
         COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND "${llvm-dlltool}" -m i386:x86-64 -d "${gen}/DstSDK.def" -D Other.dll
         -l "${OUT}/other.lib" COMMAND_ERROR_IS_FATAL ANY)

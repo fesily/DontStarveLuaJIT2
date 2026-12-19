@@ -1,14 +1,97 @@
 #include "BindingRuntime.hpp"
 #include "GumImports.hpp"
 #include "LinkPlan.hpp"
+#include "ModuleDiscovery.hpp"
 #include <frida-gum.h>
 #include <algorithm>
+#include <fstream>
 #include <iostream>
 
-static int virtual_contract(const char *plugin_path, const char *core_path, const std::string &root, const std::string &add) {
+static int extension_contract(int argc, char **argv) {
     using namespace dst::sdk;
-    const auto plugin = inspect_windows_module(plugin_path);
-    const auto core = inspect_windows_module(core_path);
+    ds::plugin::ContractCatalog catalog{PluginFormat::Pe, ModuleArch::X64};
+    BindingTable table;
+    for (int i = 7; i < argc; ++i)
+        table[argv[i]] = {{Kind::Function, "void", {}}, {}, {}, argv[i]};
+    catalog.add("profiler", argv[4], table);
+    const bool mixed = std::string_view(argv[6]) != "-";
+    if (mixed)
+        catalog.add("DstSDK", argv[5], {{"Add(int,int)", {{Kind::Function, "int", {"int", "int"}}, {}, {}, argv[6]}}});
+    auto scan = ds::plugin::discover_modules({argv[1], argv[2]}, &catalog.symbols);
+    if (!scan.rejected.empty() || scan.modules.size() != 2) return 1;
+    const auto &client = scan.modules.front();
+    const auto &provider = scan.modules.back();
+    if (client.contracts != catalog.target.digests || provider.contracts != client.contracts ||
+        client.symbols.imports != provider.symbols.exports || client.symbols.imports.size() != catalog.table.size()) return 2;
+    auto inputs = ds::plugin::prepare_modules(scan.modules, catalog.target, {client.id},
+                                             [](const auto &) -> decltype(CompiledProvider::check) {
+                                                 return [](auto, const auto &) { return ProviderCheck::Verified; };
+                                             });
+    auto admitted = ds::plugin::plan_available_modules(catalog.table, inputs, "win", {});
+    if (!admitted.bindings || !admitted.excluded.empty() ||
+        admitted.bindings->provider_order != std::vector{provider.id, client.id}) return 3;
+    if (mixed) {
+        std::ifstream input(client.path, std::ios::binary);
+        const std::string original(std::istreambuf_iterator<char>{input}, {});
+        const auto header = original.find("DSTSDK\x05");
+        if (header == original.npos || original.substr(header + 112, 6) != "DstSDK" ||
+            original.substr(header + 240, 8) != "profiler") return 5;
+        const auto bad = client.path.parent_path() / "malformed-fixture.dll";
+        auto rejects = [&](std::size_t offset, const std::string &replacement, std::string_view reason) {
+            auto bytes = original;
+            bytes.replace(header + offset, replacement.size(), replacement);
+            std::ofstream(bad, std::ios::binary).write(bytes.data(), bytes.size());
+            auto invalid = ds::plugin::discover_modules({bad}, &catalog.symbols);
+            std::filesystem::remove(bad);
+            return invalid.rejected.contains(bad) && invalid.rejected.at(bad).starts_with(reason);
+        };
+        catalog.add("other", argv[5], {{"other::Test()", {{Kind::Function, "void", {}}, {}, {}, "?Test@other@@YAXXZ"}}});
+        if (!rejects(240, std::string("DstSDK\0\0", 8), "duplicate SDK contract") ||
+            !rejects(304, "!", "invalid SDK contract digest") ||
+            !rejects(240, std::string("other\0\0\0", 8), "undeclared SDK symbol") ||
+            !rejects(6, "\x04", "incompatible SDK descriptor")) return 6;
+    }
+    catalog.symbols.owners.at(argv[7]) = "wrong";
+    return ds::plugin::discover_modules({argv[1]}, &catalog.symbols).rejected.size() == 1 ? 0 : 4;
+}
+
+static int service_contract(char **argv) {
+    using namespace dst::sdk;
+    const auto scan = ds::plugin::discover_modules({argv[1], argv[2], argv[4]});
+    if (!scan.rejected.empty() || scan.modules.size() != 3) return 1;
+    const auto &plugin = scan.modules.front();
+    const auto &derived = scan.modules[1];
+    const auto &base = scan.modules.back();
+    if (!plugin.plugin_lifecycle || plugin.startup != StartupPolicy::Automatic ||
+        !derived.plugin_lifecycle || derived.startup != StartupPolicy::OnDemand ||
+        base.plugin_lifecycle || base.startup != StartupPolicy::OnDemand ||
+        plugin.symbols.imports.size() != 1 || derived.symbols.imports.size() != 1) return 2;
+    BindingTable table;
+    table["LocalOnly()"] = {{Kind::Function, "int", {}}, {}, {}, *plugin.symbols.imports.begin()};
+    table["Add(int,int)"] = {{Kind::Function, "int", {"int", "int"}}, {}, {}, *derived.symbols.imports.begin()};
+    // All files are fixtures from the same toolchain; no explicit activation roots.
+    auto inputs = ds::plugin::prepare_modules(scan.modules, {plugin.format, plugin.architecture, plugin.contracts}, {},
+                                              [](const auto &) -> decltype(CompiledProvider::check) {
+                                                  return [](auto, const auto &) { return ProviderCheck::Verified; };
+                                              });
+    auto admitted = ds::plugin::plan_available_modules(table, inputs, "mock", {});
+    if (!admitted.bindings || !admitted.excluded.empty() || make_link_plan(*admitted.bindings).modules.size() != 3 ||
+        admitted.bindings->roots != std::set{plugin.id} || admitted.link_only != std::set{base.id} ||
+        admitted.startup_order != std::vector<std::string>{derived.id, plugin.id}) return 3;
+    return 0;
+}
+
+static int virtual_contract(const char *plugin_path, const char *core_path, const std::string &root, const std::string &add,
+                            const char *contract_hash) {
+    using namespace dst::sdk;
+    const auto control = std::filesystem::path(core_path).parent_path() / "DstSDK.dll";
+    const auto scan = ds::plugin::discover_modules({plugin_path, control, core_path});
+    if (scan.modules.size() != 2 || scan.rejected.size() != 1 || !scan.rejected.contains(control)) return 4;
+    const auto &consumer = scan.modules.front();
+    const auto &provider = scan.modules.back();
+    const auto &plugin = consumer.symbols;
+    const auto &core = provider.symbols;
+    if (consumer.id != "virtual_plugin" || provider.id != "example.core" || provider.version != "1.2.0") return 4;
     if (plugin.imports != std::set{root} || !plugin.exports.empty() || core.exports != std::set{root} ||
         core.imports != std::set{add})
         return 4;
@@ -17,24 +100,35 @@ static int virtual_contract(const char *plugin_path, const char *core_path, cons
     BindingTable table;
     table["LocalOnly()"] = {{Kind::Function, "int", {}}, {}, {}, root};
     table["Add(int,int)"] = {{Kind::Function, "int", {"int", "int"}}, {{"win", 0}}, {}, add};
-    Providers providers;
-    const std::vector<std::string_view> imports(plugin.imports.begin(), plugin.imports.end());
+    const ds::plugin::ModuleContract contract{PluginFormat::Pe, ModuleArch::X64, {{"DstSDK", contract_hash}}};
+    using Check = decltype(CompiledProvider::check);
+    auto denied = ds::plugin::prepare_modules(scan.modules, contract, {consumer.id},
+                                              [](const auto &) { return Check{}; });
+    if (!denied.providers.compiled.empty()) return 5;
+    auto inputs = ds::plugin::prepare_modules(scan.modules, contract, {consumer.id},
+                                              [&](const auto &module) -> Check {
+                                                  if (module.file_sha256 != provider.file_sha256) return {};
+                                                  return [](auto, const auto &) { return ProviderCheck::Verified; };
+                                              });
+    if (!consumer.plugin_lifecycle || consumer.startup != StartupPolicy::Automatic ||
+        inputs.link_only != std::set{provider.id}) return 5;
+    auto &providers = inputs.providers;
     const std::uint8_t image[]{0};
-    auto run = [&] { return plan_providers(table, imports, "win", image, providers); };
-    if (run().ready()) return 5;
-    providers.compiled["core"] = {core.exports, [](auto, const auto &) { return ProviderCheck::Verified; }, core.imports};
-    if (run().ready()) return 6;
+    auto run = [&] { return ds::plugin::plan_available_modules(table, inputs, "win", image); };
+    if (run().bindings) return 6;
     providers.native = [](auto, const auto &, const auto &) { return ProviderCheck::Verified; };
-    const auto plan = run();
+    const auto admitted = run();
+    if (!admitted.bindings || !admitted.excluded.empty()) return 7;
+    const auto &plan = *admitted.bindings;
     if (!plan.ready() || plan.direct != std::set<std::string>{"LocalOnly()"} || plan.required.size() != 2 ||
-        plan.required.at("LocalOnly()").selected->provider_id != "core" ||
-        !plan.module_imports.at("core").contains("Add(int,int)") ||
+        plan.required.at("LocalOnly()").selected->provider_id != provider.id ||
+        !plan.module_imports.at(provider.id).contains("Add(int,int)") ||
         plan.required.at("Add(int,int)").selected->kind != ProviderKind::Native)
         return 7;
-    const auto links = make_link_plan(plan, "virtual_plugin");
-    if (links.modules.size() != 2 || links.modules[0].consumer != "core" || links.modules[1].consumer != "virtual_plugin" ||
+    const auto links = make_link_plan(plan);
+    if (links.modules.size() != 2 || links.modules[0].consumer != provider.id || links.modules[1].consumer != consumer.id ||
         std::get<NativeTarget>(links.modules[0].imports.at(add).target).image_offset != 0 ||
-        std::get<ExportTarget>(links.modules[1].imports.at(root).target).module_id != "core")
+        std::get<ExportTarget>(links.modules[1].imports.at(root).target).module_id != provider.id)
         return 8;
     return 0;
 }
@@ -45,7 +139,24 @@ int main(int argc, char **argv) {
     struct Cleanup {
         ~Cleanup() { gum_deinit_embedded(); }
     } cleanup;
-    if (std::string_view(argv[3]) == "--virtual" && argc == 6) return virtual_contract(argv[1], argv[2], argv[4], argv[5]);
+    if (std::string_view(argv[3]) == "--extension" && argc > 7) return extension_contract(argc, argv);
+    if (std::string_view(argv[3]) == "--services" && argc == 5) return service_contract(argv);
+    if (std::string_view(argv[3]) == "--reject" && argc == 4) {
+        try {
+            dst::sdk::discover_module(argv[1]);
+        } catch (const std::runtime_error &e) {
+            return std::string_view(e.what()) == argv[2] ? 0 : 1;
+        }
+        return 1;
+    }
+    if (std::string_view(argv[3]) == "--virtual" && argc == 7) return virtual_contract(argv[1], argv[2], argv[4], argv[5], argv[6]);
+    if (std::string_view(argv[3]) == "--discover" && argc == 8) {
+        const auto m = dst::sdk::discover_module(argv[1]);
+        return m.id == argv[2] && m.file_sha256 == argv[4] && m.plugin_lifecycle == (std::string_view(argv[5]) == "1") &&
+                               m.symbols.imports.size() == std::stoul(argv[6]) && m.symbols.exports.size() == std::stoul(argv[7])
+                       ? 0
+                       : 1;
+    }
     if (std::string_view(argv[3]) == "--wrong-provider") {
         try {
             dst::sdk::inspect_windows_module(argv[1]);

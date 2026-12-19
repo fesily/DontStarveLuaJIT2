@@ -19,6 +19,22 @@ static void rejects_links(const BindingPlan &bindings, const std::string &root =
 }
 
 int main() try {
+    {
+        BindingTable host_table;
+        host_table[service_lookup_key] = {{Kind::Function, "bool", {}}, {}, {}, "lookup", {}, true};
+        Providers sources;
+        const std::string_view requested[]{"lookup"};
+        auto plan = [&] { return plan_providers(host_table, requested, "mock", {}, sources); };
+        check(plan().required.at(service_lookup_key).provider == ProviderCheck::Missing, "missing host accepted");
+        sources.host_exports.insert(service_lookup_key);
+        auto links = make_link_plan(plan(), "client");
+        check(links.modules.size() == 1 && std::holds_alternative<HostTarget>(links.modules.front().imports.at("lookup").target),
+              "host export must not require another module");
+        sources.compiled["shadow"] = {{"lookup"}, [](auto, const auto &) { return ProviderCheck::Verified; }};
+        check(plan().required.at(service_lookup_key).provider == ProviderCheck::Ambiguous, "host export shadowed");
+        sources.host_exports.clear();
+        check(!plan().ready(), "module substituted for missing host");
+    }
     const auto &table = generated::symbols();
     constexpr auto implicit = "Simulation::Update(double)";
     constexpr auto paused = "Simulation::IsPaused() const";

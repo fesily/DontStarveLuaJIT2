@@ -18,9 +18,11 @@ namespace dst::sdk {
         std::string module_id;// Export name equals the consumer's import name.
     };
 
+    struct HostTarget {};// The host already owns this export; no module activation edge.
+
     struct LinkEdge {
         std::string key;
-        std::variant<NativeTarget, ExportTarget> target;
+        std::variant<NativeTarget, ExportTarget, HostTarget> target;
     };
 
     struct ModuleLinks {

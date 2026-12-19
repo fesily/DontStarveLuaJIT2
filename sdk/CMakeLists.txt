@@ -95,16 +95,34 @@ if(BUILD_TESTING)
     add_test(NAME sdk-ir COMMAND dst-sdk-test "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${BROMA_DIR}/test")
     set(fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     # Host-side lifecycle integration stays out of the standalone SDK runtime.
-    set(host_core "${CMAKE_CURRENT_SOURCE_DIR}/../src/DontStarveInjector/core")
-    if(EXISTS "${host_core}/ModuleLifecycle.cpp")
-        add_executable(dst-sdk-lifecycle-test tests/LifecycleTest.cpp "${host_core}/ModuleLifecycle.cpp")
-        target_include_directories(dst-sdk-lifecycle-test PRIVATE "${host_core}")
-        target_link_libraries(dst-sdk-lifecycle-test PRIVATE dst_sdk_runtime)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/ModuleHost/CMakeLists.txt")
+        if(NOT TARGET dst_module_host)
+            add_subdirectory("../src/ModuleHost" module-host)
+        endif()
+        add_executable(dst-sdk-admission-test tests/AdmissionTest.cpp)
+        target_link_libraries(dst-sdk-admission-test PRIVATE dst_module_host)
+        add_test(NAME sdk-module-admission COMMAND dst-sdk-admission-test)
+        add_executable(dst-sdk-session-test tests/SessionTest.cpp)
+        target_link_libraries(dst-sdk-session-test PRIVATE dst_module_host)
+        add_test(NAME sdk-module-session COMMAND dst-sdk-session-test)
+        add_executable(dst-sdk-lifecycle-test tests/LifecycleTest.cpp)
+        target_link_libraries(dst-sdk-lifecycle-test PRIVATE dst_module_host)
         add_test(NAME sdk-module-lifecycle COMMAND dst-sdk-lifecycle-test)
+        if(NOT CMAKE_CROSSCOMPILING)
+            add_test(NAME sdk-module-host-standalone COMMAND "${CMAKE_CTEST_COMMAND}"
+                --build-and-test "${fixtures}/host" "${CMAKE_CURRENT_BINARY_DIR}/standalone-host"
+                --build-generator "${CMAKE_GENERATOR}" --build-config "$<CONFIG>"
+                --build-options -DBUILD_TESTING=OFF -DDST_SDK_BUILD_TOOLS=OFF
+                    "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
+                    "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}"
+                    "-Dnlohmann_json_DIR=${nlohmann_json_DIR}"
+                    "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=${nlohmann_json_SOURCE_DIR}"
+                --test-command host-consumer)
+        endif()
     endif()
     if(DST_SDK_GUM_IMPORTS)
         add_executable(dst-sdk-pe-reader tests/PeReader.cpp)
-        target_link_libraries(dst-sdk-pe-reader PRIVATE dst_sdk_gum_imports dst_sdk_runtime Frida::Gum)
+        target_link_libraries(dst-sdk-pe-reader PRIVATE dst_module_host Frida::Gum)
     endif()
     if(DST_SDK_CLANG_ROOT)
         find_program(sdk_ninja ninja NO_CACHE)
@@ -127,13 +145,24 @@ if(BUILD_TESTING)
                 "-DSDK=$<TARGET_FILE:dst-sdk>" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/windows-package"
                 ${windows_tools} "-DGUM_READER=${pe_reader}"
                 -P "${fixtures}/CheckWindows.cmake")
+            add_test(NAME sdk-extension-package COMMAND "${CMAKE_COMMAND}"
+                "-DSDK=$<TARGET_FILE:dst-sdk>" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/extension-package"
+                ${windows_tools} "-DGUM_READER=${pe_reader}" -P "${fixtures}/CheckExtension.cmake")
+            if(CMAKE_HOST_WIN32 AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
+                find_package(Python3 REQUIRED COMPONENTS Interpreter)
+                add_test(NAME sdk-windows-loader COMMAND "${Python3_EXECUTABLE}"
+                    "${fixtures}/windows/check_loader.py" "${CMAKE_CURRENT_BINARY_DIR}/windows-package/consumer")
+                set_tests_properties(sdk-windows-package PROPERTIES FIXTURES_SETUP windows_dlls)
+                set_tests_properties(sdk-windows-loader PROPERTIES FIXTURES_REQUIRED windows_dlls)
+            endif()
         endif()
         find_program(llvm_nm llvm-nm PATHS "${DST_SDK_CLANG_ROOT}/bin" NO_DEFAULT_PATH NO_CACHE)
         if(llvm_nm)
             foreach(triple IN ITEMS x86_64-pc-windows-msvc x86_64-unknown-linux-gnu)
                 add_test(NAME sdk-native-${triple} COMMAND "${CMAKE_COMMAND}"
                     "-DSDK=$<TARGET_FILE:dst-sdk>" "-DCLANG=${clang_driver}" "-DNM=${llvm_nm}"
-                    "-DTRIPLE=${triple}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/${triple}"
+                    "-DTRIPLE=${triple}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/${triple}" "-DREADER=${sdk_llvm-readobj}"
+                    "-DGUM_READER=${pe_reader}" "-DLLD=${DST_SDK_CLANG_ROOT}/bin/ld.lld"
                     -P "${fixtures}/CheckNative.cmake")
             endforeach()
         endif()
@@ -159,6 +188,16 @@ if(BUILD_TESTING)
         set_tests_properties(sdk-layout-incomplete PROPERTIES WILL_FAIL TRUE)
     endif()
     if(TARGET dst_sdk_clang)
+        set(extension_out "${CMAKE_CURRENT_BINARY_DIR}/extension-contract")
+        add_custom_command(OUTPUT "${extension_out}/profiler.hpp" "${extension_out}/profilerImports.hpp"
+                                  "${extension_out}/profilerBindings.hpp"
+            COMMAND dst-sdk --extension profiler "${fixtures}/extension/profiler.hpp"
+                --target x86_64-unknown-linux-gnu --emit-cpp "${extension_out}"
+            DEPENDS dst-sdk "${fixtures}/extension/profiler.hpp" VERBATIM)
+        add_executable(dst-sdk-extension-test tests/ExtensionTest.cpp "${extension_out}/profilerBindings.hpp")
+        target_include_directories(dst-sdk-extension-test PRIVATE "${extension_out}")
+        target_link_libraries(dst-sdk-extension-test PRIVATE dst_sdk_runtime dst_sdk_clang)
+        add_test(NAME sdk-extension-contract COMMAND dst-sdk-extension-test)
         add_executable(dst-sdk-clang-test tests/ClangTest.cpp)
         target_link_libraries(dst-sdk-clang-test PRIVATE dst_sdk_clang)
         add_test(NAME sdk-clang-import COMMAND dst-sdk-clang-test "${fixtures}")
@@ -229,6 +268,9 @@ if(BUILD_TESTING)
         add_test(NAME sdk-direct-imports COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}"
             "-DPLUGIN=$<TARGET_FILE:dst-sdk-plugin>" "-DHOST=$<TARGET_FILE:dst-sdk-import-host>"
             -P "${fixtures}/CheckImports.cmake")
+        if(DST_SDK_CLANG_ROOT AND TARGET dst-sdk-lifecycle-test)
+            add_subdirectory(tests/loader)
+        endif()
     endif()
     add_executable(dst-sdk-consumer tests/GeneratedConsumer.cpp)
     add_executable(dst-sdk-runtime-test tests/RuntimeTest.cpp)

@@ -7,6 +7,8 @@
 #include <vector>
 
 namespace dst::sdk {
+    inline constexpr char service_lookup_key[] = "LookupService(const char*,const char*,const char*,unsigned,void(**)())";
+
     enum class Kind { Record,
                       Field,
                       Function,

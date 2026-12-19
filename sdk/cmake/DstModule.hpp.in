@@ -1,0 +1,81 @@
+// Generated for @triple@. No pointers, relocations or runtime initialization.
+#pragma once
+
+#if defined(_WIN64) && defined(_MSC_VER) && defined(_M_X64)
+#if @platform@ != 1
+#error Wrong SDK platform
+#endif
+#pragma section(".dstsdk$A", read)
+#pragma comment(linker, "/include:dst_sdk_descriptor_v5")
+#define DST_SDK_SECTION __declspec(allocate(".dstsdk$A"))
+#define DST_SDK_ENTRY extern "C" __declspec(dllexport)
+#elif defined(__APPLE__) && @platform@ == 3
+#define DST_SDK_SECTION __attribute__((used, visibility("hidden"), section("__DATA_CONST,__dstsdk")))
+#elif defined(__linux__) && @platform@ == 2
+#define DST_SDK_SECTION __attribute__((used, retain, visibility("hidden"), section(".dstsdk")))
+#else
+#error Wrong SDK platform or ABI
+#endif
+
+#ifndef DST_SDK_ENTRY
+#define DST_SDK_ENTRY extern "C" __attribute__((visibility("default")))
+#endif
+#define DST_MODULE_INITIALIZE DST_SDK_ENTRY bool DstModuleInitialize()
+#define DST_MODULE_SHUTDOWN DST_SDK_ENTRY void DstModuleShutdown()
+
+#if (@arch@ == 1 && !defined(__x86_64__) && !defined(_M_X64)) || \
+    (@arch@ == 2 && !defined(__aarch64__))
+#error Wrong SDK architecture
+#endif
+
+namespace dst::module {
+    static_assert(sizeof(void *) == 8);
+    template<unsigned Size>
+    struct Bytes {
+        unsigned char bytes[Size];
+    };
+
+    // Calling a non-constexpr function rejects invalid input even with exceptions disabled.
+    void invalid_module_field();
+
+    template<unsigned N>
+    consteval void field(auto &d, unsigned offset, unsigned capacity, const char (&text)[N]) {
+        if (N <= 1 || N > capacity || text[N - 1] != 0) invalid_module_field();
+        for (unsigned i = 0; i + 1 < N; ++i) {
+            const char c = text[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '.' || c == '-' || c == '_' || c == '+'))
+                invalid_module_field();
+            d.bytes[offset + i] = c;
+        }
+    }
+
+    enum class Startup { ON_DEMAND, AUTOMATIC, DEFAULT };
+
+    consteval Bytes<112> describe(const auto &id, const auto &version, Startup startup) {
+        // Header and record sizes are fixed. The enclosing section bounds the record list.
+        Bytes<112> d{{'D', 'S', 'T', 'S', 'D', 'K', 5, 112, 128, 1, 0, @platform@, @arch@,
+                      @platform@ == 1 ? 1 : 2, 0, static_cast<unsigned char>(startup)}};
+        field(d, 16, 64, id);
+        field(d, 80, 32, version);
+        return d;
+    }
+
+    consteval Bytes<128> contract(const auto &id, const char (&hash)[65]) {
+        Bytes<128> d{};
+        field(d, 0, 64, id);
+        for (unsigned i = 0; i < 64; ++i) d.bytes[64 + i] = hash[i];
+        return d;
+    }
+
+    struct Descriptor {
+        Bytes<112> header;
+        Bytes<128> record;
+    };
+}
+
+#define DST_SDK_DESCRIBE(id, version, startup) \
+    extern "C" DST_SDK_SECTION constinit const ::dst::module::Descriptor dst_sdk_descriptor_v5 = { \
+            ::dst::module::describe(id, version, ::dst::module::Startup::startup), \
+            ::dst::module::contract("@package@", "@contract@")}
+#define DST_SDK_MODULE(id, version) DST_SDK_DESCRIBE(id, version, DEFAULT)

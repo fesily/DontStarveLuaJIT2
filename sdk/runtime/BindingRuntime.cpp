@@ -7,7 +7,7 @@ namespace dst::sdk {
     namespace {
         BindingState initialize(const std::string &key, const BindingEntry &entry, const std::string &platform,
                                 Image image, const Callbacks &callbacks) {
-            if (entry.signature.kind != Kind::Function) return {BindingStatus::Unsupported, {}};
+            if (entry.host_only || entry.signature.kind != Kind::Function) return {BindingStatus::Unsupported, {}};
             const auto rule = entry.rules.find(platform);
             const auto fixed = entry.bindings.find(platform);
             if (rule != entry.rules.end()) {
@@ -62,7 +62,7 @@ namespace dst::sdk {
                     continue;
                 }
                 const auto &target = plan.required.at(*next++).selected;
-                if (!target || target->kind == ProviderKind::Native || finished.contains(target->provider_id)) continue;
+                if (!target || target->kind != ProviderKind::Compiled || finished.contains(target->provider_id)) continue;
                 const auto &id = target->provider_id;
                 if (auto it = active.find(id); it != active.end()) {
                     plan.provider_order.clear();
@@ -78,6 +78,22 @@ namespace dst::sdk {
     static void select_provider(PlannedBinding &row, const std::string &key, const BindingEntry &entry,
                                 const Providers &providers, BindingPolicy policy) {
         const auto &state = row.state;
+        if (entry.host_only) {
+            if (!providers.host_exports.contains(key)) {
+                row.provider = ProviderCheck::Missing;
+                return;
+            }
+            for (const auto &[id, source]: providers.compiled) {
+                if (source.exports.contains(entry.link_name)) {
+                    row.provider = ProviderCheck::Ambiguous;
+                    return;
+                }
+            }
+            row.provider = ProviderCheck::Verified;
+            row.candidates.push_back({ProviderKind::Host, "host", row.provider});
+            row.selected = row.candidates.front();
+            return;
+        }
         if (state.status == BindingStatus::Failed) {
             const auto status = state.resolution->status;
             if (status != ResolutionStatus::Missing) {
@@ -188,7 +204,39 @@ namespace dst::sdk {
             return providers && providers->policies.contains(key) ? providers->policies.at(key) : BindingPolicy::Unique;
         };
         auto pending = plan.direct;
-        while (!pending.empty()) {
+        std::vector<std::string> activated(plan.roots.begin(), plan.roots.end());
+        auto include_module = [&](const std::string &id, const auto &names) {
+            auto [module, first] = plan.module_imports.try_emplace(id);
+            if (!first) return;
+            if (modules) activated.push_back(id);
+            for (const auto &name: names) {
+                const auto it = index.find(name);
+                if (it == index.end()) {
+                    plan.unknown_dependencies[id].insert(name);
+                    continue;
+                }
+                const auto &dependency = *it->second;
+                module->second.insert(dependency);
+                if (!plan.required.contains(dependency)) pending.insert(dependency);
+            }
+        };
+        while (!pending.empty() || !activated.empty()) {
+            while (!activated.empty()) {
+                auto id = std::move(activated.back());
+                activated.pop_back();
+                auto dependencies = modules->activates.find(id);
+                if (dependencies == modules->activates.end()) continue;
+                for (const auto &extra: dependencies->second) {
+                    if (!plan.roots.insert(extra).second) continue;
+                    if (extra.empty() || extra == "native") throw std::invalid_argument("invalid activated module ID");
+                    if (providers->compiled.contains(extra)) include_module(extra, providers->compiled.at(extra).imports);
+                    else if (modules->on_demand_plugins.contains(extra)) include_module(extra, modules->on_demand_plugins.at(extra));
+                    else throw std::invalid_argument("unknown activated module: " + extra);
+                    const auto &keys = plan.module_imports.at(extra);
+                    plan.direct.insert(keys.begin(), keys.end());
+                }
+            }
+            if (pending.empty()) break;
             std::set<std::string> batch;
             batch.swap(pending);
             std::map<std::string, BindingState> supplements;
@@ -196,7 +244,7 @@ namespace dst::sdk {
                 std::set<std::string> fallback;
                 for (const auto &key: batch) {
                     const auto &entry = table.at(key);
-                    if (policy_for(key) != BindingPolicy::CompiledOnly && !entry.bindings.contains(platform) &&
+                    if (!entry.host_only && policy_for(key) != BindingPolicy::CompiledOnly && !entry.bindings.contains(platform) &&
                         !entry.rules.contains(platform))
                         fallback.insert(key);
                 }
@@ -210,7 +258,7 @@ namespace dst::sdk {
                 auto supplement = supplements.find(key);
                 BindingState state{BindingStatus::Unbound, {}};
                 if (supplement != supplements.end()) state = std::move(supplement->second);
-                else if (custom || policy != BindingPolicy::CompiledOnly)
+                else if (!entry.host_only && (custom || policy != BindingPolicy::CompiledOnly))
                     state = initialize(key, entry, platform, image, callbacks);
                 PlannedBinding row{entry.link_name, std::move(state)};
                 if (providers) select_provider(row, key, entry, *providers, policy);
@@ -218,20 +266,9 @@ namespace dst::sdk {
                     row.provider = check(key, entry, row.state);
                 const auto &selected = plan.required.emplace(key, std::move(row)).first->second.selected;
                 if (!selected || selected->kind != ProviderKind::Compiled) continue;
-                const auto &id = selected->provider_id;
-                auto [module, first] = plan.module_imports.try_emplace(id);
-                if (!first) continue;
-                for (const auto &name: providers->compiled.at(id).imports) {
-                    const auto it = index.find(name);
-                    if (it == index.end()) {
-                        plan.unknown_dependencies[id].insert(name);
-                        continue;
-                    }
-                    const auto &dependency = *it->second;
-                    module->second.insert(dependency);
-                    if (!batch.contains(dependency) && !plan.required.contains(dependency)) pending.insert(dependency);
-                }
+                include_module(selected->provider_id, providers->compiled.at(selected->provider_id).imports);
             }
+            for (const auto &key: batch) pending.erase(key);
         }
         order_providers(plan);
         return plan;

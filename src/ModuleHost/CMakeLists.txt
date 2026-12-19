@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.21)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    project(DstModuleHost LANGUAGES CXX)
+endif()
+
+# SDK tests supply an existing runtime. Embedders need only its runtime subset.
+if(NOT TARGET dst_sdk_runtime)
+    set(DST_SDK_BUILD_TOOLS OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    if(TARGET Frida::Gum AND NOT DEFINED DST_SDK_GUM_IMPORTS)
+        set(DST_SDK_GUM_IMPORTS ON)
+    endif()
+    add_subdirectory("../../sdk" sdk-runtime)
+endif()
+
+add_library(dst_module_host STATIC ModuleDiscovery.cpp ModulePlan.cpp ModuleSession.cpp ModuleLifecycle.cpp)
+set_target_properties(dst_module_host PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(dst_module_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(dst_module_host PUBLIC dst_sdk_runtime)
+if(TARGET dst_sdk_gum_imports)
+    target_link_libraries(dst_module_host PUBLIC dst_sdk_gum_imports)
+endif()

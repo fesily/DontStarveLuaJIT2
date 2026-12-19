@@ -15,4 +15,5 @@ extern "C" void probe(dst::Controller &controller, dst::Simulation &sim) {
     dst::LogEvent("probe");
     dst::Add(1, 2);
     dst::LocalOnly();
+    dst::LookupService("probe", "", "", 0, nullptr);
 }

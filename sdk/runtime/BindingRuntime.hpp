@@ -15,6 +15,8 @@ namespace dst::sdk {
         std::map<std::string, std::ptrdiff_t> bindings;
         std::map<std::string, BindingRule> rules;
         std::string link_name{};
+        std::string service_type{};// Qualified interface returned by a recognized extension accessor.
+        bool host_only = false;
     };
     using BindingTable = std::map<std::string, BindingEntry>;
 
@@ -63,7 +65,8 @@ namespace dst::sdk {
                                Ambiguous,
                                Failed };
     enum class ProviderKind { Native,
-                              Compiled };
+                              Compiled,
+                              Host };
     enum class BindingPolicy { Unique,
                                NativeOnly,
                                CompiledOnly,
@@ -82,11 +85,15 @@ namespace dst::sdk {
         CheckProvider native;
         std::map<std::string, CompiledProvider> compiled;
         std::map<std::string, BindingPolicy> policies;
+        std::set<std::string> host_exports{};// Reserved keys supplied by the resident host.
     };
 
     struct ModuleSet {
         std::map<std::string, std::set<std::string>> plugins;// Root ID -> normalized SDK imports.
         std::set<std::string> active_providers;              // Roots whose imports already live in Providers::compiled.
+        // Host-triggered link roots are not symbol edges and impose no link order.
+        std::map<std::string, std::set<std::string>> activates{};
+        std::map<std::string, std::set<std::string>> on_demand_plugins{};
     };
 
     struct Implementation {

@@ -12,10 +12,14 @@ namespace dst::sdk {
         LinkPlan result;
         result.roots = bindings.roots;
         std::set<std::string> available, referenced = bindings.roots, used;
-        auto target_for = [&](const std::string &key, const PlannedBinding &row) -> std::variant<NativeTarget, ExportTarget> {
+        auto target_for = [&](const std::string &key, const PlannedBinding &row) -> decltype(LinkEdge::target) {
             if (!row.selected || row.selected->verdict != ProviderCheck::Verified)
                 throw std::invalid_argument("missing verified provider selection: " + key);
             const auto &source = *row.selected;
+            if (source.kind == ProviderKind::Host) {
+                if (source.provider_id != "host") throw std::invalid_argument("invalid host target: " + key);
+                return HostTarget{};
+            }
             if (source.kind == ProviderKind::Native) {
                 const auto offset = row.state.target();
                 if (source.provider_id != "native" || row.state.status != BindingStatus::Located || !offset)

@@ -12,6 +12,7 @@ namespace dst::sdk {
         CallForm form;
         Signature signature;
         std::string link_name;
+        std::string service_type{};
     };
 
     std::vector<ImportContract> import_contracts(const Model &model);
@@ -32,4 +33,6 @@ namespace dst::sdk {
     };
 
     CppHeaders generate_cpp(const Model &model, const TargetBackend *target = nullptr);
+    CppHeaders generate_extension(const std::string &id, const std::string &triple, const std::string &header,
+                                  const std::vector<ImportContract> &contracts);
 }// namespace dst::sdk

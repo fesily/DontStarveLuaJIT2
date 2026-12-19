@@ -530,6 +530,7 @@ set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelo
 # provider TUs; tools link it plus an explicit provider table.
 add_subdirectory("src/SignatureProvider")
 
+add_subdirectory("src/ModuleHost" EXCLUDE_FROM_ALL)
 add_subdirectory("src/DontStarveInjector")
 
 # core.vm assets:
