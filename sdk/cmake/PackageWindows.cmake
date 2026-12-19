@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.21)
+if(NOT INPUT OR NOT PREFIX)
+    message(FATAL_ERROR "Specify -DINPUT=<generated directory> -DPREFIX=<package directory>")
+endif()
+file(STRINGS "${INPUT}/DstImports.hpp" target_line REGEX "^inline constexpr std::string_view target_triple = ")
+if(NOT target_line MATCHES " = \"x86_64-pc-windows-msvc\"")
+    message(FATAL_ERROR "Expected headers generated for x86_64-pc-windows-msvc")
+endif()
+find_program(DLLTOOL llvm-dlltool REQUIRED)
+file(MAKE_DIRECTORY "${PREFIX}/lib/windows-x64")
+execute_process(COMMAND "${DLLTOOL}" -m i386:x86-64 -d "${INPUT}/DstSDK.def"
+    -l "${PREFIX}/lib/windows-x64/DstSDK.lib" COMMAND_ERROR_IS_FATAL ANY)
+file(COPY "${INPUT}/DstSdk.hpp" DESTINATION "${PREFIX}/include")
+file(COPY "${INPUT}/DstSDK.def" DESTINATION "${PREFIX}/lib/windows-x64")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/DstSDKConfig.cmake" "${CMAKE_CURRENT_LIST_DIR}/WindowsProvider.cmake"
+    "${CMAKE_CURRENT_LIST_DIR}/WindowsExports.cmake" DESTINATION "${PREFIX}/cmake")

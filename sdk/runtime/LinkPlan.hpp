@@ -1,0 +1,39 @@
+#pragma once
+
+#include <cstddef>
+#include <map>
+#include <set>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace dst::sdk {
+    struct BindingPlan;
+
+    struct NativeTarget {
+        std::size_t image_offset;// Relative to the verified image, never a function pointer.
+    };
+
+    struct ExportTarget {
+        std::string module_id;// Export name equals the consumer's import name.
+    };
+
+    struct LinkEdge {
+        std::string key;
+        std::variant<NativeTarget, ExportTarget> target;
+    };
+
+    struct ModuleLinks {
+        std::string consumer;
+        std::map<std::string, LinkEdge> imports;// Exact normalized linker name -> destination.
+    };
+
+    struct LinkPlan {
+        std::vector<ModuleLinks> modules;// Each dependency precedes its consumers.
+        std::set<std::string> roots;
+    };
+
+    // Requires a complete plan_providers result. No discovery, loading or initialization.
+    LinkPlan make_link_plan(const BindingPlan &bindings, std::string plugin_id);
+    LinkPlan make_link_plan(const BindingPlan &bindings);
+}// namespace dst::sdk

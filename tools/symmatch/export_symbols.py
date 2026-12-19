@@ -7,6 +7,7 @@ Outputs (next to --out):
   <module>.symbols.tsv   rva, va, size, name, source, tags    (human / awk friendly)
   <module>.symbols.json  {"module_sha256", "image_base", "ranges": [[rva_start, rva_end, name], ...]}
                          — same schema tests/performance/rva_sym.py reads
+                         — pass --platform for the optional DST SDK platform field
   <module>.symbols.md    summary (counts, bytes covered, tier breakdown)
 
 Usage:
@@ -40,6 +41,8 @@ def main() -> int:
     ap.add_argument("--module-name", default=None,
                     help="name to record (defaults to the --module file name); use when "
                          "--module is a byte-identical copy")
+    ap.add_argument("--platform", choices=("win", "linux", "imac", "m1", "ios", "android32", "android64"),
+                    help="include the target platform required by the DST SDK symbol database")
     ap.add_argument("--text-rva", default="0x1000")
     ap.add_argument("--text-end", default=None, help="end RVA of .text (for coverage %%)")
     args = ap.parse_args()
@@ -82,6 +85,8 @@ def main() -> int:
         "provenance": {f"0x{va:x}": {"source": source, "tags": tags}
                        for va, end, size, name, source, tags in rows},
     }
+    if args.platform:
+        doc["platform"] = args.platform
     js = out / f"{stem}.symbols.json"
     js.write_text(json.dumps(doc, indent=1), encoding="utf-8")
 
