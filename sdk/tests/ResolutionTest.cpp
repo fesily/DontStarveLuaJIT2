@@ -92,6 +92,28 @@ static void failures() {
     expect_error(run("resolve(Positions)"), Status::OutOfRange, "source position");
     callbacks.resolvers["Positions"] = [](Image) -> std::vector<Position> { throw std::runtime_error("broken"); };
     expect_error(run("resolve(Positions)"), Status::CallbackError, "Positions: broken");
+    expect_error(run("symbol(\"_ZN4TestEv\")"), Status::MissingCallback, "symbol: _ZN4TestEv");
+    bool looked_up = false;
+    callbacks.lookup_symbol = [&](Image image, std::string_view name) {
+        looked_up = image.data() == bytes.data() && image.size() == bytes.size() && name == "_ZN4TestEv";
+        return std::vector<Position>{1, 1};
+    };
+    expect_error(run(R"(symbol("_ZN4TestEv").where(Missing))"), Status::MissingCallback, "where: Missing");
+    check(!looked_up, "preflight before symbol lookup");
+    auto result = run(R"(symbol("_ZN4TestEv"))");
+    check(result.target() == 1 && result.raw_hits == 2 && looked_up, "image-relative duplicate symbol hits");
+    callbacks.lookup_symbol = [](Image, std::string_view) { return std::vector<Position>{0, 1}; };
+    result = run(R"(symbol("Foo"))");
+    check(result.status == Status::Ambiguous && result.targets == std::vector<Position>{0, 1}, "ambiguous symbol");
+    callbacks.filters["First"] = [](Image, Candidate c) { return c.raw == 0; };
+    callbacks.transforms["Identity"] = [](Image, Candidate c) { return c.current; };
+    check(run(R"(symbol("Foo").where(First).offset(1).map(Identity))").target() == 1, "symbol pipeline");
+    callbacks.lookup_symbol = [](Image image, std::string_view) { return std::vector<Position>{0, image.size()}; };
+    expect_error(run(R"(symbol("Foo"))"), Status::OutOfRange, "source position");
+    callbacks.lookup_symbol = [](Image, std::string_view) -> std::vector<Position> { throw std::runtime_error("broken"); };
+    expect_error(run("symbol(\"_ZN4TestEv\")"), Status::CallbackError, "symbol: _ZN4TestEv: broken");
+    callbacks.lookup_symbol = [](Image, std::string_view) { return std::vector<Position>{}; };
+    expect_error(run("symbol(\"_ZN4TestEv\")"), Status::Missing, "no candidates");
 }
 
 int main(int argc, char **argv) try {

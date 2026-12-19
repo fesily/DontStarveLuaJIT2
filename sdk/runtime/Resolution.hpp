@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace dst::sdk {
 
@@ -21,6 +22,8 @@ namespace dst::sdk {
         std::map<std::string, std::function<std::vector<Position>(Image)>> resolvers;
         std::map<std::string, std::function<std::optional<Position>(Image, Candidate)>> transforms;
         std::map<std::string, std::function<bool(Image, Candidate)>> filters;
+        // Look up only in this image and return offsets from its first byte.
+        std::function<std::vector<Position>(Image, std::string_view)> lookup_symbol{};
     };
 
     enum class ResolutionStatus {

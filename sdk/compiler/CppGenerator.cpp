@@ -76,8 +76,10 @@ namespace dst::sdk {
             const auto &plan = std::get<Locator>(rule.implementation);
             out << "Locator{";
             if (auto pattern = std::get_if<Pattern>(&plan.origin)) out << "Pattern{" << literal(pattern->bytes) << "}";
+            else if (auto resolver = std::get_if<Resolver>(&plan.origin))
+                out << "Resolver{" << literal(resolver->callback) << "}";
             else
-                out << "Resolver{" << literal(std::get<Resolver>(plan.origin).callback) << "}";
+                out << "SymbolName{" << literal(std::get<SymbolName>(plan.origin).name) << "}";
             out << ", {";
             for (const auto &op: plan.steps) {
                 if (auto offset = std::get_if<Offset>(&op)) out << "Offset{" << offset->value << "}, ";

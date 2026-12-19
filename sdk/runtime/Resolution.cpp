@@ -62,8 +62,11 @@ namespace dst::sdk {
         if (!plan) return fail(ResolutionStatus::NoLocator, "custom implementation has no locator");
         // Check even unreachable callbacks before invoking a potentially expensive source.
         const auto *resolver = std::get_if<Resolver>(&plan->origin);
+        const auto *symbol = std::get_if<SymbolName>(&plan->origin);
         if (resolver && !registered(callbacks.resolvers, resolver->callback))
             return fail(ResolutionStatus::MissingCallback, "resolve: " + resolver->callback);
+        if (symbol && !callbacks.lookup_symbol)
+            return fail(ResolutionStatus::MissingCallback, "symbol: " + symbol->name);
         for (const auto &step: plan->steps) {
             if (const auto *map = std::get_if<Transform>(&step); map && !registered(callbacks.transforms, map->callback))
                 return fail(ResolutionStatus::MissingCallback, "map: " + map->callback);
@@ -72,7 +75,7 @@ namespace dst::sdk {
         }
 
         std::vector<Position> hits;
-        if (!resolver) {
+        if (!resolver && !symbol) {
             try {
                 hits = scan(image, std::get<Pattern>(plan->origin));
             } catch (const std::invalid_argument &e) {
@@ -86,6 +89,9 @@ namespace dst::sdk {
             if (resolver) {
                 active = resolver->callback;
                 hits = callbacks.resolvers.at(active)(image);
+            } else if (symbol) {
+                active = "symbol: " + symbol->name;
+                hits = callbacks.lookup_symbol(image, symbol->name);
             }
             raw_hits = hits.size();
             if (hits.empty()) return fail(ResolutionStatus::Missing, "no candidates");

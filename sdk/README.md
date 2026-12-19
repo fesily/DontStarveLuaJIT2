@@ -64,7 +64,9 @@ bind Simulation::IsPaused() const = resolve(sim::FindPaused);
 bind Simulation::Inspect(const Entity*) = sig("E8 ?? ?? ?? ??").map(FindEntry);
 ```
 
-`sig` 接受空格分隔的两位十六进制字节或 `??`；`resolve` 指定无需特征码的候选提供者。后续步骤按顺序保存：`offset` 是有符号 32 位十进制或十六进制偏移，`map` 转换候选，`where` 筛选候选。回调为带可选命名空间的名字，不支持内嵌 C++。
+`sig` 接受空格分隔的两位十六进制字节或 `??`；`resolve` 指定无需特征码的候选提供者；`symbol("...")` 指定游戏原生符号名，不改变 SDK 导入名。后续步骤按顺序保存：`offset` 是有符号 32 位十进制或十六进制偏移，`map` 转换候选，`where` 筛选候选。回调为带可选命名空间的名字，不支持内嵌 C++。
+
+`symbol` 接受非空字符串，支持 `\"` 和 `\\`，禁止 NUL 和换行，不限定平台修饰名语法。例如 `symbol("?Update@Simulation@@QEAAXM@Z")`。宿主实现 `Callbacks::lookup_symbol(Image, std::string_view)`，只在传入镜像中查找，返回相对 `image.data()` 的字节偏移列表。宿主负责地址转换和镜像身份校验，不能直接返回进程地址。相同最终位置去重，不同位置报告歧义。
 
 `[unbound]` 表示没有任何显式偏移、inline 标记或实现规则。存在规则不等于已找到函数。命令行默认检查语法、目标声明及冲突，不链接或执行回调，也不读取游戏进程。
 

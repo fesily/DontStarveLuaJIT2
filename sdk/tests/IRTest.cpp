@@ -71,6 +71,23 @@ int main(int argc, char **argv) try {
     auto parse = [](std::string_view s) { return parse_bindings(s, "test.bro", "win"); };
     auto custom = parse("bind Simulation::IsPaused() const = custom();");
     check(describe(custom.front()) == "custom()", "custom implementation");
+    auto symbol = parse_bindings("bind Simulation::IsPaused() const = symbol(\"_ZNK10Simulation9IsPausedEv\");",
+                                 "test.bro", "android64");
+    check(describe(symbol.front()) == "symbol(\"_ZNK10Simulation9IsPausedEv\")", "symbol locator");
+    check(std::get<SymbolName>(std::get<Locator>(symbol.front().implementation).origin).name ==
+                  "_ZNK10Simulation9IsPausedEv",
+          "symbol name");
+    auto android_rules = rules;
+    android_rules.push_back(symbol.front());
+    check(generate_cpp(build_model(input, android_rules)).bindings.find("SymbolName{") != std::string::npos,
+          "symbol rule metadata");
+    for (std::string expr: {R"(symbol("?Update@Simulation@@QEAAXM@Z"))", R"(symbol("a\"b\\c").offset(1))"}) {
+        auto parsed = parse("bind F() = " + expr + ";");
+        check(describe(parsed.front()) == expr, "opaque symbol round trip");
+    }
+    rejects([&] { parse(R"(bind F() = symbol("");)"); }, "test.bro:1");
+    rejects([&] { parse(R"(bind F() = symbol("a\q");)"); }, "test.bro:1");
+    rejects([&] { parse("bind F() = symbol(\"a\nb\");"); }, "test.bro:1");
     custom.push_back(bound.lookup("Simulation::IsPaused").rules.at("win"));
     rejects([&] { build_model(input, custom); }, "duplicate binding");
     rejects([&] { parse("bind F() = custom().offset(1);"); }, "test.bro:1");

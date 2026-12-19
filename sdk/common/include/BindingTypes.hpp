@@ -32,6 +32,9 @@ namespace dst::sdk {
     struct Resolver {
         std::string callback;
     };
+    struct SymbolName {
+        std::string name;
+    };
     struct Offset {
         std::int32_t value;
     };
@@ -43,7 +46,7 @@ namespace dst::sdk {
     };
 
     struct Locator {
-        std::variant<Pattern, Resolver> origin;
+        std::variant<Pattern, Resolver, SymbolName> origin;
         std::vector<std::variant<Offset, Transform, Filter>> steps;
     };
     struct CustomImplementation {};
