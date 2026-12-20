@@ -1,0 +1,101 @@
+{
+  "step_us_per_substep": 3189.243739565943,
+  "server_tps": 27.184211,
+  "cpu_ms_per_tick": 54.975161,
+  "wall_s": 11.011421,
+  "module_sha256": "0538c1cc50da5dfe84643dfb6a1fbc03750fdadd5aea3abbf622bf1d3b94c003",
+  "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+  "world_seed": 123456,
+  "step_calls": 399,
+  "substeps": 599,
+  "step_us_total": 1910357,
+  "wall_p99_ms": 58.404922,
+  "wall_max_ms": 267.268896,
+  "wall_over_100ms": 3,
+  "process_exit_code": -9,
+  "check_end_alive": 1504,
+  "progress_ticks": 300,
+  "context": "3",
+  "notifications": 1701790,
+  "peak_since_creation": 85179,
+  "registered": 64,
+  "lua_calls": 188844,
+  "log_sha256": "63a57080653444b8ccc5acd2743863fe42a588de3ca62d606b92148b266a272c",
+  "folder": "contact-audit-run-v1",
+  "audit": {
+    "cells": {
+      "0:0": {
+        "events": 1484654,
+        "lua": 0
+      },
+      "1:1": {
+        "events": 169776,
+        "lua": 169776
+      },
+      "2:2": {
+        "events": 38030,
+        "lua": 650
+      },
+      "3:3": {
+        "events": 9330,
+        "lua": 9330
+      }
+    },
+    "pairs": [
+      [
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        2,
+        40,
+        0,
+        0
+      ],
+      [
+        3,
+        0,
+        40,
+        0
+      ],
+      [
+        4,
+        41,
+        41,
+        0
+      ],
+      [
+        5,
+        0,
+        0,
+        0
+      ],
+      [
+        6,
+        41,
+        0,
+        0
+      ],
+      [
+        7,
+        0,
+        0,
+        39
+      ],
+      [
+        8,
+        0,
+        0,
+        0
+      ]
+    ],
+    "matches": 179756,
+    "callbacks": 179756,
+    "would_drop": 1484654,
+    "missed": 0,
+    "changed": 0
+  },
+  "host_sha256": "78fb247cc98f4eaab11b48e09cec3899206ccb1dd81218cc3ee4a35243b3fc89"
+}

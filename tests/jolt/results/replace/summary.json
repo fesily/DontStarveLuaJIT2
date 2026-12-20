@@ -1,0 +1,76 @@
+{
+  "source": {
+    "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+    "module_sha256": "c89ded4a2472af1817ed80a0f57a04e2c4b5b1af73a603921cdde97f96839801",
+    "origin": [
+      -16.0,
+      -16.0
+    ],
+    "process_exit_code": -9
+  },
+  "log_sha256": "836c9a24ab4a59407c20492377510c49cd2b53c4581427cf09f66ec7b513f6b8",
+  "steps": 240,
+  "publishes": 214,
+  "body_samples": 1920,
+  "lua_samples": 952,
+  "max_lua_error": 4.987802192398018e-08,
+  "contacts": 650,
+  "behavior": {
+    "low": {
+      "hit": 10,
+      "peak_after_hit": 0.0416666269,
+      "travel": 0.0,
+      "tail_y": 0.0,
+      "tail_travel": 0.0
+    },
+    "medium": {
+      "hit": 20,
+      "peak_after_hit": 0.0554664433,
+      "travel": 0.0,
+      "tail_y": 0.0,
+      "tail_travel": 0.0
+    },
+    "high": {
+      "hit": 34,
+      "peak_after_hit": 0.235466361,
+      "travel": 0.0,
+      "tail_y": 0.0,
+      "tail_travel": 0.0
+    },
+    "throw": {
+      "hit": 26,
+      "peak_after_hit": 0.0167999864,
+      "travel": 15.9999874383211,
+      "tail_y": 0.0,
+      "tail_travel": 2.0000007883211
+    },
+    "lob": {
+      "hit": 41,
+      "peak_after_hit": 0.0996881425,
+      "travel": 24.00002003,
+      "tail_y": 0.0,
+      "tail_travel": 2.9999976200000003
+    },
+    "inelastic": {
+      "hit": 20,
+      "peak_after_hit": 0,
+      "travel": 0.0,
+      "tail_y": 0.0200000703,
+      "tail_travel": 0.0
+    },
+    "slide": {
+      "hit": 1,
+      "peak_after_hit": 0,
+      "travel": 1.7500009999999993,
+      "tail_y": 0.0,
+      "tail_travel": 0.0
+    },
+    "throw_slide": {
+      "hit": 26,
+      "peak_after_hit": 0,
+      "travel": 3.0277882,
+      "tail_y": 0.0200000703,
+      "tail_travel": 0.0
+    }
+  }
+}

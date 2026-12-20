@@ -1,0 +1,367 @@
+{
+  "backend_sha256": "40cf9a05f1fc10f78011c2bf28f10170c3df7d14c7714e6dc4a906d9b923161a",
+  "control": {
+    "module_sha256": "f7c468cb77872379e3cde03bd02ecf91d6382b293cce5e672821bab7955638d5",
+    "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+    "step_calls": 105,
+    "substeps": 180,
+    "step_us_per_substep": 2744.188888888889,
+    "server_tps": 24.175028,
+    "cpu_ms_per_tick": 59.478568,
+    "progress_ticks": 90,
+    "check_end_alive": 1504,
+    "process_exit_code": -9,
+    "log_sha256": "60cc7b9e9e19cf3a57ddc7afd5787f177bea51a546d6e1aa9865a89b30af285b",
+    "single": 0,
+    "multi": 180,
+    "sent": 477029,
+    "REGISTERED": 64,
+    "CALLS": 47228
+  },
+  "scenes": {
+    "1504": {
+      "rounds": [
+        {
+          "stock": {
+            "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 301,
+            "substeps": 600,
+            "step_us_per_substep": 6930.171666666667,
+            "server_tps": 21.668078,
+            "cpu_ms_per_tick": 56.778185,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "2b0ec8f57eca1ac72da2318a3304d310961320f1280b78ab5c8a160d79f21fcb"
+          },
+          "1": {
+            "module_sha256": "e84dbf8d5e277c6bee729ff6acff2438b8cfcf68e89c8651b7cffd832fe89ca3",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 371,
+            "substeps": 600,
+            "step_us_per_substep": 3385.8616666666667,
+            "server_tps": 25.667506,
+            "cpu_ms_per_tick": 49.611366,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "79f73016369a7e0b33991f504d307766393fa8957a558c74543ab0a513ce855a",
+            "single": 600,
+            "multi": 0,
+            "sent": 1584210
+          },
+          "4": {
+            "module_sha256": "f7c468cb77872379e3cde03bd02ecf91d6382b293cce5e672821bab7955638d5",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 378,
+            "substeps": 600,
+            "step_us_per_substep": 2358.7166666666667,
+            "server_tps": 26.455173,
+            "cpu_ms_per_tick": 53.533319,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "62b9d030e6442cc38c06c5dab5d6443776584425fc5e776c4ad569cb712117fc",
+            "single": 0,
+            "multi": 600,
+            "sent": 1552721
+          },
+          "auto": {
+            "module_sha256": "39abaebe521bcad0926a76515417541ac8d64c052ca35ca048f881c6a57c1d93",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 390,
+            "substeps": 600,
+            "step_us_per_substep": 2511.535,
+            "server_tps": 25.831634,
+            "cpu_ms_per_tick": 54.47501,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "45036ca497f81e38e29cfe4d95a847b164948869532cf3891976a05a2e668fe7",
+            "single": 2,
+            "multi": 598,
+            "sent": 1588025
+          }
+        },
+        {
+          "stock": {
+            "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 300,
+            "substeps": 600,
+            "step_us_per_substep": 6961.296666666667,
+            "server_tps": 21.476819,
+            "cpu_ms_per_tick": 57.294715,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "ee9ffc42a42c78e64ccf6578aee208b45944d59d6bbc1ffce170e975f25293a5"
+          },
+          "1": {
+            "module_sha256": "e84dbf8d5e277c6bee729ff6acff2438b8cfcf68e89c8651b7cffd832fe89ca3",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 364,
+            "substeps": 600,
+            "step_us_per_substep": 3285.5916666666667,
+            "server_tps": 26.018851,
+            "cpu_ms_per_tick": 49.079248,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "cbcce441ef126e4a9852ae14d899d45ac121db107b2d63134b9b792d9acc4996",
+            "single": 600,
+            "multi": 0,
+            "sent": 1587718
+          },
+          "4": {
+            "module_sha256": "f7c468cb77872379e3cde03bd02ecf91d6382b293cce5e672821bab7955638d5",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 381,
+            "substeps": 600,
+            "step_us_per_substep": 2373.6366666666668,
+            "server_tps": 25.325226,
+            "cpu_ms_per_tick": 55.551282,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "1219f35da1c68fdf07052581a25a98af1d5dd3b4a1c73b3508840943d5dc924e",
+            "single": 0,
+            "multi": 600,
+            "sent": 1547265
+          },
+          "auto": {
+            "module_sha256": "39abaebe521bcad0926a76515417541ac8d64c052ca35ca048f881c6a57c1d93",
+            "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+            "step_calls": 384,
+            "substeps": 600,
+            "step_us_per_substep": 2354.2716666666665,
+            "server_tps": 26.173877,
+            "cpu_ms_per_tick": 54.272419,
+            "progress_ticks": 300,
+            "check_end_alive": 1504,
+            "process_exit_code": -9,
+            "log_sha256": "2334ce2eab036ad54282d1a994abd1fde4cdc1ed3718eb02a12cc26320c9fa2c",
+            "single": 2,
+            "multi": 598,
+            "sent": 1584395
+          }
+        }
+      ],
+      "comparison": {
+        "stock": {
+          "physics_change_pct": [
+            0.0,
+            0.0
+          ],
+          "mean_paired_change_pct": 0.0,
+          "step_us_per_substep": 6945.734,
+          "server_tps": 21.572,
+          "cpu_ms_per_tick": 57.036
+        },
+        "1": {
+          "physics_change_pct": [
+            -51.14,
+            -52.8
+          ],
+          "mean_paired_change_pct": -51.97,
+          "step_us_per_substep": 3335.727,
+          "server_tps": 25.843,
+          "cpu_ms_per_tick": 49.345
+        },
+        "4": {
+          "physics_change_pct": [
+            -65.96,
+            -65.9
+          ],
+          "mean_paired_change_pct": -65.93,
+          "step_us_per_substep": 2366.177,
+          "server_tps": 25.89,
+          "cpu_ms_per_tick": 54.542
+        },
+        "auto": {
+          "physics_change_pct": [
+            -63.76,
+            -66.18
+          ],
+          "mean_paired_change_pct": -64.97,
+          "step_us_per_substep": 2432.903,
+          "server_tps": 26.003,
+          "cpu_ms_per_tick": 54.374
+        }
+      }
+    },
+    "1060": {
+      "rounds": [
+        {
+          "stock": {
+            "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 243,
+            "substeps": 299,
+            "step_us_per_substep": 2471.678929765886,
+            "server_tps": 28.645742,
+            "cpu_ms_per_tick": 32.744757,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "e4918599b44fda5c62336926c374b695689083a0fea47a017247a5dc9d9505c3"
+          },
+          "1": {
+            "module_sha256": "e84dbf8d5e277c6bee729ff6acff2438b8cfcf68e89c8651b7cffd832fe89ca3",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 255,
+            "substeps": 301,
+            "step_us_per_substep": 1060.0897009966777,
+            "server_tps": 28.710934,
+            "cpu_ms_per_tick": 31.72345,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "4b2d72ffed632c0301a17ec3b8425ba4bf40e8b3a873385a969391c8ba92d245",
+            "single": 301,
+            "multi": 0,
+            "sent": 114713
+          },
+          "4": {
+            "module_sha256": "f7c468cb77872379e3cde03bd02ecf91d6382b293cce5e672821bab7955638d5",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 250,
+            "substeps": 300,
+            "step_us_per_substep": 1089.66,
+            "server_tps": 29.02474,
+            "cpu_ms_per_tick": 32.864577,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "37f0923dcf9e3cb199029c8aff86ed402bdd3ebe88290c97e7ba4de607f5bf69",
+            "single": 0,
+            "multi": 300,
+            "sent": 128215
+          },
+          "auto": {
+            "module_sha256": "39abaebe521bcad0926a76515417541ac8d64c052ca35ca048f881c6a57c1d93",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 257,
+            "substeps": 300,
+            "step_us_per_substep": 1096.6,
+            "server_tps": 28.798397,
+            "cpu_ms_per_tick": 31.842859,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "9202236c328661b93573851ebb7bfae7e69f205cf481a5c4a7b500d7de5d0284",
+            "single": 300,
+            "multi": 0,
+            "sent": 106427
+          }
+        },
+        {
+          "stock": {
+            "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 266,
+            "substeps": 300,
+            "step_us_per_substep": 2563.6133333333332,
+            "server_tps": 29.822853,
+            "cpu_ms_per_tick": 32.639248,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "fbef23ac655971c13b15f1757c27d83bbcfa77f93ccbcff0645c6431ef992bf7"
+          },
+          "1": {
+            "module_sha256": "e84dbf8d5e277c6bee729ff6acff2438b8cfcf68e89c8651b7cffd832fe89ca3",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 263,
+            "substeps": 300,
+            "step_us_per_substep": 1077.6766666666667,
+            "server_tps": 29.599571,
+            "cpu_ms_per_tick": 30.250054,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "542f78ecaedffa4d57ee7463e0ed79bd3ade87c9a36596cfa9d5564592500d17",
+            "single": 300,
+            "multi": 0,
+            "sent": 107887
+          },
+          "4": {
+            "module_sha256": "f7c468cb77872379e3cde03bd02ecf91d6382b293cce5e672821bab7955638d5",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 264,
+            "substeps": 300,
+            "step_us_per_substep": 999.1133333333333,
+            "server_tps": 28.810393,
+            "cpu_ms_per_tick": 32.059655,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "57b4f6f1d0622416e09b892755805b32d4bded60f5d4394166e1da60d3d2f6a8",
+            "single": 0,
+            "multi": 300,
+            "sent": 111380
+          },
+          "auto": {
+            "module_sha256": "39abaebe521bcad0926a76515417541ac8d64c052ca35ca048f881c6a57c1d93",
+            "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+            "step_calls": 263,
+            "substeps": 300,
+            "step_us_per_substep": 1083.77,
+            "server_tps": 29.840065,
+            "cpu_ms_per_tick": 31.511987,
+            "progress_ticks": 150,
+            "check_end_alive": 1060,
+            "process_exit_code": -9,
+            "log_sha256": "31fdbf8b36a1849be39f44e28dc6a8ddd2be4666bd963f8e77c953025c4e7c43",
+            "single": 300,
+            "multi": 0,
+            "sent": 110717
+          }
+        }
+      ],
+      "comparison": {
+        "stock": {
+          "physics_change_pct": [
+            0.0,
+            0.0
+          ],
+          "mean_paired_change_pct": 0.0,
+          "step_us_per_substep": 2517.646,
+          "server_tps": 29.234,
+          "cpu_ms_per_tick": 32.692
+        },
+        "1": {
+          "physics_change_pct": [
+            -57.11,
+            -57.96
+          ],
+          "mean_paired_change_pct": -57.54,
+          "step_us_per_substep": 1068.883,
+          "server_tps": 29.155,
+          "cpu_ms_per_tick": 30.987
+        },
+        "4": {
+          "physics_change_pct": [
+            -55.91,
+            -61.03
+          ],
+          "mean_paired_change_pct": -58.47,
+          "step_us_per_substep": 1044.387,
+          "server_tps": 28.918,
+          "cpu_ms_per_tick": 32.462
+        },
+        "auto": {
+          "physics_change_pct": [
+            -55.63,
+            -57.72
+          ],
+          "mean_paired_change_pct": -56.68,
+          "step_us_per_substep": 1090.185,
+          "server_tps": 29.319,
+          "cpu_ms_per_tick": 31.677
+        }
+      }
+    }
+  }
+}

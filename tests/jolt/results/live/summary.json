@@ -1,0 +1,150 @@
+{
+  "1504": {
+    "source": {
+      "module_sha256": "3ee34d2d888a29bb317d74645f5fa2a6be98383ec497c039e936c80056b82f3b",
+      "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+      "origin": [
+        0.0,
+        0.0
+      ],
+      "warmup_ticks": 180,
+      "progress_ticks": 300,
+      "process_exit_code": -9
+    },
+    "log_sha256": "c4aa3b3c9ecc6e89a812c33a74e5b21efaff89eecde2004c2cf0f173880efdbf",
+    "steps": 600,
+    "calls": 300,
+    "first": {
+      "epoch": 1,
+      "base": 0,
+      "end": 2,
+      "alive": 1517,
+      "meshes": 48,
+      "create": 1517,
+      "destroy": 0,
+      "teleport": 0,
+      "velocity": 0,
+      "damping": 0,
+      "filter": 0,
+      "contacts": 5594,
+      "speed": 10.0,
+      "extent": 348.552,
+      "scan": 217.708,
+      "input": 513.958,
+      "update": 5678.208,
+      "output": 347.876,
+      "backend": 6543.209,
+      "total": 6760.9169999999995
+    },
+    "subsequent": {
+      "create": 406,
+      "destroy": 402,
+      "teleport": 21535,
+      "velocity": 164918,
+      "damping": 5204,
+      "filter": 0,
+      "contacts": 1466640
+    },
+    "regular_steps": 598,
+    "ranges": {
+      "alive": [
+        1517,
+        1521
+      ],
+      "meshes": [
+        48,
+        48
+      ],
+      "speed": [
+        8.0,
+        21.7495
+      ],
+      "extent": [
+        348.552,
+        413.5
+      ]
+    },
+    "us_per_step": {
+      "scan": 56.66,
+      "input": 41.18,
+      "update": 741.95,
+      "output": 119.31,
+      "backend": 903.91,
+      "total": 960.57
+    }
+  },
+  "1060": {
+    "source": {
+      "module_sha256": "3ee34d2d888a29bb317d74645f5fa2a6be98383ec497c039e936c80056b82f3b",
+      "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+      "origin": [
+        -16.0,
+        -16.0
+      ],
+      "warmup_ticks": 60,
+      "progress_ticks": 150,
+      "process_exit_code": -9
+    },
+    "log_sha256": "475803bb91c16639fcf6187f61b01fb411058ebf697bc811948c4791ee8b8c3d",
+    "steps": 301,
+    "calls": 242,
+    "first": {
+      "epoch": 1,
+      "base": 0,
+      "end": 1,
+      "alive": 1309,
+      "meshes": 43,
+      "create": 1309,
+      "destroy": 0,
+      "teleport": 0,
+      "velocity": 0,
+      "damping": 0,
+      "filter": 0,
+      "contacts": 1269,
+      "speed": 10.8078,
+      "extent": 186.94,
+      "scan": 173.0,
+      "input": 398.957,
+      "update": 2027.0,
+      "output": 198.668,
+      "backend": 2627.084,
+      "total": 2800.084
+    },
+    "subsequent": {
+      "create": 544,
+      "destroy": 663,
+      "teleport": 2914,
+      "velocity": 26698,
+      "damping": 874,
+      "filter": 0,
+      "contacts": 182315
+    },
+    "regular_steps": 300,
+    "ranges": {
+      "alive": [
+        1190,
+        1430
+      ],
+      "meshes": [
+        43,
+        43
+      ],
+      "speed": [
+        5.0,
+        21.3161
+      ],
+      "extent": [
+        186.94,
+        186.94
+      ]
+    },
+    "us_per_step": {
+      "scan": 82.02,
+      "input": 31.53,
+      "update": 249.92,
+      "output": 61.88,
+      "backend": 346.67,
+      "total": 428.69
+    }
+  }
+}

@@ -1,0 +1,111 @@
+{
+  "step_us_per_substep": 2820.045,
+  "server_tps": 27.326168,
+  "cpu_ms_per_tick": 53.715191,
+  "wall_s": 10.975518,
+  "module_sha256": "0538c1cc50da5dfe84643dfb6a1fbc03750fdadd5aea3abbf622bf1d3b94c003",
+  "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+  "world_seed": 123456,
+  "step_calls": 423,
+  "substeps": 600,
+  "step_us_total": 1692027,
+  "wall_p99_ms": 62.944889,
+  "wall_max_ms": 250.538349,
+  "wall_over_100ms": 3,
+  "process_exit_code": -9,
+  "check_end_alive": 1504,
+  "progress_ticks": 300,
+  "context": "3",
+  "notifications": 1720764,
+  "peak_since_creation": 102610,
+  "registered": 64,
+  "lua_calls": 195672,
+  "log_sha256": "6c52462a97423ec9c03a1073fb38cdf47359efd16d3bf3908d623baea9d407af",
+  "folder": "contact-audit-late-v1",
+  "audit": {
+    "cells": {
+      "0:0": {
+        "events": 1502127,
+        "lua": 0
+      },
+      "0:1": {
+        "events": 33,
+        "lua": 33
+      },
+      "0:2": {
+        "events": 14,
+        "lua": 14
+      },
+      "1:1": {
+        "events": 165734,
+        "lua": 165734
+      },
+      "2:2": {
+        "events": 38047,
+        "lua": 689
+      },
+      "3:3": {
+        "events": 14809,
+        "lua": 14809
+      }
+    },
+    "pairs": [
+      [
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        2,
+        40,
+        0,
+        0
+      ],
+      [
+        3,
+        0,
+        40,
+        0
+      ],
+      [
+        4,
+        40,
+        40,
+        0
+      ],
+      [
+        5,
+        0,
+        0,
+        0
+      ],
+      [
+        6,
+        39,
+        0,
+        0
+      ],
+      [
+        7,
+        0,
+        0,
+        41
+      ],
+      [
+        8,
+        0,
+        0,
+        0
+      ]
+    ],
+    "matches": 181279,
+    "callbacks": 181279,
+    "would_drop": 1502174,
+    "missed": 47,
+    "changed": 47
+  },
+  "host_sha256": "78fb247cc98f4eaab11b48e09cec3899206ccb1dd81218cc3ee4a35243b3fc89",
+  "registrations": 50,
+  "received": 176
+}

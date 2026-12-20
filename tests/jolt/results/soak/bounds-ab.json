@@ -1,0 +1,475 @@
+{
+  "common_phases": [
+    1,
+    2
+  ],
+  "paired": [
+    {
+      "phase": 1,
+      "jolt": {
+        "phase": 1,
+        "progress_ticks": 3000,
+        "tick_start": 245,
+        "tick_end": 3245,
+        "alive": 1504,
+        "missing": 0,
+        "prefab_missing": {},
+        "day_phase": "day",
+        "wall_s": 119.70845508296043,
+        "wall_tps": 25.0608864505096,
+        "server_tps": 25.087384,
+        "wall_p99_ms": 277.641296,
+        "wall_max_ms": 296.653748,
+        "step_us_per_substep": 2216.880166666667,
+        "step_us_max": 12107,
+        "step_calls": 3493,
+        "substeps": 6000,
+        "step_us_total": 13301281,
+        "dynamic_bodies": 1169,
+        "active_bodies": 984,
+        "manifolds": 0,
+        "rss_start_mib": 1218.96875,
+        "rss_end_mib": 1103.765625,
+        "rss_range_mib": [
+          1051.234375,
+          1218.96875
+        ],
+        "threads_range": [
+          82,
+          85
+        ],
+        "samples": 31,
+        "jolt": {
+          "context": "3",
+          "notifications": 0,
+          "peak_since_creation": 344,
+          "force_commands": 962,
+          "physical_points": 15735094,
+          "filtered_percent": 100.0
+        }
+      },
+      "stock": {
+        "phase": 1,
+        "progress_ticks": 3000,
+        "tick_start": 214,
+        "tick_end": 3214,
+        "alive": 1504,
+        "missing": 0,
+        "prefab_missing": {},
+        "day_phase": "day",
+        "wall_s": 155.5454107921105,
+        "wall_tps": 19.28697211137627,
+        "server_tps": 19.297312,
+        "wall_p99_ms": 294.67392,
+        "wall_max_ms": 318.504333,
+        "step_us_per_substep": 7004.5535,
+        "step_us_max": 21641,
+        "step_calls": 3000,
+        "substeps": 6000,
+        "step_us_total": 42027321,
+        "dynamic_bodies": 1169,
+        "active_bodies": 1097,
+        "manifolds": 3414,
+        "rss_start_mib": 1398.71875,
+        "rss_end_mib": 1096.375,
+        "rss_range_mib": [
+          1027.3125,
+          1398.71875
+        ],
+        "threads_range": [
+          74,
+          77
+        ],
+        "samples": 38,
+        "jolt": null
+      },
+      "changes": {
+        "wall_s": -23.039545510633452,
+        "server_tps": 30.004551929304956,
+        "wall_tps": 29.936862591965042,
+        "step_us_per_substep": -68.35087109168818
+      }
+    },
+    {
+      "phase": 2,
+      "jolt": {
+        "phase": 2,
+        "progress_ticks": 3000,
+        "tick_start": 3245,
+        "tick_end": 6245,
+        "alive": 1488,
+        "missing": 16,
+        "prefab_missing": {
+          "butterfly": 16
+        },
+        "day_phase": "day",
+        "wall_s": 141.3101374998223,
+        "wall_tps": 21.229899376495705,
+        "server_tps": 21.207459,
+        "wall_p99_ms": 296.813965,
+        "wall_max_ms": 323.21167,
+        "step_us_per_substep": 2134.8773333333334,
+        "step_us_max": 8102,
+        "step_calls": 3008,
+        "substeps": 6000,
+        "step_us_total": 12809264,
+        "dynamic_bodies": 1158,
+        "active_bodies": 979,
+        "manifolds": 0,
+        "rss_start_mib": 1103.765625,
+        "rss_end_mib": 1046.65625,
+        "rss_range_mib": [
+          1031.6875,
+          1127.984375
+        ],
+        "threads_range": [
+          82,
+          82
+        ],
+        "samples": 31,
+        "jolt": {
+          "context": "3",
+          "notifications": 0,
+          "peak_since_creation": 344,
+          "force_commands": 1540,
+          "physical_points": 13341466,
+          "filtered_percent": 100.0
+        }
+      },
+      "stock": {
+        "phase": 2,
+        "progress_ticks": 3000,
+        "tick_start": 3214,
+        "tick_end": 6214,
+        "alive": 1499,
+        "missing": 5,
+        "prefab_missing": {
+          "butterfly": 5
+        },
+        "day_phase": "day",
+        "wall_s": 171.85981091717258,
+        "wall_tps": 17.45608809872276,
+        "server_tps": 17.453343,
+        "wall_p99_ms": 309.967041,
+        "wall_max_ms": 785.217285,
+        "step_us_per_substep": 6340.1545,
+        "step_us_max": 131352,
+        "step_calls": 3000,
+        "substeps": 6000,
+        "step_us_total": 38040927,
+        "dynamic_bodies": 1167,
+        "active_bodies": 1079,
+        "manifolds": 3217,
+        "rss_start_mib": 1096.375,
+        "rss_end_mib": 1028.78125,
+        "rss_range_mib": [
+          840.03125,
+          1133.9375
+        ],
+        "threads_range": [
+          74,
+          76
+        ],
+        "samples": 41,
+        "jolt": null
+      },
+      "changes": {
+        "wall_s": -17.775926352015837,
+        "server_tps": 21.50943804863057,
+        "wall_tps": 21.61888308783839,
+        "step_us_per_substep": -66.32767650483386
+      }
+    }
+  ],
+  "aggregate": {
+    "jolt": {
+      "ticks": 6000,
+      "wall_s": 261.01859258278273,
+      "wall_tps": 22.986868255743445,
+      "substeps": 12000,
+      "step_us_per_substep": 2175.87875
+    },
+    "stock": {
+      "ticks": 6000,
+      "wall_s": 327.40522170928307,
+      "wall_tps": 18.32591419488005,
+      "substeps": 12000,
+      "step_us_per_substep": 6672.354
+    }
+  },
+  "jolt_windows": {
+    "1": {
+      "phase": 1,
+      "progress_ticks": 3000,
+      "tick_start": 245,
+      "tick_end": 3245,
+      "alive": 1504,
+      "missing": 0,
+      "prefab_missing": {},
+      "day_phase": "day",
+      "wall_s": 119.70845508296043,
+      "wall_tps": 25.0608864505096,
+      "server_tps": 25.087384,
+      "wall_p99_ms": 277.641296,
+      "wall_max_ms": 296.653748,
+      "step_us_per_substep": 2216.880166666667,
+      "step_us_max": 12107,
+      "step_calls": 3493,
+      "substeps": 6000,
+      "step_us_total": 13301281,
+      "dynamic_bodies": 1169,
+      "active_bodies": 984,
+      "manifolds": 0,
+      "rss_start_mib": 1218.96875,
+      "rss_end_mib": 1103.765625,
+      "rss_range_mib": [
+        1051.234375,
+        1218.96875
+      ],
+      "threads_range": [
+        82,
+        85
+      ],
+      "samples": 31,
+      "jolt": {
+        "context": "3",
+        "notifications": 0,
+        "peak_since_creation": 344,
+        "force_commands": 962,
+        "physical_points": 15735094,
+        "filtered_percent": 100.0
+      }
+    },
+    "2": {
+      "phase": 2,
+      "progress_ticks": 3000,
+      "tick_start": 3245,
+      "tick_end": 6245,
+      "alive": 1488,
+      "missing": 16,
+      "prefab_missing": {
+        "butterfly": 16
+      },
+      "day_phase": "day",
+      "wall_s": 141.3101374998223,
+      "wall_tps": 21.229899376495705,
+      "server_tps": 21.207459,
+      "wall_p99_ms": 296.813965,
+      "wall_max_ms": 323.21167,
+      "step_us_per_substep": 2134.8773333333334,
+      "step_us_max": 8102,
+      "step_calls": 3008,
+      "substeps": 6000,
+      "step_us_total": 12809264,
+      "dynamic_bodies": 1158,
+      "active_bodies": 979,
+      "manifolds": 0,
+      "rss_start_mib": 1103.765625,
+      "rss_end_mib": 1046.65625,
+      "rss_range_mib": [
+        1031.6875,
+        1127.984375
+      ],
+      "threads_range": [
+        82,
+        82
+      ],
+      "samples": 31,
+      "jolt": {
+        "context": "3",
+        "notifications": 0,
+        "peak_since_creation": 344,
+        "force_commands": 1540,
+        "physical_points": 13341466,
+        "filtered_percent": 100.0
+      }
+    }
+  },
+  "stock_windows": {
+    "1": {
+      "phase": 1,
+      "progress_ticks": 3000,
+      "tick_start": 214,
+      "tick_end": 3214,
+      "alive": 1504,
+      "missing": 0,
+      "prefab_missing": {},
+      "day_phase": "day",
+      "wall_s": 155.5454107921105,
+      "wall_tps": 19.28697211137627,
+      "server_tps": 19.297312,
+      "wall_p99_ms": 294.67392,
+      "wall_max_ms": 318.504333,
+      "step_us_per_substep": 7004.5535,
+      "step_us_max": 21641,
+      "step_calls": 3000,
+      "substeps": 6000,
+      "step_us_total": 42027321,
+      "dynamic_bodies": 1169,
+      "active_bodies": 1097,
+      "manifolds": 3414,
+      "rss_start_mib": 1398.71875,
+      "rss_end_mib": 1096.375,
+      "rss_range_mib": [
+        1027.3125,
+        1398.71875
+      ],
+      "threads_range": [
+        74,
+        77
+      ],
+      "samples": 38,
+      "jolt": null
+    },
+    "2": {
+      "phase": 2,
+      "progress_ticks": 3000,
+      "tick_start": 3214,
+      "tick_end": 6214,
+      "alive": 1499,
+      "missing": 5,
+      "prefab_missing": {
+        "butterfly": 5
+      },
+      "day_phase": "day",
+      "wall_s": 171.85981091717258,
+      "wall_tps": 17.45608809872276,
+      "server_tps": 17.453343,
+      "wall_p99_ms": 309.967041,
+      "wall_max_ms": 785.217285,
+      "step_us_per_substep": 6340.1545,
+      "step_us_max": 131352,
+      "step_calls": 3000,
+      "substeps": 6000,
+      "step_us_total": 38040927,
+      "dynamic_bodies": 1167,
+      "active_bodies": 1079,
+      "manifolds": 3217,
+      "rss_start_mib": 1096.375,
+      "rss_end_mib": 1028.78125,
+      "rss_range_mib": [
+        840.03125,
+        1133.9375
+      ],
+      "threads_range": [
+        74,
+        76
+      ],
+      "samples": 41,
+      "jolt": null
+    },
+    "3": {
+      "phase": 3,
+      "progress_ticks": 3000,
+      "tick_start": 6214,
+      "tick_end": 9214,
+      "alive": 1348,
+      "missing": 156,
+      "prefab_missing": {
+        "butterfly": 156
+      },
+      "day_phase": "dusk",
+      "wall_s": 169.38089137501083,
+      "wall_tps": 17.71156106008424,
+      "server_tps": 17.741164,
+      "wall_p99_ms": 311.61499,
+      "wall_max_ms": 329.956055,
+      "step_us_per_substep": 5398.456666666667,
+      "step_us_max": 15272,
+      "step_calls": 3000,
+      "substeps": 6000,
+      "step_us_total": 32390740,
+      "dynamic_bodies": 1006,
+      "active_bodies": 929,
+      "manifolds": 2847,
+      "rss_start_mib": 1028.78125,
+      "rss_end_mib": 1114.234375,
+      "rss_range_mib": [
+        1028.78125,
+        1114.234375
+      ],
+      "threads_range": [
+        76,
+        76
+      ],
+      "samples": 41,
+      "jolt": null
+    },
+    "4": {
+      "phase": 4,
+      "progress_ticks": 3000,
+      "tick_start": 9214,
+      "tick_end": 12214,
+      "alive": 1348,
+      "missing": 156,
+      "prefab_missing": {
+        "butterfly": 156
+      },
+      "day_phase": "dusk",
+      "wall_s": 167.78842925000936,
+      "wall_tps": 17.879659601139227,
+      "server_tps": 17.875621,
+      "wall_p99_ms": 315.917969,
+      "wall_max_ms": 337.280273,
+      "step_us_per_substep": 4924.800333333334,
+      "step_us_max": 26448,
+      "step_calls": 3000,
+      "substeps": 6000,
+      "step_us_total": 29548802,
+      "dynamic_bodies": 1006,
+      "active_bodies": 939,
+      "manifolds": 2765,
+      "rss_start_mib": 1114.234375,
+      "rss_end_mib": 1048.75,
+      "rss_range_mib": [
+        1014.296875,
+        1114.59375
+      ],
+      "threads_range": [
+        76,
+        76
+      ],
+      "samples": 41,
+      "jolt": null
+    },
+    "5": {
+      "phase": 5,
+      "progress_ticks": 3000,
+      "tick_start": 12214,
+      "tick_end": 15214,
+      "alive": 1348,
+      "missing": 156,
+      "prefab_missing": {
+        "butterfly": 156
+      },
+      "day_phase": "day",
+      "wall_s": 160.71995720802806,
+      "wall_tps": 18.666007956416678,
+      "server_tps": 18.678114,
+      "wall_p99_ms": 317.199707,
+      "wall_max_ms": 737.243652,
+      "step_us_per_substep": 4487.995166666667,
+      "step_us_max": 13333,
+      "step_calls": 3000,
+      "substeps": 6000,
+      "step_us_total": 26927971,
+      "dynamic_bodies": 1009,
+      "active_bodies": 933,
+      "manifolds": 2698,
+      "rss_start_mib": 1048.75,
+      "rss_end_mib": 1086.671875,
+      "rss_range_mib": [
+        1046.5,
+        1108.96875
+      ],
+      "threads_range": [
+        76,
+        76
+      ],
+      "samples": 37,
+      "jolt": null
+    }
+  },
+  "jolt_summary": "builds/jolt-soak-20261219-jolt/summary.json",
+  "stock_summary": "builds/jolt-soak-20261219-stock/summary.json"
+}

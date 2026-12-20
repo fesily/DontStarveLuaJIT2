@@ -1,0 +1,1027 @@
+{
+  "1504": {
+    "source": {
+      "world_seed": 123456,
+      "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+      "module_sha256": "2649bfeadba24b92663bbc4312c20dd373b71b05b8af2e1794c98c1d2def0da0",
+      "origin": [
+        0.0,
+        0.0
+      ],
+      "warmup_ticks": 180,
+      "progress_ticks": 300,
+      "substeps": 600,
+      "active_mean": 1105.38,
+      "manifolds_mean": 4030.5,
+      "solver_iterations": 4,
+      "world_constraints": 0,
+      "world_dynamic_bodies": 1164,
+      "world_active_bodies": 1093,
+      "check_start": {
+        "alive": 1504,
+        "missing": 0,
+        "fighting": 869,
+        "eyeturrets_with_target": 50,
+        "eyeturrets_latest_cooldown": 7.6333337314427,
+        "catapults_with_target": 38,
+        "catapults_latest_cooldown": 7.2666670456529,
+        "catapults_powered": 38,
+        "catapults_active_mode": 38,
+        "phase": "day"
+      },
+      "check_end": {
+        "alive": 1504,
+        "missing": 0,
+        "fighting": 861,
+        "eyeturrets_with_target": 48,
+        "eyeturrets_latest_cooldown": 15.16666745767,
+        "catapults_with_target": 36,
+        "catapults_latest_cooldown": 18.700000975281,
+        "catapults_powered": 38,
+        "catapults_active_mode": 38,
+        "phase": "day"
+      },
+      "process_exit_code": -9
+    },
+    "snapshots": [
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1163,
+          "awake": 1120,
+          "moving_xz": 712,
+          "capsule": 1514,
+          "sphere": 1
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:2080": 224,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:224": 41,
+          "1024:26336": 754,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 143
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 344
+        },
+        "source": {
+          "frame": 0,
+          "objects": 1564,
+          "active": 1120,
+          "manifolds": 4141,
+          "nonempty": 2901,
+          "points": 2905,
+          "awake_points": 2861,
+          "mesh_points": 0
+        },
+        "imported": 1516,
+        "initial_active": 1120,
+        "final_active": 1120,
+        "window_means": {
+          "objects": 1564.1,
+          "active": 1116.9333333333334,
+          "manifolds": 4101.183333333333,
+          "nonempty": 2863.733333333333,
+          "points": 2866.266666666667,
+          "awake_points": 2818.6666666666665,
+          "mesh_points": 0
+        },
+        "reported_points": 2719,
+        "motion_hash": "9350831983435248957",
+        "contact_hash": "13820175399784021138"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1164,
+          "awake": 1116,
+          "moving_xz": 751,
+          "capsule": 1514,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:2080": 220,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:224": 48,
+          "1024:26336": 754,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 140,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 344,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 60,
+          "objects": 1565,
+          "active": 1116,
+          "manifolds": 4095,
+          "nonempty": 2875,
+          "points": 2877,
+          "awake_points": 2826,
+          "mesh_points": 0
+        },
+        "imported": 1517,
+        "initial_active": 1116,
+        "final_active": 1117,
+        "window_means": {
+          "objects": 1565.5,
+          "active": 1114.15,
+          "manifolds": 4094.8,
+          "nonempty": 2869.1,
+          "points": 2871.4333333333334,
+          "awake_points": 2818.0333333333333,
+          "mesh_points": 0
+        },
+        "reported_points": 2685,
+        "motion_hash": "2758061984418745449",
+        "contact_hash": "1866406397318842552"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1115,
+          "moving_xz": 693,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:2080": 217,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:224": 52,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 139,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 120,
+          "objects": 1566,
+          "active": 1115,
+          "manifolds": 4069,
+          "nonempty": 2886,
+          "points": 2886,
+          "awake_points": 2836,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1115,
+        "final_active": 1115,
+        "window_means": {
+          "objects": 1566,
+          "active": 1112.3,
+          "manifolds": 4069.5,
+          "nonempty": 2835.733333333333,
+          "points": 2837.9666666666667,
+          "awake_points": 2784.483333333333,
+          "mesh_points": 0
+        },
+        "reported_points": 2695,
+        "motion_hash": "9262679792877412968",
+        "contact_hash": "8575184733879772041"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1116,
+          "moving_xz": 692,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:2080": 216,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 137,
+          "2048:224": 55,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 180,
+          "objects": 1566,
+          "active": 1116,
+          "manifolds": 4052,
+          "nonempty": 2827,
+          "points": 2827,
+          "awake_points": 2778,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1116,
+        "final_active": 1116,
+        "window_means": {
+          "objects": 1566.0333333333333,
+          "active": 1115.2333333333333,
+          "manifolds": 4044.0333333333333,
+          "nonempty": 2814.4666666666667,
+          "points": 2816.5833333333335,
+          "awake_points": 2766.2833333333333,
+          "mesh_points": 0
+        },
+        "reported_points": 2641,
+        "motion_hash": "6618289229407089464",
+        "contact_hash": "10237055654883029643"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1116,
+          "moving_xz": 725,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:2080": 224,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 133,
+          "2048:224": 51,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 240,
+          "objects": 1566,
+          "active": 1116,
+          "manifolds": 4044,
+          "nonempty": 2808,
+          "points": 2810,
+          "awake_points": 2760,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1116,
+        "final_active": 1116,
+        "window_means": {
+          "objects": 1566,
+          "active": 1112.3,
+          "manifolds": 4040.45,
+          "nonempty": 2804.05,
+          "points": 2805.9666666666667,
+          "awake_points": 2752.25,
+          "mesh_points": 0
+        },
+        "reported_points": 2622,
+        "motion_hash": "1103012007234005146",
+        "contact_hash": "14711809511372072627"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1114,
+          "moving_xz": 695,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:224": 58,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:2080": 218,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 132,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 300,
+          "objects": 1566,
+          "active": 1114,
+          "manifolds": 4021,
+          "nonempty": 2795,
+          "points": 2797,
+          "awake_points": 2744,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1114,
+        "final_active": 1114,
+        "window_means": {
+          "objects": 1566,
+          "active": 1099.2666666666667,
+          "manifolds": 4022.9166666666665,
+          "nonempty": 2797.9333333333334,
+          "points": 2800.2,
+          "awake_points": 2732.6666666666665,
+          "mesh_points": 0
+        },
+        "reported_points": 2611,
+        "motion_hash": "16128287982309247870",
+        "contact_hash": "10699495457775921985"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1102,
+          "moving_xz": 693,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:224": 52,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:2080": 226,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 130,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 360,
+          "objects": 1566,
+          "active": 1102,
+          "manifolds": 4014,
+          "nonempty": 2792,
+          "points": 2793,
+          "awake_points": 2729,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1102,
+        "final_active": 1102,
+        "window_means": {
+          "objects": 1566,
+          "active": 1095.8666666666666,
+          "manifolds": 4008.4,
+          "nonempty": 2772.9,
+          "points": 2774.85,
+          "awake_points": 2705.0833333333335,
+          "mesh_points": 0
+        },
+        "reported_points": 2585,
+        "motion_hash": "15751424157039790016",
+        "contact_hash": "676548707772928098"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1091,
+          "moving_xz": 710,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:224": 61,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:2080": 218,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 129,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 420,
+          "objects": 1566,
+          "active": 1091,
+          "manifolds": 3992,
+          "nonempty": 2766,
+          "points": 2767,
+          "awake_points": 2693,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1091,
+        "final_active": 1091,
+        "window_means": {
+          "objects": 1566,
+          "active": 1094.2166666666667,
+          "manifolds": 3981.016666666667,
+          "nonempty": 2756.15,
+          "points": 2757.65,
+          "awake_points": 2686.016666666667,
+          "mesh_points": 0
+        },
+        "reported_points": 2543,
+        "motion_hash": "4152489273554085256",
+        "contact_hash": "8350103615911271896"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1165,
+          "awake": 1104,
+          "moving_xz": 733,
+          "capsule": 1515,
+          "sphere": 2
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:224": 53,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:2080": 226,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 129,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 480,
+          "objects": 1566,
+          "active": 1104,
+          "manifolds": 3991,
+          "nonempty": 2766,
+          "points": 2767,
+          "awake_points": 2705,
+          "mesh_points": 0
+        },
+        "imported": 1518,
+        "initial_active": 1104,
+        "final_active": 1104,
+        "window_means": {
+          "objects": 1565.9333333333334,
+          "active": 1097.95,
+          "manifolds": 3973.95,
+          "nonempty": 2762.5666666666666,
+          "points": 2764.1,
+          "awake_points": 2695.9333333333334,
+          "mesh_points": 0
+        },
+        "reported_points": 2578,
+        "motion_hash": "14528832495185129150",
+        "contact_hash": "6613909881488205774"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 48,
+          "dynamic": 1164,
+          "awake": 1096,
+          "moving_xz": 710,
+          "capsule": 1515,
+          "sphere": 1
+        },
+        "filters": {
+          "32:65535": 1,
+          "2048:224": 56,
+          "8192:1280": 127,
+          "512:17664": 223,
+          "2048:2080": 223,
+          "1024:26336": 755,
+          "256:8928": 1,
+          "512:0": 2,
+          "2048:32": 129
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:0.5:1:1": 503,
+          "capsule:0.1:1:1.1:0": 127,
+          "capsule:0.5:1:1.5:0": 138,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 17,
+          "sphere:0.5:0:0.5:1": 1,
+          "capsule:1:1:2:0": 60,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:0.02": 313,
+          "capsule:0.8:1:1.8:0": 10,
+          "capsule:0.5:0.5:1:0.1": 345
+        },
+        "source": {
+          "frame": 540,
+          "objects": 1565,
+          "active": 1096,
+          "manifolds": 4004,
+          "nonempty": 2755,
+          "points": 2757,
+          "awake_points": 2688,
+          "mesh_points": 0
+        },
+        "imported": 1517,
+        "initial_active": 1096,
+        "final_active": 1096,
+        "window_means": {
+          "objects": 1565,
+          "active": 1095.5833333333333,
+          "manifolds": 3968.75,
+          "nonempty": 2752.4166666666665,
+          "points": 2754.0666666666666,
+          "awake_points": 2684.616666666667,
+          "mesh_points": 0
+        },
+        "reported_points": 2538,
+        "motion_hash": "230952683973384499",
+        "contact_hash": "17664470974747519183"
+      }
+    ],
+    "point_delta_fraction": -0.05079652425778425
+  },
+  "1060": {
+    "source": {
+      "world_seed": 123456,
+      "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+      "module_sha256": "2649bfeadba24b92663bbc4312c20dd373b71b05b8af2e1794c98c1d2def0da0",
+      "origin": [
+        -16.0,
+        -16.0
+      ],
+      "warmup_ticks": 60,
+      "progress_ticks": 150,
+      "substeps": 300,
+      "active_mean": 580.83,
+      "manifolds_mean": 2313.5,
+      "solver_iterations": 4,
+      "world_constraints": 0,
+      "world_dynamic_bodies": 836,
+      "world_active_bodies": 111,
+      "check_start": {
+        "alive": 1060,
+        "missing": 0,
+        "lit": 60,
+        "on": 40,
+        "frozen": 0,
+        "phase": "day"
+      },
+      "check_end": {
+        "alive": 1060,
+        "missing": 0,
+        "lit": 0,
+        "on": 40,
+        "frozen": 757,
+        "phase": "day"
+      },
+      "process_exit_code": -9
+    },
+    "snapshots": [
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 43,
+          "capsule": 1299,
+          "dynamic": 954,
+          "awake": 942,
+          "moving_xz": 515,
+          "sphere": 9
+        },
+        "filters": {
+          "32:65535": 1,
+          "512:17664": 250,
+          "1024:26336": 525,
+          "256:8928": 9,
+          "8192:1280": 104,
+          "2048:2080": 150,
+          "2048:32": 150,
+          "1024:32": 120
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:1:1.5:0": 89,
+          "capsule:0.75:1:1.75:0": 40,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 61,
+          "sphere:0.5:0:0.5:1": 9,
+          "capsule:0.1:1:1.1:0": 104,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:1": 423,
+          "capsule:0.5:0.5:1:0.02": 160,
+          "capsule:0.5:0.5:1:0.1": 240,
+          "capsule:0.3:1:1.3:0": 60,
+          "capsule:0.2:0.1:0.3:1": 120
+        },
+        "source": {
+          "frame": 0,
+          "objects": 1352,
+          "active": 942,
+          "manifolds": 2149,
+          "nonempty": 1319,
+          "points": 1319,
+          "awake_points": 1307,
+          "mesh_points": 0
+        },
+        "imported": 1309,
+        "initial_active": 942,
+        "final_active": 942,
+        "window_means": {
+          "objects": 1403.9333333333334,
+          "active": 874.6166666666667,
+          "manifolds": 2212.1,
+          "nonempty": 1306.6,
+          "points": 1306.6,
+          "awake_points": 1166.25,
+          "mesh_points": 0
+        },
+        "reported_points": 1244,
+        "motion_hash": "16429730025587229721",
+        "contact_hash": "2137141503670820415"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 43,
+          "capsule": 1379,
+          "dynamic": 1034,
+          "awake": 921,
+          "moving_xz": 318,
+          "sphere": 9
+        },
+        "filters": {
+          "32:65535": 1,
+          "512:17664": 250,
+          "1024:26336": 525,
+          "256:8928": 9,
+          "8192:1280": 104,
+          "2048:224": 211,
+          "2048:2080": 36,
+          "1024:32": 200,
+          "2048:32": 53
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:1:1.5:0": 89,
+          "capsule:0.75:1:1.75:0": 40,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 61,
+          "sphere:0.5:0:0.5:1": 9,
+          "capsule:0.1:1:1.1:0": 104,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:1": 423,
+          "capsule:0.5:0.5:1:0.02": 160,
+          "capsule:0.5:0.5:1:0.1": 240,
+          "capsule:0.2:0.1:0.3:1": 200,
+          "capsule:0.3:1:1.3:0": 60
+        },
+        "source": {
+          "frame": 60,
+          "objects": 1432,
+          "active": 921,
+          "manifolds": 2419,
+          "nonempty": 1302,
+          "points": 1302,
+          "awake_points": 1180,
+          "mesh_points": 0
+        },
+        "imported": 1389,
+        "initial_active": 921,
+        "final_active": 921,
+        "window_means": {
+          "objects": 1434.75,
+          "active": 934.2666666666667,
+          "manifolds": 2447.35,
+          "nonempty": 1301.1333333333334,
+          "points": 1301.1333333333334,
+          "awake_points": 1188,
+          "mesh_points": 0
+        },
+        "reported_points": 1115,
+        "motion_hash": "2377527661640171991",
+        "contact_hash": "8556430579397269012"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 43,
+          "capsule": 1352,
+          "dynamic": 1007,
+          "awake": 883,
+          "moving_xz": 257,
+          "sphere": 9
+        },
+        "filters": {
+          "32:65535": 1,
+          "512:17664": 250,
+          "1024:26336": 525,
+          "256:8928": 9,
+          "8192:1280": 104,
+          "2048:224": 249,
+          "2048:2080": 21,
+          "1024:32": 173,
+          "2048:32": 30
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:1:1.5:0": 89,
+          "capsule:0.75:1:1.75:0": 40,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 61,
+          "sphere:0.5:0:0.5:1": 9,
+          "capsule:0.1:1:1.1:0": 104,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:1": 423,
+          "capsule:0.5:0.5:1:0.02": 160,
+          "capsule:0.5:0.5:1:0.1": 240,
+          "capsule:0.2:0.1:0.3:1": 173,
+          "capsule:0.3:1:1.3:0": 60
+        },
+        "source": {
+          "frame": 120,
+          "objects": 1405,
+          "active": 883,
+          "manifolds": 2424,
+          "nonempty": 1299,
+          "points": 1299,
+          "awake_points": 1159,
+          "mesh_points": 0
+        },
+        "imported": 1362,
+        "initial_active": 883,
+        "final_active": 883,
+        "window_means": {
+          "objects": 1340.85,
+          "active": 774.3166666666667,
+          "manifolds": 2364.55,
+          "nonempty": 1299.95,
+          "points": 1299.95,
+          "awake_points": 1082.3166666666666,
+          "mesh_points": 0
+        },
+        "reported_points": 1090,
+        "motion_hash": "7040886199827093728",
+        "contact_hash": "11999867050295678103"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 45,
+          "capsule": 1198,
+          "dynamic": 854,
+          "awake": 309,
+          "moving_xz": 69,
+          "sphere": 10
+        },
+        "filters": {
+          "32:65535": 1,
+          "512:17664": 250,
+          "1024:26336": 525,
+          "256:8928": 9,
+          "8192:1280": 104,
+          "2048:224": 265,
+          "2048:2080": 14,
+          "1024:32": 19,
+          "2048:32": 21,
+          "1024:224": 1
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:1:1.5:0": 89,
+          "capsule:0.75:1:1.75:0": 40,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 61,
+          "sphere:0.5:0:0.5:1": 9,
+          "capsule:0.1:1:1.1:0": 104,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:1": 423,
+          "capsule:0.5:0.5:1:0.02": 160,
+          "capsule:0.5:0.5:1:0.1": 240,
+          "capsule:0.2:0.1:0.3:1": 19,
+          "capsule:0.3:1:1.3:0": 60,
+          "sphere:1:0:1:1": 1
+        },
+        "source": {
+          "frame": 180,
+          "objects": 1254,
+          "active": 309,
+          "manifolds": 2287,
+          "nonempty": 1296,
+          "points": 1296,
+          "awake_points": 450,
+          "mesh_points": 0
+        },
+        "imported": 1209,
+        "initial_active": 309,
+        "final_active": 309,
+        "window_means": {
+          "objects": 1239.2833333333333,
+          "active": 190.21666666666667,
+          "manifolds": 2273.8,
+          "nonempty": 1297.75,
+          "points": 1297.75,
+          "awake_points": 238.01666666666668,
+          "mesh_points": 0
+        },
+        "reported_points": 424,
+        "motion_hash": "15374832191346762516",
+        "contact_hash": "9500360101179778766"
+      },
+      {
+        "counts": {
+          "plane": 1,
+          "mesh": 45,
+          "capsule": 1180,
+          "dynamic": 836,
+          "awake": 150,
+          "moving_xz": 31,
+          "sphere": 10
+        },
+        "filters": {
+          "32:65535": 1,
+          "512:17664": 250,
+          "1024:26336": 525,
+          "256:8928": 9,
+          "8192:1280": 104,
+          "2048:224": 266,
+          "2048:2080": 13,
+          "1024:224": 1,
+          "2048:32": 22
+        },
+        "shapes": {
+          "plane:0:1:0:0": 1,
+          "capsule:0.5:1:1.5:0": 89,
+          "capsule:0.75:1:1.75:0": 40,
+          "capsule:0.5:0.5:1:0.013333": 1,
+          "capsule:0.25:1:1.25:0": 61,
+          "sphere:0.5:0:0.5:1": 9,
+          "capsule:0.1:1:1.1:0": 104,
+          "capsule:0.5:0.5:1:0.01": 1,
+          "capsule:0.5:0.5:1:1": 424,
+          "capsule:0.5:0.5:1:0.02": 160,
+          "capsule:0.5:0.5:1:0.1": 240,
+          "sphere:1:0:1:1": 1,
+          "capsule:0.3:1:1.3:0": 60
+        },
+        "source": {
+          "frame": 240,
+          "objects": 1236,
+          "active": 150,
+          "manifolds": 2270,
+          "nonempty": 1297,
+          "points": 1297,
+          "awake_points": 177,
+          "mesh_points": 0
+        },
+        "imported": 1191,
+        "initial_active": 150,
+        "final_active": 150,
+        "window_means": {
+          "objects": 1236,
+          "active": 130.73333333333332,
+          "manifolds": 2269.7,
+          "nonempty": 1297.0166666666667,
+          "points": 1297.0166666666667,
+          "awake_points": 151.66666666666666,
+          "mesh_points": 0
+        },
+        "reported_points": 174,
+        "motion_hash": "1068651288518194622",
+        "contact_hash": "7416939089922841366"
+      }
+    ],
+    "point_delta_fraction": -0.052890241048443754
+  }
+}

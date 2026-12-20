@@ -1,0 +1,95 @@
+{
+  "1504": {
+    "source": {
+      "module_sha256": "acc1e56ebe88d62fe27dcb7ce37da317ac971bc3a85747adf32b1a33bd1b27b8",
+      "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+      "warmup_ticks": 180,
+      "progress_ticks": 300,
+      "check_end_alive": 1504,
+      "process_exit_code": -9
+    },
+    "log_sha256": "47fc9c9684577582cfb64befefd1c717c01149cb836a04d907cb762576ee004c",
+    "steps": 600,
+    "calls": 392,
+    "bodies": [
+      1516,
+      1520
+    ],
+    "meshes": [
+      48
+    ],
+    "writes": 699174,
+    "removed": 373,
+    "velocities": 158161,
+    "contacts": 1576720,
+    "max_speed": 70.8083191
+  },
+  "1060": {
+    "source": {
+      "module_sha256": "acc1e56ebe88d62fe27dcb7ce37da317ac971bc3a85747adf32b1a33bd1b27b8",
+      "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+      "warmup_ticks": 60,
+      "progress_ticks": 150,
+      "check_end_alive": 1060,
+      "process_exit_code": -9
+    },
+    "log_sha256": "6bee0453cdb82297098511a3439948a1404f483832a6e665fc151186fa77769e",
+    "steps": 300,
+    "calls": 251,
+    "bodies": [
+      1190,
+      1430
+    ],
+    "meshes": [
+      43,
+      44
+    ],
+    "writes": 281928,
+    "removed": 667,
+    "velocities": 24721,
+    "contacts": 120637,
+    "max_speed": 21.5280724
+  },
+  "audit": {
+    "1504": {
+      "steps": 600,
+      "constraints": [
+        [
+          0,
+          0
+        ]
+      ],
+      "mesh_points": 0,
+      "module_sha256": "d26fa858a32947a3b3e1a06e79b20c602ba393ba1afdd11d2817486ff74488ec",
+      "log_sha256": "6bc06b195f70bd45fc5100f9e114a832fa4a928879caa9ef351c84f15bca3155"
+    },
+    "1060": {
+      "steps": 301,
+      "constraints": [
+        [
+          0,
+          0
+        ]
+      ],
+      "mesh_points": 0,
+      "module_sha256": "d26fa858a32947a3b3e1a06e79b20c602ba393ba1afdd11d2817486ff74488ec",
+      "log_sha256": "2c82435433a433e5fcce7507f99a3d1c87248348a297f8babed16fd2eb09836a"
+    },
+    "8": {
+      "steps": 240,
+      "constraints": [
+        [
+          0,
+          32
+        ],
+        [
+          42,
+          0
+        ]
+      ],
+      "mesh_points": 168,
+      "module_sha256": "3f4a6a00239983770fef79b982d9321b0fabf9cf77f416112f9c2fe105eb9365",
+      "log_sha256": "1b01807f40dbe9b95bc694fb695b28bf7fe23fd00f5491fa6311247e2f435955"
+    }
+  }
+}

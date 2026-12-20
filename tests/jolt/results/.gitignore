@@ -1,0 +1,11 @@
+# Derived benchmark output. Keep replay fixtures and human-readable reports.
+*/steps.zip
+/summary.json
+*/manifest.json
+/pipeline/summary.json
+/adaptive/summary.json
+/scaling/summary.json
+/workloads/summary.json
+/trace/summary.json
+# Interrupted local run; the completed comparison is in RUNTIME_WALL_RESTORED.md.
+/soak/RUNTIME_WALL.md

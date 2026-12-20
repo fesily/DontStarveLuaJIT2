@@ -1,0 +1,238 @@
+{
+  "1504": {
+    "pairs": [
+      {
+        "jolt": {
+          "step_us_per_substep": 2504.798333333333,
+          "server_tps": 27.605728,
+          "cpu_ms_per_tick": 53.004528,
+          "wall_s": 10.890693,
+          "module_sha256": "bb1510e33df4c9df0d5950f1650d8f64b7ad9ec5d2f394061bc62e74b705528c",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 452,
+          "substeps": 600,
+          "step_us_total": 1502879,
+          "wall_p99_ms": 62.234402,
+          "wall_max_ms": 246.927261,
+          "wall_over_100ms": 3,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "context": "3",
+          "notifications": 1734805,
+          "peak_since_creation": 57403,
+          "log_sha256": "0ddff216952e5afa04fcb14f0a66836256ad77bb7d63fe49278091e6520e47ec",
+          "folder": "1504-jolt-0"
+        },
+        "stock": {
+          "step_us_per_substep": 6930.001666666667,
+          "server_tps": 21.966565,
+          "cpu_ms_per_tick": 56.186013,
+          "wall_s": 13.671928,
+          "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 302,
+          "substeps": 600,
+          "step_us_total": 4158001,
+          "wall_p99_ms": 267.888069,
+          "wall_max_ms": 275.710344,
+          "wall_over_100ms": 7,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "log_sha256": "2300ab8820261c39d22e2519bcfe226c2c2e750d88a3feb56cb9489d954644c1",
+          "folder": "1504-stock-0"
+        }
+      },
+      {
+        "stock": {
+          "step_us_per_substep": 6866.6,
+          "server_tps": 21.540799,
+          "cpu_ms_per_tick": 57.264047,
+          "wall_s": 13.911285,
+          "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 300,
+          "substeps": 600,
+          "step_us_total": 4119960,
+          "wall_p99_ms": 267.836094,
+          "wall_max_ms": 286.438942,
+          "wall_over_100ms": 7,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "log_sha256": "9939a7d5bfe278d4ac46cd4fab25518d9bdf6fb3e867a92edc36c73dfd0ba7ed",
+          "folder": "1504-stock-1"
+        },
+        "jolt": {
+          "step_us_per_substep": 2515.8785357737106,
+          "server_tps": 27.131341,
+          "cpu_ms_per_tick": 53.80401,
+          "wall_s": 11.066774,
+          "module_sha256": "bb1510e33df4c9df0d5950f1650d8f64b7ad9ec5d2f394061bc62e74b705528c",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 413,
+          "substeps": 601,
+          "step_us_total": 1512043,
+          "wall_p99_ms": 58.312893,
+          "wall_max_ms": 261.850357,
+          "wall_over_100ms": 3,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "context": "3",
+          "notifications": 1730030,
+          "peak_since_creation": 57409,
+          "log_sha256": "7a38ea06f0045de791bbf34cda3633fc49673355229e2ee5f03d854dee8e9eb7",
+          "folder": "1504-jolt-1"
+        }
+      }
+    ],
+    "paired_percent": {
+      "step_us_per_substep": [
+        -63.855732598428915,
+        -63.36063647549427
+      ],
+      "server_tps": [
+        25.671574049014943,
+        25.953271278377365
+      ],
+      "cpu_ms_per_tick": [
+        -5.662414594180232,
+        -6.042250209804411
+      ],
+      "wall_s": [
+        -20.342668568763667,
+        -20.447507185712887
+      ]
+    },
+    "median_percent": {
+      "step_us_per_substep": -63.60818453696159,
+      "server_tps": 25.812422663696154,
+      "cpu_ms_per_tick": -5.852332401992322,
+      "wall_s": -20.395087877238275
+    }
+  },
+  "1060": {
+    "pairs": [
+      {
+        "jolt": {
+          "step_us_per_substep": 1061.7866666666666,
+          "server_tps": 29.849224,
+          "cpu_ms_per_tick": 29.638101,
+          "wall_s": 5.024477,
+          "module_sha256": "bb1510e33df4c9df0d5950f1650d8f64b7ad9ec5d2f394061bc62e74b705528c",
+          "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+          "world_seed": 123456,
+          "step_calls": 263,
+          "substeps": 300,
+          "step_us_total": 318536,
+          "wall_p99_ms": 38.757563,
+          "wall_max_ms": 59.071422,
+          "wall_over_100ms": 0,
+          "process_exit_code": -9,
+          "check_end_alive": 1060,
+          "progress_ticks": 150,
+          "context": "3",
+          "notifications": 103508,
+          "peak_since_creation": 40863,
+          "log_sha256": "e8c90380eddc71838166569811141aac138aa6aa67608e6d427d0de616f1afda",
+          "folder": "1060-jolt-0"
+        },
+        "stock": {
+          "step_us_per_substep": 2428.2033333333334,
+          "server_tps": 29.737168,
+          "cpu_ms_per_tick": 31.37957,
+          "wall_s": 5.043151,
+          "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+          "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+          "world_seed": 123456,
+          "step_calls": 259,
+          "substeps": 300,
+          "step_us_total": 728461,
+          "wall_p99_ms": 44.649988,
+          "wall_max_ms": 78.418195,
+          "wall_over_100ms": 0,
+          "process_exit_code": -9,
+          "check_end_alive": 1060,
+          "progress_ticks": 150,
+          "log_sha256": "0e153d66f68fbf08213fb9e17bf4bbefd89a99eda7b530ae8b6f72c1d15ad61a",
+          "folder": "1060-stock-0"
+        }
+      },
+      {
+        "stock": {
+          "step_us_per_substep": 2545.6466666666665,
+          "server_tps": 28.893844,
+          "cpu_ms_per_tick": 33.619993,
+          "wall_s": 5.181731,
+          "module_sha256": "62d40ee2b6b7268559eb43fa20421ea5e66f0b426e883f6b7f681ef491363e8c",
+          "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+          "world_seed": 123456,
+          "step_calls": 264,
+          "substeps": 300,
+          "step_us_total": 763694,
+          "wall_p99_ms": 35.494328,
+          "wall_max_ms": 222.542003,
+          "wall_over_100ms": 1,
+          "process_exit_code": -9,
+          "check_end_alive": 1060,
+          "progress_ticks": 150,
+          "log_sha256": "d641de03e96ca949082ead287dc69eabcc36dcc5cb6a1e3b5c6c89b9338c0685",
+          "folder": "1060-stock-1"
+        },
+        "jolt": {
+          "step_us_per_substep": 1114.7233333333334,
+          "server_tps": 28.863603,
+          "cpu_ms_per_tick": 30.946216,
+          "wall_s": 5.165466,
+          "module_sha256": "bb1510e33df4c9df0d5950f1650d8f64b7ad9ec5d2f394061bc62e74b705528c",
+          "snapshot_sha256": "356cce5c7c98d11f15605bd47d0108e353998fd9da84345459a7e6708aebdae2",
+          "world_seed": 123456,
+          "step_calls": 255,
+          "substeps": 300,
+          "step_us_total": 334417,
+          "wall_p99_ms": 40.709496,
+          "wall_max_ms": 216.403604,
+          "wall_over_100ms": 1,
+          "process_exit_code": -9,
+          "check_end_alive": 1060,
+          "progress_ticks": 150,
+          "context": "3",
+          "notifications": 118942,
+          "peak_since_creation": 31010,
+          "log_sha256": "6668d6aba9c504aebb560785f25519cafcb7586b2ba923172c07e3cd3b5df07f",
+          "folder": "1060-jolt-1"
+        }
+      }
+    ],
+    "paired_percent": {
+      "step_us_per_substep": [
+        -56.2727448689772,
+        -56.21060267594089
+      ],
+      "server_tps": [
+        0.3768213570303658,
+        -0.10466243259290575
+      ],
+      "cpu_ms_per_tick": [
+        -5.54969045146253,
+        -7.952937408404582
+      ],
+      "wall_s": [
+        -0.3702843718143667,
+        -0.3138912459948129
+      ]
+    },
+    "median_percent": {
+      "step_us_per_substep": -56.241673772459045,
+      "server_tps": 0.13607946221873002,
+      "cpu_ms_per_tick": -6.751313929933556,
+      "wall_s": -0.3420878089045898
+    }
+  }
+}

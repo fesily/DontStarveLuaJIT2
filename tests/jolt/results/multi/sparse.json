@@ -1,0 +1,130 @@
+{
+  "1504": {
+    "pairs": [
+      {
+        "sparse": {
+          "step_us_per_substep": 2551.4023372287147,
+          "server_tps": 27.401137,
+          "cpu_ms_per_tick": 54.822956,
+          "wall_s": 10.922502,
+          "module_sha256": "148802ac930afe1f03a8db39e94227650874ca5c2c2f6115370a6e9c7b857717",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 417,
+          "substeps": 599,
+          "step_us_total": 1528290,
+          "wall_p99_ms": 54.698944,
+          "wall_max_ms": 271.424294,
+          "wall_over_100ms": 3,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "context": "3",
+          "notifications": 0,
+          "peak_since_creation": 344,
+          "physical_points": 1705896,
+          "filtered_percent": 100.0,
+          "log_sha256": "d729d32dedb8b08405fd843270c5985ba1796a6644b3af41bcf1c4f16ec18ddc",
+          "folder": "1504-sparse-0"
+        },
+        "full": {
+          "step_us_per_substep": 2411.46,
+          "server_tps": 27.568951,
+          "cpu_ms_per_tick": 52.998712,
+          "wall_s": 10.881466,
+          "module_sha256": "0e2e0107d5dd82c1fff68c0862751c6661e8a925e75c1a38cc0eb9ba5f6c62c5",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 448,
+          "substeps": 600,
+          "step_us_total": 1446876,
+          "wall_p99_ms": 58.161259,
+          "wall_max_ms": 248.442173,
+          "wall_over_100ms": 3,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "context": "3",
+          "notifications": 1707254,
+          "peak_since_creation": 57408,
+          "log_sha256": "3ce227ee7e47e746bdfff94ad7afda705a7ee49b4565ac78be872c473fd1546d",
+          "folder": "1504-full-0"
+        }
+      },
+      {
+        "full": {
+          "step_us_per_substep": 2609.9849749582636,
+          "server_tps": 26.885284,
+          "cpu_ms_per_tick": 54.293443,
+          "wall_s": 11.115598,
+          "module_sha256": "0e2e0107d5dd82c1fff68c0862751c6661e8a925e75c1a38cc0eb9ba5f6c62c5",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 435,
+          "substeps": 599,
+          "step_us_total": 1563381,
+          "wall_p99_ms": 61.984539,
+          "wall_max_ms": 267.55929,
+          "wall_over_100ms": 4,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "context": "3",
+          "notifications": 1719473,
+          "peak_since_creation": 57429,
+          "log_sha256": "07fdf3d19ae6e504ab1cc84b35139dc70fc8f3f7eed2c76595db186243ebf921",
+          "folder": "1504-full-1"
+        },
+        "sparse": {
+          "step_us_per_substep": 2587.9866666666667,
+          "server_tps": 27.171303,
+          "cpu_ms_per_tick": 55.646205,
+          "wall_s": 11.002539,
+          "module_sha256": "148802ac930afe1f03a8db39e94227650874ca5c2c2f6115370a6e9c7b857717",
+          "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+          "world_seed": 123456,
+          "step_calls": 412,
+          "substeps": 600,
+          "step_us_total": 1552792,
+          "wall_p99_ms": 54.643512,
+          "wall_max_ms": 260.362387,
+          "wall_over_100ms": 3,
+          "process_exit_code": -9,
+          "check_end_alive": 1504,
+          "progress_ticks": 300,
+          "context": "3",
+          "notifications": 0,
+          "peak_since_creation": 344,
+          "physical_points": 1725604,
+          "filtered_percent": 100.0,
+          "log_sha256": "2733365121f229852597faf6253ea83a6d102f0cc29d0dd127d621ad6925831e",
+          "folder": "1504-sparse-1"
+        }
+      }
+    ],
+    "paired_percent": {
+      "step_us_per_substep": [
+        5.803220340736104,
+        -0.8428519130440071
+      ],
+      "server_tps": [
+        -0.6087065119017354,
+        1.0638496509838058
+      ],
+      "cpu_ms_per_tick": [
+        3.442053459714267,
+        2.491575271805835
+      ],
+      "wall_s": [
+        0.37711830372855193,
+        -1.0171202664939871
+      ]
+    },
+    "median_percent": {
+      "step_us_per_substep": 2.4801842138460484,
+      "server_tps": 0.2275715695410352,
+      "cpu_ms_per_tick": 2.966814365760051,
+      "wall_s": -0.3200009813827176
+    }
+  }
+}

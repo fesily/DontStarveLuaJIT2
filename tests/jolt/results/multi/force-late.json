@@ -1,0 +1,86 @@
+{
+  "step_us_per_substep": 2696.2645590682196,
+  "server_tps": 27.46897,
+  "cpu_ms_per_tick": 53.162,
+  "wall_s": 10.931482,
+  "module_sha256": "f0a8da1ac6fb2bd2cac537c3266070c57bb90cd0c771c049d2b8c0474d8a33d7",
+  "snapshot_sha256": "ae1bbb29f98477b9591efef2755ae344a73341a795ece2cedd449a1f684070e5",
+  "world_seed": 123456,
+  "step_calls": 425,
+  "substeps": 601,
+  "step_us_total": 1620455,
+  "wall_p99_ms": 60.3894,
+  "wall_max_ms": 267.817497,
+  "wall_over_100ms": 3,
+  "process_exit_code": -9,
+  "check_end_alive": 1504,
+  "progress_ticks": 300,
+  "context": "3",
+  "notifications": 222618,
+  "peak_since_creation": 768,
+  "force_commands": 51,
+  "physical_points": 1736075,
+  "filtered_percent": 87.17693648027878,
+  "registered": 64,
+  "lua_calls": 195357,
+  "log_sha256": "a457534aa10a0e627f5f3925ef154f252f12a9d6549a89c4f0c7469c8975b52f",
+  "folder": "jolt-force-run-v1",
+  "host_sha256": "3629fa5adb2792f94c547fb0ca7546858a9dcea4ff5dc569b5d896f7a2a6856b",
+  "pairs": [
+    [
+      1,
+      0,
+      0,
+      0
+    ],
+    [
+      2,
+      41,
+      0,
+      0
+    ],
+    [
+      3,
+      0,
+      40,
+      0
+    ],
+    [
+      4,
+      39,
+      39,
+      0
+    ],
+    [
+      5,
+      0,
+      0,
+      0
+    ],
+    [
+      6,
+      41,
+      0,
+      0
+    ],
+    [
+      7,
+      0,
+      0,
+      40
+    ],
+    [
+      8,
+      0,
+      0,
+      0
+    ]
+  ],
+  "mutation": {
+    "before": 0,
+    "after": 1,
+    "still_valid": false
+  },
+  "registrations": 50,
+  "received": 134
+}
