@@ -48,8 +48,8 @@ namespace native_sdk {
             LinkNames result;
             for (const auto &[key, offset]: offsets) {
                 const auto cursor = clang_getCursor(unit, clang_getLocationForOffset(unit, file, offset));
-                if (cursor.kind != CXCursor_FunctionDecl && cursor.kind != CXCursor_CXXMethod)
-                    throw std::runtime_error("no function declaration for " + key);
+                if (cursor.kind != CXCursor_FunctionDecl && cursor.kind != CXCursor_CXXMethod && cursor.kind != CXCursor_VarDecl)
+                    throw std::runtime_error("no import declaration for " + key);
                 result.emplace(key, mangling(cursor));
             }
             return result;

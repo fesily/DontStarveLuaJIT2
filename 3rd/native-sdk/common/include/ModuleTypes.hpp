@@ -57,6 +57,7 @@ namespace native_sdk {
         std::set<std::string> ids;
         std::map<std::string, std::string, std::less<>> owners;
         std::vector<Recognizer> reserved;
+        std::set<std::string, std::less<>> globals;
 
         // Keep unknown versions for rejection. Only exact entries establish ownership.
         bool recognizes(std::string_view name) const {

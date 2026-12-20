@@ -51,6 +51,30 @@ static void native_targets() {
     expect(ModuleArch::Arm64, {Resolver{"find"}, {}}, std::nullopt);
     backend.native.supports_call = [](const Signature &) { return false; };
     expect(ModuleArch::X64, {Resolver{"find"}, {}}, std::nullopt);
+
+    ContractCatalog data(PluginFormat::Elf, ModuleArch::Arm64);
+    data.add("Data", digest, {{"value", {{Kind::Global, "int", {}}, {{"mock", 12}}, {}, "value", {}, false, 4, 4}}});
+    backend.inspect = [&](const auto &, const auto *) {
+        auto facts = fixture_image(PluginFormat::Elf, ModuleArch::Arm64, "consumer", "Data", digest);
+        facts.symbols.imports.insert("value");
+        return facts;
+    };
+    backend.native.readable = {{12, 16}};
+    try {
+        ModuleRuntime unsupported(data, options, backend);
+        check(false);
+    } catch (const std::invalid_argument &error) {
+        check(std::string_view(error.what()).starts_with("unsupported backend binding"));
+    }
+    backend.bindings.insert(BindingCapability::Data);
+    ModuleRuntime runtime(data, options, backend);
+    const auto &edge = runtime.plan().links().modules.at(0).imports.at("value");
+    check(edge.kind == Kind::Global && std::get<NativeTarget>(edge.target).image_offset == 12);
+    backend.native.readable = {{12, 15}};
+    check(ModuleRuntime(data, options, backend).excluded().contains("consumer"));
+    backend.native.readable = {{0, 16}};
+    data.table.at("value").bindings["mock"] = 11;
+    check(ModuleRuntime(data, options, backend).excluded().contains("consumer"));
 }
 
 int main() {

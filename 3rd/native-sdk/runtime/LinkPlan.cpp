@@ -37,7 +37,7 @@ namespace native_sdk {
                 const auto it = bindings.required.find(key);
                 if (it == bindings.required.end()) throw std::invalid_argument("missing required binding: " + key);
                 const auto &row = it->second;
-                if (row.link_name.empty() || !module.imports.emplace(row.link_name, LinkEdge{key, target_for(key, row)}).second)
+                if (row.link_name.empty() || !module.imports.emplace(row.link_name, LinkEdge{key, target_for(key, row), row.kind}).second)
                     throw std::invalid_argument("invalid import for " + id + ": " + key);
                 used.insert(key);
             }

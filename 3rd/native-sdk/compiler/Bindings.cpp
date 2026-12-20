@@ -38,7 +38,7 @@ namespace native_sdk {
         struct begin_rule : TAO_PEGTL_KEYWORD("bind") {};
         struct custom : call<TAO_PEGTL_KEYWORD("custom"), success> {};
         struct locator : seq<origin, skip, star<if_must<one<'.'>, skip, operation, skip>>> {};
-        struct statement : must<begin_rule, skip, target, skip, arguments, skip, opt<qualifier>, skip, one<'='>, skip,
+        struct statement : must<begin_rule, skip, target, skip, opt<arguments, skip, opt<qualifier>, skip>, one<'='>, skip,
                                 sor<custom, locator>, skip, one<';'>> {};
         struct grammar : seq<skip, until<eof, statement, skip>> {};
 
@@ -56,7 +56,7 @@ namespace native_sdk {
         struct action<begin_rule> {
             static void apply(const auto &in, State &state) {
                 state.decl = {};
-                state.decl.kind = Kind::Function;
+                state.decl.kind = Kind::Global;
                 auto &rule = state.rules.emplace_back();
                 rule.platform = state.platform;
                 rule.source = in.position().source;
@@ -71,6 +71,7 @@ namespace native_sdk {
         struct action<arguments> {
             static void apply(const auto &in, State &state) {
                 // Reuse Broma's type grammar for nested templates and optional parameter names.
+                state.decl.kind = Kind::Function;
                 auto parsed = broma::parse_string("void sdk_target" + in.string() + ";");
                 if (parsed.isErr()) throw parse_error("invalid parameter list", in.position());
                 const auto &proto = parsed.unwrap().functions.at(0).prototype;

@@ -11,7 +11,7 @@
 #include <fstream>
 
 namespace {
-    alignas(8) std::uint8_t game[256]{};
+    alignas(8) std::uint8_t game[0x80000]{};
     alignas(8) std::uint8_t consumer[1024 * 1024]{};
     void *target = game + 64;
     bool protected_slot = false;
@@ -19,13 +19,14 @@ namespace {
 
 namespace android_sdk {
     ResidentImage resident(const std::filesystem::path &path) {
-        if (path == "libDontStarve.so") return {game, sizeof(game), {{32, 128}}, {}, {}, {}};
+        if (path == "libDontStarve.so") return {game, sizeof(game), {{32, 128}}, {}, {}, {{128, sizeof(game)}}};
         ResidentImage module{consumer, sizeof(consumer), {}, {{0, sizeof(consumer)}}, {}, {{0, sizeof(consumer)}}};
         if (protected_slot) module.relro = module.writable;
         return module;
     }
 
     void *game_symbol(const char *name) {
+        if (std::strcmp(name, "_ZTV13cConsoleInput") == 0) return game + 128;
         if (std::strcmp(name, "_ZN11cCameraInfo10SetMaxDistEf") == 0) return game + 96;
         return std::strcmp(name, "_ZN11btRigidBody10setDampingEff") == 0 ? target : nullptr;
     }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "BindingTypes.hpp"
+
 #include <cstddef>
 #include <map>
 #include <set>
@@ -23,6 +25,7 @@ namespace native_sdk {
     struct LinkEdge {
         std::string key;
         std::variant<NativeTarget, ExportTarget, HostTarget> target;
+        Kind kind = Kind::Function;
     };
 
     struct ModuleLinks {

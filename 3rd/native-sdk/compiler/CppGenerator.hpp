@@ -5,7 +5,8 @@
 namespace native_sdk {
     enum class CallForm { Free,
                           Static,
-                          Member };
+                          Member,
+                          Data };
 
     struct ImportContract {
         std::string key;

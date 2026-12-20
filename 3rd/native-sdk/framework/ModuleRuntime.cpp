@@ -18,9 +18,18 @@ namespace native_sdk::host {
     static CheckProvider native_provider(ModuleArch arch, const NativeImage &image) {
         return [arch, &image](std::string_view, const BindingEntry &entry, const BindingState &state) {
             const auto target = state.target();
-            if (!target || !executable_target(arch, image.bytes, image.executable, *target))
-                return ProviderCheck::Incompatible;
+            if (!target) return ProviderCheck::Incompatible;
             const auto &signature = entry.signature;
+            if (signature.kind == Kind::Global) {
+                if (!entry.data_size || !entry.data_alignment || *target >= image.bytes.size() ||
+                    reinterpret_cast<std::uintptr_t>(image.bytes.data() + *target) % entry.data_alignment)
+                    return ProviderCheck::Incompatible;
+                for (auto range: image.readable)
+                    if (range.begin <= *target && *target < range.end && range.end <= image.bytes.size() &&
+                        entry.data_size <= range.end - *target) return ProviderCheck::Verified;
+                return ProviderCheck::Incompatible;
+            }
+            if (!executable_target(arch, image.bytes, image.executable, *target)) return ProviderCheck::Incompatible;
             if (signature.kind != Kind::Function || signature.is_callback || signature.variadic ||
                 signature.is_virtual || (image.supports_call && !image.supports_call(signature)))
                 return ProviderCheck::Incompatible;
@@ -88,7 +97,8 @@ namespace native_sdk::host {
                 const auto required = std::holds_alternative<NativeTarget>(edge.target) ? BindingCapability::Native
                                     : std::holds_alternative<ExportTarget>(edge.target) ? BindingCapability::Provider
                                                                                        : BindingCapability::Host;
-                if (!state.backend.bindings.contains(required))
+                if (!state.backend.bindings.contains(required) ||
+                    (edge.kind == Kind::Global && !state.backend.bindings.contains(BindingCapability::Data)))
                     throw std::invalid_argument("unsupported backend binding: " + module.consumer + ": " + name);
             }
         }

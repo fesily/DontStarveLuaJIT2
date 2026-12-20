@@ -26,6 +26,7 @@ namespace {
     void print_symbol(const std::string &key, const Symbol &symbol) {
         const auto &sig = symbol.signature;
         if (sig.kind == Kind::Record) std::cout << "class ";
+        if (sig.kind == Kind::Global) std::cout << "global ";
         if (sig.is_static) std::cout << "static ";
         if (sig.is_virtual) std::cout << "virtual ";
         if (sig.kind != Kind::Record && !sig.type.empty()) std::cout << sig.type << ' ';

@@ -21,7 +21,7 @@ Android 专用 SDK，共享 `3rd/native-sdk/` 的编译器、绑定运行时与�
 
 模板或命名空间类型（如 `KleiMath::Vector3<float>` 参数）的方法暂未纳入生成契约：当前 C++ 生成器不支持这些类型。
 
-绑定使用 `symbol("...")` 定位器。Android 的 `lookup_symbol` 返回 `libDontStarve.so` 内的相对偏移。框架对定位步骤完成后的目标统一检查可执行段和 ARM64 指令对齐。参考头注释不是实际 ELF 导出证明。
+绑定使用 `symbol("...")` 定位器。Android 的 `lookup_symbol` 返回 `libDontStarve.so` 内的相对偏移。框架对函数检查可执行段和 ARM64 指令对齐，对数据检查类型对齐和整个声明范围可读。参考头注释不是实际 ELF 导出证明。
 
 ## 使用
 
@@ -87,8 +87,17 @@ builds/sdk-android/knowledge/dst-knowledge --types --clang-android64 \
 
 原生 Provider 由框架统一提供。已发布的声明和平台绑定是调用契约，新增受支持的普通方法只需更新 DSL 并重新生成契约，Android 后端不维护白名单。当前实验契约中尚未独立核实的原型须在发布前审查，尤其是返回类型。尚未接入编译型 Provider 重绑定或动态服务访问器。
 
-消费者直接写 `body->setDamping(linear, angular)`，保留编译器生成的 SDK 强导入。框架选择原生目标后，后端在映射与初始化之间核对驻留描述符、符号表和重定位表，再把所有获准槽直接写为游戏函数地址。**不要在 ELF 构造函数中调用 SDK**。此路径依赖 Mac.apk 对未解析 PLT 的延迟报错行为，不适用于普通 Android 系统加载器。
+消费者直接写 `body->setDamping(linear, angular)`，保留编译器生成的 SDK 强导入。框架选择原生目标后，后端在映射与初始化之间核对驻留描述符、符号表和重定位表，再把所有获准槽直接写为游戏函数或数据地址。**不要在 ELF 构造函数中访问 SDK**。
 
-仅支持 `.rela.plt` 的零加数 `R_AARCH64_JUMP_SLOT`，要求 `.got.plt` 槽可写且不在 RELRO 页内；不修改页面权限。`-fno-plt`、函数地址引用和受保护的导入槽不在支持范围内。
+| SDK 声明 | 重定位 | 目标槽 |
+| --- | --- | --- |
+| 函数 | `.rela.plt` 的 `R_AARCH64_JUMP_SLOT` | `.got.plt` |
+| `global` / `vtable` | `.rela.dyn` 的 `R_AARCH64_GLOB_DAT` | `.got` |
 
-`sdk-android-native-provider` 使用[真实 ARM64 测试模块](tests/NativeConsumer.cpp)和模拟驻留镜像，同时验证 `btRigidBody::setDamping` 与 `cCameraInfo::SetMaxDist` 的解析、计划、槽写入及拒绝路径。它不执行 ARM64 代码，也不代替游戏内调用验证。`fixture_console` 仍只使用普通 ELF 导入。
+两者都要求零加数，槽可写且不在 RELRO 页内；后端不修改页面权限。`global T* p` 绑定 `&p`，不读取指针值。虚表按声明指定的起点绑定，偏移由普通定位规则表达。允许纯数据模块没有 PLT。函数地址引用和 `-fno-plt` 产生的函数 `GLOB_DAT` 不受支持。
+
+映射必须能容纳尚未解析的强导入。Mac.apk 对未解析 PLT 的延迟报错行为不能推导出对 `GLOB_DAT` 的支持。`sdk-android-data` 和 `sdk-android-mixed` 用[独立契约](tests/Data.bro)交叉编译 ARM64 模块，仅测试夹具使用 `-z norelro`。测试模拟驻留镜像，验证全局指针、虚表和混合导入的绑定，不验证 Guest 的 `dlopen`。
+
+`sdk-android-native-provider` 使用[真实 ARM64 测试模块](tests/NativeConsumer.cpp)和模拟驻留镜像，同时验证 `btRigidBody::setDamping` 与 `cCameraInfo::SetMaxDist` 的解析、计划、槽写入及拒绝路径。它不执行 ARM64 代码，也不代替游戏内调用验证。
+
+`fixture_console` 通过 SDK 导入 `cConsoleInput::vtable` 与 `g_bLuaIoOpenWriteSandboxed`。后者是 Android 2.3.1 的内部字节，使用相对虚表符号的版本专用偏移，升级游戏时须重新核对。更新契约后需同步重建 Guest Loader 和插件。

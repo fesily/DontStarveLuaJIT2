@@ -1,0 +1,101 @@
+#include "DataDigest.hpp"
+#include "DstBindings.hpp"
+#include "GumElf.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+
+using namespace native_sdk;
+using namespace native_sdk::host;
+
+namespace {
+    alignas(8) std::uint8_t game[256]{};
+    alignas(8) std::uint8_t consumer[1024 * 1024]{};
+    elf::ResidentImage owner{consumer, sizeof(consumer), {}, {{0, sizeof(consumer)}}, {}, {{0, sizeof(consumer)}}};
+
+    void *lookup(const char *symbol) {
+        const std::string_view name(symbol);
+        if (name == "tick") return game + 32;
+        if (name == "current_object") return game + 128;
+        if (name == "table") return game + 160;
+        return nullptr;
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    const bool mixed = std::string_view(argv[2]) == "mixed";
+    LoaderConfig config{{PluginFormat::Elf, ModuleArch::Arm64}, {}, {}};
+    const auto &table = generated::symbols();
+    config.catalog.add("DataSDK", DATA_DIGEST, table);
+    config.options.platform = "android64";
+    config.options.files = {argv[1]};
+    elf::configure(config, {game, sizeof(game), {{32, 64}}, {}, {}, {{128, 200}}},
+                   [](const std::filesystem::path &) { return owner; }, lookup);
+
+    std::ifstream file(argv[1], std::ios::binary);
+    elf::ModuleImage image{};
+    image.bytes.assign(std::istreambuf_iterator<char>(file), {});
+    elf::inspect(image, config.catalog.symbols);
+    if (image.slots.size() != (mixed ? 3 : 2)) return 2;
+    auto slot = [&](const char *key) {
+        return image.slots.at(table.at(key).link_name).at(0);
+    };
+    const auto current = slot("current");
+    const auto vtable = slot("Simulation::vtable");
+    auto mismatch = config.catalog.symbols;
+    mismatch.globals.erase(table.at("current").link_name);
+    try {
+        elf::ModuleImage bad{};
+        bad.bytes = image.bytes;
+        elf::inspect(bad, mismatch);
+        return 10;
+    } catch (const std::runtime_error &) {}
+    const auto rela = std::find_if(image.identity.begin(), image.identity.end(),
+                                   [](const auto &s) { return s.name == ".rela.dyn"; });
+    if (rela == image.identity.end()) return 11;
+    for (auto field: {0, 8, 16}) {
+        elf::ModuleImage bad{};
+        bad.bytes = image.bytes;
+        bad.bytes.at(rela->offset + field) ^= 1; // Misaligned slot, wrong relocation type, nonzero addend.
+        try {
+            elf::inspect(bad, config.catalog.symbols);
+            return 3;
+        } catch (const std::runtime_error &) {}
+    }
+
+    // Model the resident LOAD segments without executing guest instructions.
+    for (const auto &s: image.identity) {
+        if (s.address >= sizeof(consumer) || s.size > sizeof(consumer) - s.address) return 4;
+        std::memcpy(consumer + s.address, image.bytes.data() + s.offset, s.size);
+    }
+    unsigned mapped = 0;
+    config.backend.map = [&](const ApprovedModule &) { ++mapped; };
+    auto runtime = [&] { return ModuleRuntime(config.catalog, config.options, config.backend); };
+    const auto before = std::vector<std::uint8_t>(std::begin(consumer), std::end(consumer));
+    constexpr auto id = "example.android.data";
+    config.backend.native.readable.front().end = 199; // Last byte of the table is missing.
+    auto truncated = runtime();
+    if (!truncated.excluded().contains(id) || !truncated.start() || mapped || !truncated.shutdown()) return 5;
+    config.backend.native.readable.front().end = 200;
+    owner.relro = {{current, current + 8}};
+    auto protected_data = runtime();
+    if (protected_data.start() || !protected_data.failures().at(id).detail.starts_with("invalid or protected") ||
+        !protected_data.shutdown() || !std::equal(before.begin(), before.end(), consumer)) return 6;
+    owner.relro.clear();
+    consumer[rela->address] ^= 1;
+    auto changed = runtime();
+    if (changed.start() || !changed.failures().at(id).detail.starts_with("resident ELF differs") ||
+        !changed.shutdown()) return 7;
+    consumer[rela->address] ^= 1;
+    auto accepted = runtime();
+    if (!accepted.start() || !accepted.shutdown() || mapped != 3) return 8;
+    auto value = [](std::size_t offset) {
+        void *address{};
+        std::memcpy(&address, consumer + offset, sizeof(address));
+        return address;
+    };
+    if (value(current) != game + 128 || value(vtable) != game + 176 ||
+        (mixed && value(slot("Tick()")) != game + 32)) return 9;
+}

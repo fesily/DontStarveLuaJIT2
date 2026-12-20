@@ -91,7 +91,7 @@ namespace native_sdk {
 
         std::string symbol_key(const Declaration &d, const Signature &sig) {
             auto key = qualified_name(d);
-            if (d.kind == Kind::Record || d.kind == Kind::Field) return key;
+            if (d.kind == Kind::Record || d.kind == Kind::Field || d.kind == Kind::Global) return key;
             key += '(';
             for (std::size_t i = 0; i < d.parameters.size(); ++i) {
                 if (i) key += ',';
@@ -120,11 +120,16 @@ namespace native_sdk {
         Model model;
         std::set<std::string> conflicts;
         for (auto &d: declarations) {
+            for (auto &[index, slot]: d.slots) {
+                slot.type = intern_type(model, slot.type);
+                for (auto &param: slot.parameters) param = intern_type(model, param, true);
+            }
             auto sig = signature(model, d);
             auto key = symbol_key(d, sig);
             model.overloads[qualified_name(d)].insert(key);
             auto [it, inserted] = model.symbols.try_emplace(key, Symbol{sig, {}, {}, {}});
-            if (!inserted && it->second.signature != sig) conflicts.insert(key);
+            if (!inserted && (it->second.signature != sig || it->second.sources.front().slots != d.slots))
+                conflicts.insert(key);
             it->second.sources.push_back(std::move(d));
         }
         for (auto &[key, symbol]: model.symbols) {
@@ -152,10 +157,13 @@ namespace native_sdk {
             const auto location = rule.source + ":" + std::to_string(rule.line) + ": ";
             auto it = model.symbols.find(rule.target);
             if (it == model.symbols.end()) {
-                const auto reason = model.conflicts.contains(rule.target) ? "conflicting declarations: " : "unknown function: ";
+                const auto reason = model.conflicts.contains(rule.target) ? "conflicting declarations: " :
+                                    rule.target.find('(') != std::string::npos ? "unknown function: " : "unknown data symbol: ";
                 throw std::runtime_error(location + reason + rule.target);
             }
             auto &symbol = it->second;
+            if (rule.target.find('(') == std::string::npos && symbol.signature.kind != Kind::Global)
+                throw std::runtime_error(location + "not a data symbol: " + rule.target);
             if (std::holds_alternative<CustomImplementation>(rule.implementation) && !symbol.signature.supports_adapter())
                 throw std::runtime_error(location + "custom() requires a typed adapter: " + rule.target);
             const auto collision = location + "duplicate binding for " + rule.target + " on " + rule.platform + "; first at ";

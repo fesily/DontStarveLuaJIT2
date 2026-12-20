@@ -53,7 +53,7 @@ namespace native_sdk::host {
             std::set<std::string> names;
             for (const auto &[key, entry]: entries) {
                 if (table.contains(key)) throw std::invalid_argument("duplicate SDK key: " + key);
-                if (entry.signature.kind != native_sdk::Kind::Function) continue;
+                if (!entry.signature.importable()) continue;
                 if (entry.link_name.empty() || symbols.owners.contains(entry.link_name) ||
                     !names.insert(entry.link_name).second)
                     throw std::invalid_argument("ambiguous SDK symbol: " + key);
@@ -62,6 +62,8 @@ namespace native_sdk::host {
             symbols.ids.insert(id);
             if (reserved) symbols.reserved.push_back(reserved);
             for (const auto &name: names) symbols.owners.emplace(name, id);
+            for (const auto &[key, entry]: entries)
+                if (entry.signature.kind == Kind::Global) symbols.globals.insert(entry.link_name);
             table.insert(entries.begin(), entries.end());
         }
     };

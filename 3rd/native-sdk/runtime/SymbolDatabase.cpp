@@ -18,7 +18,7 @@ namespace native_sdk {
         // Count every overload, including explicitly bound ones, before narrowing the search.
         std::map<std::string, std::vector<std::string>> names;
         for (const auto &[key, entry]: table) {
-            if (entry.signature.kind == Kind::Function) names[key.substr(0, key.find('('))].push_back(key);
+            if (entry.signature.importable()) names[key.substr(0, key.find('('))].push_back(key);
         }
         std::map<std::string, std::set<Position>> candidates;
         std::map<std::string, BindingState> result;
@@ -36,7 +36,7 @@ namespace native_sdk {
             }
             if (requested && !requested->contains(key)) continue;
             const auto entry = table.find(key);
-            if (entry == table.end() || entry->second.signature.kind != Kind::Function ||
+            if (entry == table.end() || !entry->second.signature.importable() ||
                 entry->second.bindings.contains(platform) || entry->second.rules.contains(platform))
                 continue;
             auto &state = result[key];

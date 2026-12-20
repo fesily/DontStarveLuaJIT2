@@ -35,7 +35,7 @@ namespace native_sdk::host {
         std::function<void()> shutdown;
     };
 
-    enum class BindingCapability { Native, Provider, Host };
+    enum class BindingCapability { Native, Provider, Host, Data };
 
     struct ImageRange {
         std::size_t begin, end; // Half-open, relative to the image base.
@@ -46,6 +46,7 @@ namespace native_sdk::host {
         std::vector<ImageRange> executable;
         native_sdk::Callbacks callbacks{};
         std::function<bool(const native_sdk::Signature &)> supports_call{};
+        std::vector<ImageRange> readable{};
     };
 
     bool executable_target(native_sdk::ModuleArch arch, native_sdk::Image image,

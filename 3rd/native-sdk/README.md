@@ -92,7 +92,7 @@ builds/sdk/native-sdk --lookup 'Simulation::Update(float)' 3rd/native-sdk/tests/
 builds/sdk/native-sdk 3rd/native-sdk/tests/Simulation.bro --bind win 3rd/native-sdk/tests/Simulation.win.bro
 ```
 
-`--bind 平台 文件` 可以重复。平台为 `win`、`linux`、`imac`、`m1`、`ios`、`android32` 或 `android64`。文件只放规则，普通声明仍由原版 Broma 解析。规则须指定完整参数列表和成员 `const`。同一函数同一平台只能有一条规则，不能覆盖原声明中的显式地址或 inline 标记。
+`--bind 平台 文件` 可以重复。平台为 `win`、`linux`、`imac`、`m1`、`ios`、`android32` 或 `android64`。文件只放规则，普通声明仍由原版 Broma 解析。函数规则须指定完整参数列表和成员 `const`，数据规则直接使用名字。同一符号同一平台只能有一条规则，不能覆盖原声明中的显式地址或 inline 标记。
 
 ```cpp
 bind Simulation::Update(float) = sig("48 89 5C 24 ?? 57").offset(-0x3E).where(VerifyUpdate);
@@ -107,6 +107,33 @@ bind Simulation::Inspect(const Entity*) = sig("E8 ?? ?? ?? ??").map(FindEntry);
 `[unbound]` 表示没有任何显式偏移、inline 标记或实现规则。存在规则不等于已找到函数。命令行默认检查语法、目标声明及冲突，不链接或执行回调，也不读取游戏进程。
 
 `BindingRule::implementation` 区分 `Locator`（包含 `origin` 和 `steps`）与 `CustomImplementation`。升级旧版运行时后需重新生成 `DstBindings.hpp`。原有 `sig` 和 `resolve` 语法不变。
+
+### 数据符号与虚表
+
+在直接传给 SDK 编译器的[声明文件](tests/product/Data.bro)中，可以混写普通 Broma 声明和以下顶层声明：
+
+```cpp
+global Simulation* current;
+global float scales[3];
+vtable Simulation {
+    [2] bool Enabled() const;
+    [5] void Update(float);
+}
+vtable Opaque;
+```
+
+[平台规则](tests/product/Data.win.bro)定位变量的存储地址，不读取变量内容。`global Simulation* current` 定位的是 `&current`，不是 `current` 指向的实例。虚表同样是 `Kind::Global`，不引入新的定位器，不接受 `custom()`。
+
+```cpp
+bind current = symbol("current_object");
+bind scales = resolve(FindScales);
+bind Simulation::vtable = symbol("table").offset(16);
+bind Opaque::vtable = sig("AB CD").map(FindTable);
+```
+
+槽位从定位结果起按指针宽度从零编号；示例的 `16` 是产品提供的字节偏移，不是 ABI 默认值。`&Simulation::vtable` 的类型是 `SimulationVTable*`，`Enabled` 的类型是 `bool (*)(Simulation const*)`。槽名必须唯一，`unknown_` 前缀留给空洞。只生成到最后一个已声明槽位，不能据此推断整张表的长度。`vtable Opaque;` 只提供不完整表类型和地址。两种写法都不要求先声明类，不改变类实例布局，也不生成动态分派。
+
+`NativeImage::readable` 必须覆盖整个已声明的数据范围，地址要满足对齐要求；不透明表只检查地址可读且按指针对齐。可读不保证可写。平台必须额外声明 `BindingCapability::Data` 才能链接数据导入，ELF 后端通过 `GLOB_DAT` 绑定原生数据地址。Windows 消费者使用 `dllimport` 和 `.def` 的 `DATA` 条目，提供数据定义的翻译单元在包含头文件前定义 `NATIVE_SDK_DEFINE_DATA`。
 
 `build_model` 接受多个前端提交的 `Declaration`，保留原始来源，并以规范拼写索引类型。首版只处理 Broma 的常用类型子集，模板内容不做语义解析，未解析类型名不推断布局。暂不处理别名、继承、平台字段范围、padding、属性或独立内联代码块。查询键不依赖声明顺序，但不等于能跨重命名的持久 ID。
 
@@ -133,7 +160,7 @@ auto locate_update(native_sdk::Image bytes, const native_sdk::Callbacks& callbac
 }
 ```
 
-这里只生成声明，不提供可链接的方法定义或转发桩。类是不可构造、复制或销毁的接口视图；不能用 `sizeof` 推断实际布局。字段、构造与析构原型及虚函数标记仅保存在元数据中，不生成对象存储、继承关系、虚表或 inline 函数体。参见 [编译与运行测试](tests/GeneratedConsumer.cpp)。
+这里只生成声明，不提供可链接的方法定义或转发桩。类是不可构造、复制或销毁的接口视图；不能用 `sizeof` 推断实际布局。字段、构造与析构原型及虚函数标记仅保存在元数据中，不生成对象存储、继承关系或 inline 函数体。只有独立的 `vtable` 声明才生成表类型。参见 [编译与运行测试](tests/GeneratedConsumer.cpp)。
 
 ## 实验性直接导入
 
@@ -352,7 +379,7 @@ auto admitted = native_sdk::host::plan_available_modules(table, inputs, platform
 
 后端须显式声明支持的绑定类型 `Native`、`Provider`、`Host`。初始或按需计划缺少所需能力或服务入口查找操作时，构造抛出 `std::invalid_argument`，整份计划不执行，不重新选择 Provider。
 
-框架从 `backend.native` 构造原生 Provider。`bytes` 是目标镜像视图，`executable` 是相对基址的半开区间；特征码扫描要求扫描范围连续可读。`callbacks` 按定位器需要提供，无符号平台无需提供 `lookup_symbol`。框架只接受唯一、位于可执行段内的最终地址，ARM64 还要求四字节对齐且指令完整。当前直接绑定排除虚函数、回调和可变参数；可选 `supports_call(Signature)` 只能进一步限制调用形式。底层离线规划 API 仍可单独传入 `CheckProvider`。
+框架从 `backend.native` 构造原生 Provider。`bytes` 是目标镜像视图，`executable` 和 `readable` 是相对基址的半开区间；特征码扫描要求扫描范围连续可读。`callbacks` 按定位器需要提供，无符号平台无需提供 `lookup_symbol`。函数必须有唯一、位于可执行段内的最终地址，ARM64 还要求四字节对齐且指令完整。当前直接绑定排除虚函数、回调和可变参数；可选 `supports_call(Signature)` 只能进一步限制调用形式。数据符号单独检查可读范围与对齐。底层离线规划 API 仍可单独传入 `CheckProvider`。
 
 ### 按需查询
 
@@ -441,7 +468,7 @@ auto plan = plan_providers(generated::symbols(), names, "win", image, providers,
 
 ## 可选的 Frida Gum 导入读取器
 
-`DST_SDK_GUM_ELF=ON` 构建 [native_sdk_elf](platform/elf/ElfBackend.hpp)。`native_sdk::elf::configure` 接收目标镜像、驻留模块查询和可选的符号查找函数。Gum 从同一份文件快照枚举节、动态符号和重定位；后端核对已映射镜像并绑定获准的可写 PLT 槽。只支持小端 ELF64 ARM64 / x86_64 的零加数 `JUMP_SLOT`。运行环境必须允许 SDK 导入在映射后、初始化前绑定，不能据此假定普通 Linux `dlopen` 能接受未解析强导入。见 [Android 接入](../../sdk-android/README.md)。
+`DST_SDK_GUM_ELF=ON` 构建 [native_sdk_elf](platform/elf/ElfBackend.hpp)。`native_sdk::elf::configure` 接收目标镜像、驻留模块查询和可选的符号查找函数。Gum 从同一份文件快照枚举节、动态符号和重定位；后端核对已映射镜像并绑定获准的可写、非 RELRO 槽。支持小端 ELF64 ARM64 / x86_64 的零加数 `JUMP_SLOT`（函数）和 `GLOB_DAT`（数据）。运行环境必须允许 SDK 导入在映射后、初始化前绑定，不能据此假定普通 Linux `dlopen` 能接受未解析强导入。见 [Android 接入](../../sdk-android/README.md)。
 
 独立的 `DST_SDK_GUM_IMPORTS` 选项构建 `native_sdk_gum_imports`，使用 Gum 的文件 API，在加载之前读取 SDK 名字，不执行插件初始化代码。两种选项均复用已有 `Frida::Gum`，否则通过 `DST_SDK_GUM_ROOT` 指向与目标架构匹配的 `include/`、`lib/` 目录。例如使用本仓库的 macOS x86_64 共享库：
 

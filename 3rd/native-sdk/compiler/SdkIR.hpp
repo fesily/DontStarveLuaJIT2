@@ -11,6 +11,13 @@
 
 namespace native_sdk {
 
+    struct VTableSlot {
+        std::string name, type;
+        std::vector<std::string> parameters;
+        bool is_const = false;
+        bool operator==(const VTableSlot &) const = default;
+    };
+
     // Frontends contribute observations. Never discard the original spelling or source.
     struct Declaration {
         Kind kind;
@@ -24,6 +31,7 @@ namespace native_sdk {
         std::string body;
         bool is_callback = false;
         std::vector<std::string> parameter_names;
+        std::map<std::size_t, VTableSlot> slots;
     };
 
     std::vector<Declaration> import_broma(const std::filesystem::path &path);

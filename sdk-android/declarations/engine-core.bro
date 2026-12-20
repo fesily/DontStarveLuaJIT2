@@ -3,6 +3,14 @@
 // 3rd/dst/game_decompiler/types_android_2.3.1.hpp. Return types marked from
 // header `auto` declarations are public contract declarations.
 
+class cConsoleInput {}
+
+vtable cConsoleInput {
+    [4] void Main();
+}
+
+global unsigned char g_bLuaIoOpenWriteSandboxed;
+
 class NdkVector {
     void* begin;
     void* end;

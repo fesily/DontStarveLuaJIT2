@@ -7,7 +7,7 @@ namespace native_sdk {
     namespace {
         BindingState initialize(const std::string &key, const BindingEntry &entry, const std::string &platform,
                                 Image image, const Callbacks &callbacks) {
-            if (entry.host_only || entry.signature.kind != Kind::Function) return {BindingStatus::Unsupported, {}};
+            if (entry.host_only || !entry.signature.importable()) return {BindingStatus::Unsupported, {}};
             const auto rule = entry.rules.find(platform);
             const auto fixed = entry.bindings.find(platform);
             if (rule != entry.rules.end()) {
@@ -151,7 +151,7 @@ namespace native_sdk {
         std::map<std::string_view, const std::string *> index;
         for (const auto &[key, entry]: table) {
             if (entry.link_name.empty()) continue;
-            if (entry.signature.kind != Kind::Function || !index.emplace(entry.link_name, &key).second)
+            if (!entry.signature.importable() || !index.emplace(entry.link_name, &key).second)
                 throw std::invalid_argument("invalid or duplicate SDK link name: " + entry.link_name);
         }
         std::set<std::string> unknown;
@@ -261,6 +261,7 @@ namespace native_sdk {
                 else if (!entry.host_only && (custom || policy != BindingPolicy::CompiledOnly))
                     state = initialize(key, entry, platform, image, callbacks);
                 PlannedBinding row{entry.link_name, std::move(state)};
+                row.kind = entry.signature.kind;
                 if (providers) select_provider(row, key, entry, *providers, policy);
                 else if (check && (row.state.status == BindingStatus::Located || row.state.status == BindingStatus::AwaitingCustom))
                     row.provider = check(key, entry, row.state);

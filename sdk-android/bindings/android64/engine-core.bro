@@ -1,6 +1,11 @@
 // Android 64-bit (arm64, Itanium C++ ABI) engine-core locators.
 // Symbol names are from 3rd/dst/game_decompiler/types_android_2.3.1.hpp.
 
+// 2.3.1: table starts at ELF VA 0xec99d8, including the two ABI prefix words.
+bind cConsoleInput::vtable = symbol("_ZTV13cConsoleInput");
+// Internal byte at ELF VA 0xf47b80, not a named dynamic export.
+bind g_bLuaIoOpenWriteSandboxed = symbol("_ZTV13cConsoleInput").offset(0x7e1a8);
+
 bind cCameraInfo::SetMaxDist(float) = symbol("_ZN11cCameraInfo10SetMaxDistEf");
 bind cCameraInfo::SetMinDist(float) = symbol("_ZN11cCameraInfo10SetMinDistEf");
 bind cCameraInfo::SetCorrection(float, float) = symbol("_ZN11cCameraInfo13SetCorrectionEff");

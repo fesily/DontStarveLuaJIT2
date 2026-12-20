@@ -8,11 +8,8 @@
  *   their shared stream state corrupts stdin lines. Suppressing every reader
  *   except Client0 (GameIndex 0) makes the engine console usable from stdin.
  *
- * The image is an SDK module: NativeModule.hpp carries the descriptor/lifecycle
- * entry points, its constructor registers with the Android SDK loader preload,
- * and the loader invokes NativeModuleInitialize/NativeModuleShutdown. Layout comes
- * from 3rd/dst/game_decompiler/types_android_2.3.1.hpp; the static_asserts pin
- * the fields the hook depends on.
+ * The loader binds SDK data imports before NativeModuleInitialize. The reference
+ * header still supplies the object fields used to identify Client0.
  */
 #include "../../3rd/dst/game_decompiler/types_android_2.3.1.hpp"
 #include "AndroidLoader.hpp"
@@ -22,16 +19,9 @@
 
 NATIVE_SDK_MODULE("example.android.fixture-console", "1.0.0");
 
-// Itanium C++ ABI symbol: vtable for ::cConsoleInput (ELF VA 0x0ec99d8).
-extern char _ZTV13cConsoleInput[];
-
 extern "C" {
 extern long write(int, const void *, unsigned long);
 }
-
-// libDontStarve.so ELF VA of the process-global Lua io.open write-sandbox flag
-// (Ghidra: g_bLuaIoOpenWriteSandboxed).
-static constexpr unsigned long kLuaIoOpenWriteSandboxedVa = 0xf47b80;
 
 // Pin the fields the hook actually dereferences to the 2.3.1 binary layout;
 // catches a regenerated/retargeted header silently changing these fields.
@@ -39,17 +29,8 @@ static_assert(offsetof(cStreamInput, pNetworkManager) == 0x118, "manager backref
 static_assert(offsetof(cGameBase, nGameIndex) == 0x70, "game index offset");
 static_assert(offsetof(cNetworkManager, pGame) == 0x2a8, "cGame* offset");
 
-// Itanium ABI prefix of _ZTV13cConsoleInput: offset-to-top, typeinfo, D1, D0,
-// then the cStreamInput::Main slot (slot 4, +0x20).
-struct ConsoleInputVTable {
-    void *offset_to_top;
-    void *typeinfo;
-    void *destructor_d1;
-    void *destructor_d0;
-    void (*stream_main)(void *);
-};
-
-using StreamMainFn = void (*)(void *);
+static_assert(offsetof(dst::cConsoleInputVTable, Main) == 0x20, "stream main offset");
+using StreamMainFn = decltype(dst::cConsoleInput::vtable.Main);
 static StreamMainFn g_orig_stream_main = nullptr;
 
 using ConsoleEnabledFn = bool (*)();
@@ -65,9 +46,9 @@ static bool fixture_console_enabled()
     return g_orig_console_enabled ? g_orig_console_enabled() : true;
 }
 
-static void fixture_stream_main(void *self)
+static void fixture_stream_main(dst::cConsoleInput *self)
 {
-    cConsoleInput *input = static_cast<cConsoleInput *>(self);
+    auto *input = reinterpret_cast<::cConsoleInput *>(self);
     cNetworkManager *manager = input->base.pNetworkManager;
     cGame *game = manager ? manager->pGame : nullptr;
 
@@ -83,9 +64,9 @@ static void fixture_stream_main(void *self)
 NATIVE_MODULE_INITIALIZE
 {
     if (g_stream_main_patch.slot != nullptr) return true;
-    ConsoleInputVTable *vtable = reinterpret_cast<ConsoleInputVTable *>(_ZTV13cConsoleInput);
+    auto &vtable = dst::cConsoleInput::vtable;
     if (!dst_sdk_android_replace_pointer(
-            reinterpret_cast<void *>(&vtable->stream_main),
+            &vtable.Main,
             reinterpret_cast<void *>(fixture_stream_main), &g_stream_main_patch)) {
         static const char msg[] = "[android-fixture] vtable hook failed\n";
         write(2, msg, sizeof(msg) - 1);
@@ -95,16 +76,14 @@ NATIVE_MODULE_INITIALIZE
     static const char msg[] = "[android-fixture] console vtable hook installed\n";
     write(2, msg, sizeof(msg) - 1);
 
-    const auto *sandboxed = static_cast<const unsigned char *>(
-        dst_sdk_android_image_address(_ZTV13cConsoleInput, kLuaIoOpenWriteSandboxedVa));
     static const char global_ok[] = "[android-fixture] global access ok: lua io write sandbox=";
     static const char zero[] = "0\n";
     static const char one[] = "1\n";
     write(2, global_ok, sizeof(global_ok) - 1);
-    write(2, sandboxed ? one : zero, 2);
+    write(2, dst::g_bLuaIoOpenWriteSandboxed ? one : zero, 2);
 
     if (dst_sdk_android_replace_plt(
-            _ZTV13cConsoleInput, "_ZN11cSimulation30GetConsoleEnabledConfigurationEv",
+            &vtable, "_ZN11cSimulation30GetConsoleEnabledConfigurationEv",
             reinterpret_cast<void *>(fixture_console_enabled), &g_console_enabled_patch)) {
         g_orig_console_enabled = reinterpret_cast<ConsoleEnabledFn>(g_console_enabled_patch.previous);
         static const char plt_msg[] =

@@ -15,6 +15,12 @@ function(add_backend_tests out android_images)
         "${android_images}/libfixture_console.so")
     add_test(NAME sdk-android-native-provider COMMAND android-backend-test
         "${android_images}/libnative_consumer.so" native)
+    add_executable(android-data-test tests/DataTest.cpp)
+    target_include_directories(android-data-test PRIVATE "${android_images}/contracts")
+    target_link_libraries(android-data-test PRIVATE native_sdk_elf)
+    foreach(mode IN ITEMS data mixed)
+        add_test(NAME sdk-android-${mode} COMMAND android-data-test "${android_images}/lib${mode}.so" ${mode})
+    endforeach()
 endfunction()
 
 set(DST_ANDROID_TEST_ARTIFACTS "" CACHE PATH "Run Gum tests against a separate Android contracts build")
@@ -95,7 +101,8 @@ if(TARGET native_sdk_clang)
             -fno-exceptions -fno-rtti -w -I "${out}" -I "${CMAKE_CURRENT_SOURCE_DIR}/loader" -c
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/android/fixture_console.cc"
             -o "${android_images}/fixture_console.o"
-        COMMAND "${android_lld}" -shared -o "${android_images}/libfixture_console.so"
+        # Only this test plugin needs writable GOT slots for post-map data imports.
+        COMMAND "${android_lld}" -shared -z norelro -o "${android_images}/libfixture_console.so"
             "${android_images}/fixture_console.o"
         DEPENDS "${module_header}" "${out}/DstSdk.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/loader/AndroidLoader.hpp"
@@ -147,8 +154,25 @@ if(DST_SDK_ANDROID_TESTS)
                     "${android_images}/NativeConsumer.o"
                 DEPENDS "${module_header}" "${out}/DstSdk.hpp" tests/NativeConsumer.cpp VERBATIM)
             add_custom_target(android-native-consumer ALL DEPENDS "${android_images}/libnative_consumer.so")
+            native_sdk_define(NAME DataSDK NAMESPACE fixture ABI 1)
+            native_sdk_bindings(DataSDK PLATFORM android64 TRIPLE aarch64-linux-android21
+                OUTPUT "${android_images}/contracts" DIGEST_HEADER DataDigest.hpp DIGEST_MACRO DATA_DIGEST
+                DECLARATIONS tests/Data.bro BINDINGS tests/Data.android64.bro)
+            foreach(mode IN ITEMS data mixed)
+                add_custom_command(OUTPUT "${android_images}/lib${mode}.so"
+                    COMMAND "${android_clang}" --target=aarch64-linux-android21 -std=c++20 -fPIC -O2 -ffreestanding
+                        -nostdinc -isystem "${android_resource}/include" -I "${android_images}/contracts"
+                        "-DFIXTURE_${mode}" -c "${CMAKE_CURRENT_SOURCE_DIR}/tests/DataConsumer.cpp"
+                        -o "${android_images}/${mode}.o"
+                    COMMAND "${android_lld}" -shared -z norelro -o "${android_images}/lib${mode}.so"
+                        "${android_images}/${mode}.o"
+                    DEPENDS "${android_images}/contracts/NativeModule.hpp" "${android_images}/contracts/DstSdk.hpp"
+                        tests/DataConsumer.cpp VERBATIM)
+                add_custom_target(android-${mode}-consumer ALL DEPENDS "${android_images}/lib${mode}.so")
+            endforeach()
             if(TARGET native_sdk_elf)
                 add_backend_tests("${out}" "${android_images}")
+                add_dependencies(android-data-test DataSDK-contracts android-data-consumer android-mixed-consumer)
                 add_dependencies(android-backend-test android-contracts android-fixture-console android-native-consumer)
             else()
                 message(STATUS "Gum backend tests require DST_SDK_GUM_ELF or a separate DST_ANDROID_TEST_ARTIFACTS build")

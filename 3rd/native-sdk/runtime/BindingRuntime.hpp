@@ -17,6 +17,7 @@ namespace native_sdk {
         std::string link_name{};
         std::string service_type{};// Qualified interface returned by a recognized extension accessor.
         bool host_only = false;
+        std::size_t data_size = 0, data_alignment = 0;
     };
     using BindingTable = std::map<std::string, BindingEntry>;
 
@@ -108,6 +109,7 @@ namespace native_sdk {
         ProviderCheck provider = ProviderCheck::Unverified;
         std::vector<Implementation> candidates{};
         std::optional<Implementation> selected{};
+        Kind kind = Kind::Function;
     };
 
     struct BindingPlan {

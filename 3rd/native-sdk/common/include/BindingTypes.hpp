@@ -13,7 +13,8 @@ namespace native_sdk {
                       Field,
                       Function,
                       Constructor,
-                      Destructor };
+                      Destructor,
+                      Global };
 
     struct Signature {
         Kind kind;
@@ -23,6 +24,7 @@ namespace native_sdk {
         bool is_static, is_virtual, is_callback;
         std::size_t array_count;
         bool operator==(const Signature &) const = default;
+        bool importable() const { return kind == Kind::Function || kind == Kind::Global; }
         bool supports_adapter() const { return kind == Kind::Function && !variadic && !is_callback; }
     };
 

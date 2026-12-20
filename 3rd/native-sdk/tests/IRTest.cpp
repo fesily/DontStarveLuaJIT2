@@ -69,6 +69,15 @@ int main(int argc, char **argv) try {
     extra.back().platform = "linux";
     check(build_model(input, extra).lookup(rule.target).rules.size() == 2, "independent platforms");
     auto parse = [](std::string_view s) { return parse_bindings(s, "test.bro", "win"); };
+    auto globals = import_broma(fixtures / "product/Data.bro");
+    auto data = build_model(globals, import_bindings(fixtures / "product/Data.win.bro", "win"));
+    check(data.lookup("Tick()").sources.front().line == 9, "mixed declaration line numbers");
+    check(data.lookup("current").signature.type == "Simulation*", "global pointer");
+    check(describe(data.lookup("Simulation::vtable").rules.at("win")) == "symbol(\"table\").offset(16)", "data locator");
+    rejects([&] { build_model(globals, parse("bind current = custom();")); }, "typed adapter");
+    rejects([&] { build_model(input, parse("bind Simulation::mCount = resolve(F);")); }, "not a data symbol");
+    rejects([&] { build_model(globals, parse("bind current() = resolve(F);")); }, "unknown function");
+    rejects([&] { build_model(globals, parse("bind absent = resolve(F);")); }, "unknown data symbol");
     auto custom = parse("bind Simulation::IsPaused() const = custom();");
     check(describe(custom.front()) == "custom()", "custom implementation");
     auto symbol = parse_bindings("bind Simulation::IsPaused() const = symbol(\"_ZNK10Simulation9IsPausedEv\");",
