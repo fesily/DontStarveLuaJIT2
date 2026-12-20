@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.21)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    project(DstModuleHost LANGUAGES CXX)
+endif()
+
+# Compatibility entry point for existing embedders.
+if(NOT TARGET native_sdk_framework)
+    set(DST_SDK_BUILD_TOOLS OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    add_subdirectory("../../3rd/native-sdk" sdk-runtime)
+endif()
+if(NOT TARGET dst_module_host)
+    add_library(dst_module_host ALIAS native_sdk_framework)
+endif()

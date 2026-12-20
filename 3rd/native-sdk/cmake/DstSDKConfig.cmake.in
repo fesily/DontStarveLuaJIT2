@@ -1,0 +1,24 @@
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
+   OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set(@package@_FOUND FALSE)
+    set(@package@_NOT_FOUND_MESSAGE "This @package@ package requires Windows x64 with the MSVC ABI")
+    return()
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/DstSDKModule.cmake")
+if(NOT TARGET @package@::SDK)
+    add_library(@package@::SDK UNKNOWN IMPORTED)
+    set_target_properties(@package@::SDK PROPERTIES
+        IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../lib/windows-x64/@package@.lib"
+        DST_SDK_DEFINITION "${CMAKE_CURRENT_LIST_DIR}/../lib/windows-x64/@package@.def"
+        INTERFACE_DST_SDK_DESCRIPTOR_FORMAT 6
+        COMPATIBLE_INTERFACE_STRING DST_SDK_DESCRIPTOR_FORMAT
+        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/../include"
+        INTERFACE_COMPILE_FEATURES cxx_std_20)
+    dst_sdk_attach_descriptor(@package@::SDK "${CMAKE_CURRENT_LIST_DIR}/@package@Contract.cpp")
+    if(NOT "@package@" STREQUAL "DstSDK")
+        add_library(@package@::Optional INTERFACE IMPORTED)
+        set_target_properties(@package@::Optional PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/../include"
+            INTERFACE_COMPILE_FEATURES cxx_std_20)
+    endif()
+endif()

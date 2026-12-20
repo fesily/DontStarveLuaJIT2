@@ -1,0 +1,51 @@
+#include "DstBindings.hpp"
+#include "DstImports.hpp"
+
+#include <fstream>
+#include <iterator>
+#include <type_traits>
+
+int main() {
+    using namespace native_sdk::generated;
+    static_assert(contract_id == "AtlasSDK");
+    static_assert(std::is_same_v<decltype(&atlas::Controller::GetSimulation),
+                                 atlas::Simulation *(atlas::Controller::*)()>);
+    const auto &table = symbols();
+    static_assert(std::is_same_v<decltype(atlas::current), atlas::Simulation *>);
+    static_assert(std::is_same_v<decltype(atlas::scales), float[3]>);
+    static_assert(offsetof(atlas::SimulationVTable, Enabled) == 2 * sizeof(void *));
+    static_assert(offsetof(atlas::SimulationVTable, Update) == 5 * sizeof(void *));
+    static_assert(std::is_same_v<decltype(atlas::Simulation::vtable.Enabled), bool (*)(const atlas::Simulation *)>);
+    static_assert(std::is_same_v<decltype(&atlas::Opaque::vtable), atlas::OpaqueVTable *>);
+    const auto &data = table.at("Simulation::vtable");
+    if (data.signature.kind != native_sdk::Kind::Global || data.data_size != 6 * sizeof(void *) ||
+        data.data_alignment != alignof(void *) || table.at("scales").data_size != 3 * sizeof(float) ||
+        table.at("current").data_size != sizeof(void *) || table.contains("ignored")) return 7;
+    const std::uint8_t image[96]{};
+    native_sdk::Callbacks callbacks;
+    callbacks.lookup_symbol = [](auto, std::string_view symbol) {
+        return std::vector<native_sdk::Position>{symbol == "table" ? 16u : 0u};
+    };
+    native_sdk::BindingRuntime runtime(table, "win", image, callbacks);
+    if (runtime.find("current")->target() != 0 || runtime.find("Simulation::vtable")->target() != 32 ||
+        runtime.callable("current")) return 10;
+    if (!table.at("Controller::HasSimulation() const").rules.contains("win")) return 1;
+    const auto &name = table.at("Add(int,int)").link_name;
+#ifdef CHECK_NATIVE_PRODUCT
+    static_assert(std::is_same_v<decltype(&atlas::sdk_v7::Add), int (*)(int, int)>);
+    if (!name.starts_with("?Add@sdk_v7@atlas@@")) return 2;
+    if (!table.at(native_sdk::service_lookup_key).link_name.starts_with("?LookupService@abi_v1@native_sdk@@")) return 3;
+    auto read = [](const char *path) {
+        std::ifstream file(path);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto def = read("AtlasSDK.def");
+    if (!data.link_name.starts_with("?vtable@Simulation@sdk_v7@atlas@@") ||
+        def.find(data.link_name + " DATA") == def.npos) return 8;
+    if (def.find("LIBRARY AtlasSDK.dll") == def.npos || def.find(name) == def.npos) return 4;
+    if (read("NativeModule.hpp").find("contract(\"AtlasSDK\",") == std::string::npos) return 5;
+#else
+    if (!data.link_name.starts_with("atlas_sdk_v7_d_")) return 9;
+    if (!name.starts_with("atlas_sdk_v7_")) return 6;
+#endif
+}

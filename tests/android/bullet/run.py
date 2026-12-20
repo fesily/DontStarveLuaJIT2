@@ -6,7 +6,8 @@ tests/performance/stress_scenes.py, but drives the Android client entry
 (fixture.lua + fixture_console preload) instead of the desktop dedicated
 server. No repository Mod binary or LuaJIT runtime is installed: the game
 replays one serialized hosted world in a fresh Android root per process,
-enters gameplay, spawns the fixed stress scene, and measures it in process.
+enters gameplay via the SDK fixture plugin, spawns the fixed stress scene, and
+measures it in process.
 
 Use --build-modules to build the selected full replacements before boot.
 The baseline arm runs the game's Bullet. Without --build-modules or an
@@ -542,8 +543,11 @@ def run_arm(args, label: str, round_idx: int) -> dict:
             if result["module_sha256"] != args.module_hashes[label]:
                 raise RuntimeError("module changed during experiment")
 
-        preload = enter_game.build_preload(work, world_seed=args.seed)
-        preloads = [preload]
+        fixture = enter_game.build_fixture_plugin(work, world_seed=args.seed)
+        if not os.path.isfile(enter_game.DEFAULT_LOADER):
+            raise RuntimeError(
+                f"Android SDK loader not found: {enter_game.DEFAULT_LOADER}")
+        preloads = [enter_game.DEFAULT_LOADER]
         if module is not None:
             preloads.append(str(module))
 
@@ -582,6 +586,7 @@ def run_arm(args, label: str, round_idx: int) -> dict:
         for key in ("MACAPK_PRELOAD_SO", "MACAPK_PRELOAD_AFTER"):
             env.pop(key, None)
         env["MACAPK_PRELOAD_SO"] = ":".join(preloads)
+        env["DST_SDK_ANDROID_MODULES"] = fixture
         env["MACAPK_PRELOAD_AFTER"] = "libDontStarve.so"
         env["MACAPK_MOUSE_POINTER"] = "0"
         env["MACAPK_PAUSE_WHEN_HIDDEN"] = "0"

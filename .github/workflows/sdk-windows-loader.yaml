@@ -1,0 +1,46 @@
+name: SDK Windows loader
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '3rd/native-sdk/**'
+      - 'tools/dst_knowledge/**'
+      - '3rd/Broma'
+      - '.github/workflows/sdk-windows-loader.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init 3rd/Broma
+      - name: Build and inspect Windows fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18 libclang-18-dev llvm-18 lld-18 nlohmann-json3-dev
+          cmake -S 3rd/native-sdk -B build -G Ninja -DDST_SDK_CLANG_ROOT=/usr/lib/llvm-18
+          cmake --build build --target native-sdk --parallel 2
+          ctest --test-dir build -R '^sdk-windows-package$' --no-tests=error --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-loader-fixtures
+          path: build/windows-package/consumer/*.dll
+          if-no-files-found: error
+          retention-days: 1
+
+  execute:
+    needs: package
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-loader-fixtures
+          path: fixtures
+      - run: python 3rd/native-sdk/tests/windows/check_loader.py fixtures

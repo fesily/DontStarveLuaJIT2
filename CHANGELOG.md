@@ -5,6 +5,8 @@
 
 ## 未发布
 
+- 原生 SDK 的 CMake 目标改用 `native_sdk_*`，编译器目标和命令从 `dst-sdk` 改为 `native-sdk`，命令行参数不变。`src/ModuleHost` 保留 `dst_module_host` 链接别名。
+
 - 新增 **macOS x86_64 构建/运行支持（自编译 Mod 包）**：`CMAKE_OSX_DEPLOYMENT_TARGET=13.3` 固化所有产物 minos（否则按宿主 SDK 打戳，老系统拒绝加载）；`x64-osx-custom` 补 `VCPKG_OSX_ARCHITECTURES=x86_64`（否则 vcpkg 端口静默编成 arm64）；`cmake/ports/curl` overlay + `fmt` 11.2.0 override；`3rd/lua51original/cmake/dist.cmake` 的 `USE_RPATH` 块在 Apple 上关闭（CACHE FORCE 会把 `@executable_path/../lib` 和 `$ORIGIN` rpath 泄进所有后续 target）；`Findkeystone` 认 `.dylib`；`Injector` 的 rpath 改 `@loader_path`，libsteam_api 转到 `@executable_path/../Library`（单一 Steam API 状态）；`tools/setup_frida_gum.py` 的链接行补 `-mmacosx-version-min` 并纳入指纹；`tools/steam_env.py`/`deploy_mod.py`/`update_steam_paths.py` 统一识别 macOS bundle 的 `<app>.app/Contents` 游戏根。
 
 - 修复 **macOS 运行期定位与边界**：`lua_signature_base()` 由 `core.vm.lua_module` anchor 推出 DB 基址（锚在镜像内部，运行时与 `tools/Creater` 同一规则）；`CoreVmSignatures` 增加 `decode_rip_lea_target` 读内嵌版本串；`SignatureJson::current_version` 只缓存正结果（进程启动早期的扫描失败不再钉死整个进程）；`MemorySignature::scan` 按可读段扫描并拒绝坏区间（Mach-O 逻辑 `.text` 跨保护段）；`Signature::scan_by_short_body` 校验 train 地址在参考镜像内；`PackagedModule` 对 Mach-O 做头部校验；`plugin_network_entity` / `GameNetwork` 的 cNetwork 实体通道在非 Windows 上不注册（Lua 面已有 `ctx.is_windows` 守卫）；Windows 专属的 `realloc(p,0)` 断言改成跨平台契约；`test_packaged_module` / `test_plugin_path` 用 `_NSGetExecutablePath` / `weakly_canonical` 适配 macOS。

@@ -69,7 +69,8 @@ class FixtureTest(unittest.TestCase):
     def test_resources(self):
         self.assertEqual(builder.DEFAULT_SOURCE, runner.TESTS.parent / "3rd/bullet282")
         for path in (builder.WRAPPER_SRC, runner.BULLET_MODULE_SRC, runner.FULL_BUILDER,
-                     Path(runner.enter_game.FIXTURE_LUA_SRC), Path(runner.enter_game.PRELOAD_SRC)):
+                     Path(runner.enter_game.FIXTURE_LUA_SRC),
+                     Path(runner.enter_game.FIXTURE_PLUGIN_SRC)):
             self.assertTrue(path.is_file(), path)
         scene = runner.stress_scenes.scene_scripts("1504")
         self.assertIn("DS_WORLD_ACTIVE", runner.scene_spawn(scene, (0, 0)))
