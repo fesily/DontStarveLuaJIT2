@@ -9,7 +9,7 @@
 #include <iostream>
 
 namespace {
-    using namespace dst::sdk;
+    using namespace native_sdk;
 
     void print_fact(const FactSnapshot &side) {
         std::cout << side.state();
@@ -96,7 +96,7 @@ namespace {
 }// namespace
 
 int archive_command(int argc, char **argv) {
-    constexpr auto usage = "Usage: dst-sdk --archive show FILE [ID] | --archive diff FILE OLD NEW [--id ID] "
+    constexpr auto usage = "Usage: dst-knowledge --archive show FILE [ID] | --archive diff FILE OLD NEW [--id ID] "
                            "[--old-build PLATFORM SHA256] [--new-build PLATFORM SHA256] | --archive save FILE REV [--from FILE] "
                            "[--bro FILE] [--symbols FILE] [--android64 SHA256 HEADER] [--id ID KEY] [--revise ID OLD NEW]";
     if (argc < 4) throw std::runtime_error(usage);

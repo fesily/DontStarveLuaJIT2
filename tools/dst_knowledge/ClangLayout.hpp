@@ -2,7 +2,7 @@
 
 #include "TypeKnowledge.hpp"
 
-namespace dst::sdk {
+namespace native_sdk {
     struct LayoutOffset {
         std::string name;
         TypeProperty property;
@@ -23,4 +23,4 @@ namespace dst::sdk {
     };
 
     AndroidLayouts import_android_layouts(const std::filesystem::path &path);
-}// namespace dst::sdk
+}// namespace native_sdk

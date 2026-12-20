@@ -5,7 +5,7 @@
 #include <memory>
 #include <stdexcept>
 
-namespace dst::sdk {
+namespace native_sdk {
     namespace {
         std::string text(CXString value) {
             const auto *raw = clang_getCString(value);
@@ -157,4 +157,4 @@ namespace dst::sdk {
         if (scope && scope->platform != "android64") throw std::invalid_argument("expected android64 build");
         types.observe(declarations, scope, revision, "clang:android64", {"__ret", "auto"});
     }
-}// namespace dst::sdk
+}// namespace native_sdk

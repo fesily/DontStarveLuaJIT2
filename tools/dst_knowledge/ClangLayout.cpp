@@ -8,7 +8,7 @@
 
 #include <stdexcept>
 
-namespace dst::sdk {
+namespace native_sdk {
     namespace {
         void collect(AndroidLayouts &result, const clang::DeclContext &parent, clang::ASTContext &context,
                      const std::string &path) {
@@ -78,4 +78,4 @@ namespace dst::sdk {
                 add({key + "::" + entry.name, entry.property}, entry.bytes, entry.source);
         }
     }
-}// namespace dst::sdk
+}// namespace native_sdk

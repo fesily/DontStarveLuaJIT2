@@ -5,7 +5,7 @@
 #include <fstream>
 #include <limits>
 
-namespace dst::sdk {
+namespace native_sdk {
     namespace {
         using Json = nlohmann::json;
         constexpr auto format = "dst-sdk-knowledge/v1";
@@ -193,4 +193,4 @@ namespace dst::sdk {
         fs::remove(file);
         fs::remove(temp);
     }
-}// namespace dst::sdk
+}// namespace native_sdk

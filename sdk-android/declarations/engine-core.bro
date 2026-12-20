@@ -63,6 +63,10 @@ class cCameraInfo {
     void SetFOV(float);
 }
 
+class cSimulation {
+    bool GetConsoleEnabledConfiguration();
+}
+
 class SceneGraphNode {
     uint16_t wFlags;
     uint8_t bFlag_0x0a[1];

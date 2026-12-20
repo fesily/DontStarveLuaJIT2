@@ -1,7 +1,0 @@
-#include <DstModule.hpp>
-
-// COFF orders contributions by suffix, independently of package/link order.
-#pragma section(".dstsdk$B@package@", read)
-#pragma comment(linker, "/include:dst_sdk_contract_@package@")
-extern "C" __declspec(allocate(".dstsdk$B@package@")) constinit const auto dst_sdk_contract_@package@ =
-        ::dst::module::contract("@package@", "@contract@");

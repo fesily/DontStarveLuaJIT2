@@ -9,7 +9,7 @@
 #include "ClangImport.hpp"
 #endif
 
-using namespace dst::sdk;
+using namespace native_sdk;
 
 using Symbols = std::map<std::string, std::string>;
 

@@ -2,7 +2,7 @@
 
 #include "KnowledgeArchive.hpp"
 
-namespace dst::sdk {
+namespace native_sdk {
     struct DiffSubject {
         bool persistent;
         std::string name, property;
@@ -30,4 +30,4 @@ namespace dst::sdk {
     KnowledgeDiff diff_knowledge(const KnowledgeRevision &before, const KnowledgeRevision &after,
                                  std::optional<BuildScope> from = {}, std::optional<BuildScope> to = {},
                                  const std::string &id = {});
-}// namespace dst::sdk
+}// namespace native_sdk

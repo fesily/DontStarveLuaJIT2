@@ -2,7 +2,7 @@
 
 #include "TypeKnowledge.hpp"
 
-namespace dst::sdk {
+namespace native_sdk {
     struct ClangRecord {
         SourceRef source;
         bool definition;
@@ -18,4 +18,4 @@ namespace dst::sdk {
     };
 
     ClangUnit import_android_header(const std::filesystem::path &path);
-}// namespace dst::sdk
+}// namespace native_sdk

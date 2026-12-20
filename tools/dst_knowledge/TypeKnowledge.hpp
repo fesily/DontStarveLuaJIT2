@@ -2,7 +2,7 @@
 
 #include "Knowledge.hpp"
 
-namespace dst::sdk {
+namespace native_sdk {
     enum class TypeProperty { Field,
                               Return,
                               Parameter,
@@ -50,4 +50,4 @@ namespace dst::sdk {
     private:
         std::map<TypeSubject, std::set<TypeClaim>> facts;
     };
-}// namespace dst::sdk
+}// namespace native_sdk

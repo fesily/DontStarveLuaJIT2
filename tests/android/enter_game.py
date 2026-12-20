@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Launch DST Android 2.3.1 under Mac.apk and enter gameplay via the engine console.
 
-The fixture preloads a tiny arm64 ELF (fixture_console.cc) through Mac.apk's
-MACAPK_PRELOAD_SO hook, leaving only the Client0 instance reading std::cin.
+The fixture is an SDK module plugin (fixture_console.cc + generated NativeModule.hpp).
+The preloaded Android SDK framework admits and starts the guest module, which
+installs the console hooks and leaves only the Client0 instance reading std::cin.
 All gameplay automation lives in fixture.lua, staged into the game's
 <saves>/motd_images/ KleiFile mount and loaded through the engine stdin console
 with `dofile("dst_android_fixture.lua")`. The script hosts from MainScreen,
@@ -10,54 +11,27 @@ then is reloaded after the engine restarts instance_0, calls LobbyScreen's
 spawn callback directly (Wilson default, no button/panel clicks), closes the
 post-spawn dialog, and reports the HUD screen once ThePlayer exists.
 
-macOS-only; requires a built Mac.apk runtime with guest preload support and a
-warm DST 2.3.1 android-root cache.
+macOS-only; requires a built Mac.apk runtime with guest preload support, a warm
+DST 2.3.1 android-root cache, and the built Android loader and fixture.
 """
 import argparse
-import glob
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 DEFAULT_APK = "~/Downloads/dont-starve-together-mod_2.3.1-an1.com1.apk"
 DEFAULT_ROOT = "~/Library/Application Support/MacApk/com.playdigious.dst/android"
 DEFAULT_RUNTIME = "~/mac.apk/runtime/build/bin/macapk-runtime"
 HERE = os.path.dirname(os.path.abspath(__file__))
-PRELOAD_SRC = os.path.join(HERE, "fixture_console.cc")
+REPO = os.path.dirname(os.path.dirname(HERE))
+DEFAULT_LOADER = os.path.join(REPO, "builds", "sdk-android-guest", "libdst_sdk_android_loader.so")
+DEFAULT_PLUGIN = os.path.join(REPO, "builds", "sdk-android", "android-fixture", "libfixture_console.so")
 FIXTURE_LUA_SRC = os.path.join(HERE, "fixture.lua")
 FIXTURE_LUA_NAME = "dst_android_fixture.lua"
 FIXTURE_LOAD_CMD = 'dofile("%s")' % FIXTURE_LUA_NAME
-
-
-def find_lld():
-    candidates = [
-        shutil.which("ld.lld"),
-        "/opt/homebrew/opt/llvm@16/bin/ld.lld",
-        "/opt/homebrew/opt/llvm@17/bin/ld.lld",
-        "/opt/homebrew/opt/llvm/bin/ld.lld",
-    ]
-    candidates += sorted(glob.glob("/opt/homebrew/Cellar/llvm@*/bin/ld.lld"))
-    for path in candidates:
-        if path and os.path.isfile(path):
-            return path
-    raise SystemExit("ld.lld not found (need an LLVM linker for the arm64 preload ELF)")
-
-
-def build_preload(out_dir):
-    obj = os.path.join(out_dir, "fixture_console.o")
-    so = os.path.join(out_dir, "libfixture_console.so")
-    clangxx = shutil.which("clang++") or "/usr/bin/clang++"
-    subprocess.run(
-        [clangxx, "--target=aarch64-linux-android21", "-std=c++17", "-fPIC", "-O2",
-         "-fno-exceptions", "-fno-rtti", "-w", "-c", PRELOAD_SRC, "-o", obj],
-        check=True,
-    )
-    subprocess.run([find_lld(), "-shared", "-o", so, obj], check=True)
-    return so
 
 
 def stage_fixture_lua(android_root):
@@ -101,6 +75,8 @@ def main():
     parser.add_argument("--log", default="/tmp/dst231_enter_game.log")
     parser.add_argument("--menu-timeout", type=float, default=45.0)
     parser.add_argument("--game-timeout", type=float, default=90.0)
+    parser.add_argument("--sdk-loader", default=DEFAULT_LOADER, type=os.path.abspath)
+    parser.add_argument("--sdk-plugin", default=DEFAULT_PLUGIN, type=os.path.abspath)
     parser.add_argument("--no-wake", action="store_true",
                         help="do not run caffeinate -u to wake the display")
     args = parser.parse_args()
@@ -109,9 +85,11 @@ def main():
                         ("runtime", args.runtime)):
         if not os.path.exists(path):
             raise SystemExit(f"{label} not found: {path}")
-
-    work = tempfile.mkdtemp(prefix="dst-android-fixture-")
-    preload = build_preload(work)
+    for path in (args.sdk_loader, args.sdk_plugin):
+        if not os.path.isfile(path):
+            raise SystemExit(f"Missing SDK image: {path} (see sdk-android/README.md)")
+    if ":" in args.sdk_plugin:
+        raise SystemExit("SDK plugin path cannot contain ':'")
     staged_lua = stage_fixture_lua(args.android_root)
     log_path = args.log
     try:
@@ -122,7 +100,8 @@ def main():
     env = dict(os.environ)
     for key in ("MACAPK_PRELOAD_SO", "MACAPK_PRELOAD_AFTER"):
         env.pop(key, None)
-    env["MACAPK_PRELOAD_SO"] = preload
+    env["MACAPK_PRELOAD_SO"] = args.sdk_loader
+    env["DST_SDK_ANDROID_MODULES"] = args.sdk_plugin
     env["MACAPK_PRELOAD_AFTER"] = "libDontStarve.so"
     env["MACAPK_MOUSE_POINTER"] = "0"
     env["MACAPK_PAUSE_WHEN_HIDDEN"] = "0"
@@ -142,8 +121,10 @@ def main():
     )
     ok = False
     try:
+        if not wait_for(log_path, r"\[dst-sdk-android\] startup ok", 15):
+            raise SystemExit("SDK guest startup failed:\n" + read_log(log_path)[-3000:])
         if not wait_for(log_path, r"\[android-fixture\] console vtable hook installed", 15):
-            raise SystemExit("preload hook did not run (MACAPK_PRELOAD_SO unsupported?)")
+            raise SystemExit("SDK plugin initialization did not install the vtable hook")
         if not wait_for(log_path, r"\[android-fixture\] console PLT hook installed", 15):
             raise SystemExit("PLT hook failed to install")
         text = wait_for(log_path, r"\[instance_0\].*\[FrontEnd\] End Fade", args.menu_timeout)
@@ -214,7 +195,6 @@ def main():
                 caffeinate.kill()
             except OSError:
                 pass
-        shutil.rmtree(work, ignore_errors=True)
         try:
             os.unlink(staged_lua)
         except OSError:

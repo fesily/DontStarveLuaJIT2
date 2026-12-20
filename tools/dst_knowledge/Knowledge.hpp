@@ -4,7 +4,7 @@
 
 #include <optional>
 
-namespace dst::sdk {
+namespace native_sdk {
     struct BuildScope {
         std::string platform, module_sha256;
         auto operator<=>(const BuildScope &) const = default;
@@ -51,4 +51,4 @@ namespace dst::sdk {
     // Call separately per build. Aliases are explicit decisions for that build only.
     Review review_entries(const Model &sdk, const std::set<EntryClaim> &claims,
                           const std::map<std::string, std::string> &aliases = {});
-}// namespace dst::sdk
+}// namespace native_sdk

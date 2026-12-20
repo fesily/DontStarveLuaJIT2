@@ -1,0 +1,7 @@
+#include <NativeModule.hpp>
+
+// COFF orders contributions by suffix, independently of package/link order.
+#pragma section(".natsdk$B@package@", read)
+#pragma comment(linker, "/include:native_sdk_contract_@package@")
+extern "C" __declspec(allocate(".natsdk$B@package@")) constinit const auto native_sdk_contract_@package@ =
+        ::native_sdk::module::contract("@package@", "@contract@");

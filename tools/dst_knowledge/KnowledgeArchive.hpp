@@ -2,7 +2,7 @@
 
 #include "TypeKnowledge.hpp"
 
-namespace dst::sdk {
+namespace native_sdk {
     struct IdentityLink {
         std::string key;
         // Required for changes to an existing ID, including prototype corrections.
@@ -29,4 +29,4 @@ namespace dst::sdk {
         std::vector<KnowledgeRevision> history;
         std::map<std::string, std::string> latest, owners;
     };
-}// namespace dst::sdk
+}// namespace native_sdk

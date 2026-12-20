@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace dst::sdk {
+namespace native_sdk {
     void TypeKnowledge::add(TypeSubject subject, TypeClaim claim) {
         const auto &scope = claim.scope;
         const auto property = subject.property;
@@ -67,4 +67,4 @@ namespace dst::sdk {
             if (claim.evidence.validation == Validation::Verified && claim.value == *candidates.begin()) return claim.value;
         return std::nullopt;
     }
-}// namespace dst::sdk
+}// namespace native_sdk

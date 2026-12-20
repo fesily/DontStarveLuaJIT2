@@ -10,6 +10,8 @@ bind SceneGraphNode::MoveToBack() = symbol("_ZN14SceneGraphNode10MoveToBackEv");
 bind SceneGraphNode::MoveToFront() = symbol("_ZN14SceneGraphNode11MoveToFrontEv");
 bind SceneGraphNode::SetAABBDirty() = symbol("_ZN14SceneGraphNode12SetAABBDirtyEv");
 
+bind cSimulation::GetConsoleEnabledConfiguration() = symbol("_ZN11cSimulation30GetConsoleEnabledConfigurationEv");
+
 bind cEntity::MoveToBack() = symbol("_ZN7cEntity10MoveToBackEv");
 bind cEntity::SetVisible(bool) = symbol("_ZN7cEntity10SetVisibleEb");
 bind cEntity::AddFollower(FollowerComponent*) = symbol("_ZN7cEntity11AddFollowerEP17FollowerComponent");

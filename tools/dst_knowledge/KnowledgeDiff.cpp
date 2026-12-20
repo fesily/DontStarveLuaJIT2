@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace dst::sdk {
+namespace native_sdk {
     std::string FactSnapshot::state() const {
         if (key.empty()) return "missing";
         if (observations.empty()) return "present";
@@ -110,4 +110,4 @@ namespace dst::sdk {
         collect(after, result.after, false);
         return result;
     }
-}// namespace dst::sdk
+}// namespace native_sdk

@@ -4,7 +4,7 @@
 #include <limits>
 #include <sstream>
 
-namespace dst::sdk {
+namespace native_sdk {
     void import_symbols(Knowledge &knowledge, const std::filesystem::path &path, std::string revision) {
         const auto doc = detail::read_database(path);
         const BuildScope scope{doc.at("platform").get<std::string>(), doc.at("module_sha256").get<std::string>()};
@@ -67,4 +67,4 @@ namespace dst::sdk {
         }
         return result;
     }
-}// namespace dst::sdk
+}// namespace native_sdk
