@@ -5,6 +5,12 @@
  * vtable function words to the matching symbols of this module. Generated
  * bullet_symbols.inc maps exported symbol names to this module's ELF offsets.
  */
+#ifdef BT_FIXTURE_COLLISION_DIAG
+#include "bullet_collision_diag.h"
+#endif
+#ifdef BT_FIXTURE_DST_BATCH
+#include "bullet_dst_batch.h"
+#endif
 extern "C" {
 extern char _ZTV13cConsoleInput[];
 extern int mprotect(void *, unsigned long, int);
@@ -13,11 +19,32 @@ extern void *malloc(unsigned long);
 extern void *calloc(unsigned long, unsigned long);
 extern char __ehdr_start[];
 extern int clock_gettime(int, void *);
+#ifdef BT_FIXTURE_MOTION
+extern unsigned long pthread_self();
+extern unsigned char _ZN12cApplication19gUseThreadedPhysicsE;
+#endif
 struct lua_State;
 extern void lua_pushcclosure(lua_State *, int (*)(lua_State *), int);
 extern void lua_setfield(lua_State *, int, const char *);
 extern int lua_toboolean(lua_State *, int);
+#ifdef BT_FIXTURE_LUA_CONTACTS
+extern const void *lua_topointer(lua_State *, int);
+extern int lua_type(lua_State *, int);
+#endif
 }
+
+#ifdef BULLET282_TEST_SINGLE_CHILD
+extern int bt282SingleChildCalls();
+#endif
+#ifdef BULLET282_TEST_COMPOUND_LEAF
+extern unsigned long long bt282CompoundLeafHits();
+#endif
+#ifdef BULLET282_TEST_PAIR_CACHE
+extern unsigned long long bt282PairCacheHits();
+#endif
+#ifdef BULLET282_TEST_NEON_CAPSULE
+extern unsigned long long bt282GetNeonCapsuleTestHits();
+#endif
 
 using u8 = unsigned char;
 using u16 = unsigned short;
@@ -134,6 +161,13 @@ static u64 game_image_base()
 {
     return reinterpret_cast<u64>(_ZTV13cConsoleInput) - kConsoleInputVTableVa;
 }
+
+#ifdef BT_FIXTURE_DST_BATCH
+__attribute__((visibility("hidden"))) const void *btFixtureGameBase()
+{
+    return reinterpret_cast<const void *>(game_image_base());
+}
+#endif
 
 static int segment_prot(const Elf64Phdr *phdr, u16 phnum, u64 base, u64 va)
 {
@@ -302,6 +336,28 @@ static int world_body_count(void *world)
 }
 
 struct MetricState {
+#ifdef BT_FIXTURE_MOTION
+    unsigned long owner;
+    void *stepping;
+    u64 motion_sync_calls, motion_sync_ns;
+    u64 motion_queued, motion_flushed, motion_flushes;
+#endif
+#ifdef BULLET282_TEST_SINGLE_CHILD
+    u64 single_child_hits;
+#endif
+#ifdef BULLET282_TEST_COMPOUND_LEAF
+    u64 compound_leaf_hits;
+#endif
+#ifdef BULLET282_TEST_PAIR_CACHE
+    u64 pair_cache_hits;
+#endif
+#ifdef BULLET282_TEST_NEON_CAPSULE
+    u64 neon_capsule_hits;
+#endif
+#ifdef BT_FIXTURE_LUA_CONTACTS
+    const void *contact_function;
+    u64 contact_pcalls, matched_pcalls, matched_callbacks;
+#endif
     u64 predict_calls;
     u64 bodies_total;
     u64 predict_ns_total;
@@ -339,6 +395,27 @@ struct MetricState {
 };
 
 static MetricState g_metrics;
+#ifdef BT_FIXTURE_LUA_CONTACTS
+static int (*original_pcall)(lua_State *, int, int, int);
+static bool pcall_seen;
+
+static int trace_pcall(lua_State *L, int nargs, int nresults, int errfunc)
+{
+    if (!__atomic_load_n(&pcall_seen, __ATOMIC_RELAXED))
+        __atomic_store_n(&pcall_seen, true, __ATOMIC_RELAXED);
+    // The game stores a registry reference. Do not replace the global function:
+    // match its identity on the stack immediately before the protected call.
+    if (nargs == 12 && collision_diag::isSampling() && collision_diag::context.in_processed) {
+        ++g_metrics.contact_pcalls;
+        if (g_metrics.contact_function && lua_topointer(L, -nargs - 1) == g_metrics.contact_function) {
+            ++g_metrics.matched_pcalls;
+            if (!collision_diag::context.entered_lua) ++g_metrics.matched_callbacks;
+            collision_diag::context.entered_lua = true;
+        }
+    }
+    return original_pcall(L, nargs, nresults, errfunc);
+}
+#endif
 static bool measuring;
 static int phase = -1;
 enum Phase { Predict, Collision, Islands, Solve, Integrate };
@@ -364,6 +441,30 @@ static bool track_world(void *world)
     }
     return true;
 }
+
+#ifdef BT_FIXTURE_MOTION
+static bool on_simulation_thread()
+{
+    return pthread_self() == g_metrics.owner && !_ZN12cApplication19gUseThreadedPhysicsE;
+}
+
+__attribute__((visibility("hidden"))) u64 btFixtureMotionBegin(void *world)
+{
+    if (!measuring || g_metrics.stepping != world) return 0;
+    if (!on_simulation_thread()) {
+        g_metrics.invalid = true;
+        return 0;
+    }
+    return now_ns(kClockMonotonic);
+}
+
+__attribute__((visibility("hidden"))) void btFixtureMotionEnd(u64 started)
+{
+    g_metrics.motion_sync_ns += now_ns(kClockMonotonic) - started;
+    ++g_metrics.motion_sync_calls;
+    if (!on_simulation_thread()) g_metrics.invalid = true;
+}
+#endif
 
 struct PhaseScope {
     int previous;
@@ -429,7 +530,11 @@ static void sample_world_state(void *world)
 static void log_metrics(u64 elapsed)
 {
     u64 epoch_ns = now_ns(kClockRealtime);
+#ifdef BT_FIXTURE_COLLISION_DIAG
+    char buf[4096];
+#else
     char buf[2048];
+#endif
     char *p = buf;
     p = append_text(p, "[bullet282-metrics]");
     p = append_text(p, " profile=" BT_FIXTURE_PROFILE);
@@ -462,6 +567,13 @@ static void log_metrics(u64 elapsed)
     p = append_field(p, "step_calls", g_metrics.step_calls);
     p = append_field(p, "step_us_total", g_metrics.step_ns_total / 1000);
     p = append_field(p, "step_us_max", g_metrics.step_ns_max / 1000);
+#ifdef BT_FIXTURE_MOTION
+    p = append_field(p, "motion_sync_calls", g_metrics.motion_sync_calls);
+    p = append_field(p, "motion_sync_ns", g_metrics.motion_sync_ns);
+    p = append_field(p, "motion_queued", g_metrics.motion_queued);
+    p = append_field(p, "motion_flushed", g_metrics.motion_flushed);
+    p = append_field(p, "motion_flushes", g_metrics.motion_flushes);
+#endif
     p = append_field(p, "collision_us_total", g_metrics.collision_ns_total / 1000);
     p = append_field(p, "island_us_total", g_metrics.island_ns_total / 1000);
     p = append_field(p, "solve_us_total", g_metrics.solve_ns_total / 1000);
@@ -480,6 +592,31 @@ static void log_metrics(u64 elapsed)
     p = append_field(p, "min_batch", g_metrics.min_solver_batch);
     p = append_field(p, "use_ccd", g_metrics.use_continuous);
     p = append_field(p, "speculative", g_metrics.speculative);
+#ifdef BT_FIXTURE_COLLISION_DIAG
+    p = append_field(p, "diag_schema", 1);
+#define BT_EMIT(name) p = append_field(p, "diag_" #name, collision_diag::stats.name);
+    BT_DIAG_FIELDS(BT_EMIT)
+#undef BT_EMIT
+#ifdef BULLET282_TEST_SINGLE_CHILD
+    p = append_field(p, "single_child_hits", g_metrics.single_child_hits);
+#endif
+#ifdef BULLET282_TEST_COMPOUND_LEAF
+    p = append_field(p, "compound_leaf_hits", g_metrics.compound_leaf_hits);
+#endif
+#ifdef BULLET282_TEST_PAIR_CACHE
+    p = append_field(p, "pair_cache_hits", g_metrics.pair_cache_hits);
+#endif
+#ifdef BULLET282_TEST_NEON_CAPSULE
+    p = append_field(p, "neon_capsule_hits", g_metrics.neon_capsule_hits);
+#endif
+#ifdef BT_FIXTURE_LUA_CONTACTS
+    p = append_field(p, "lua_probe_seen", __atomic_load_n(&pcall_seen, __ATOMIC_RELAXED));
+    p = append_field(p, "lua_contact_known", g_metrics.contact_function != nullptr);
+    p = append_field(p, "lua_contact_pcalls", g_metrics.contact_pcalls);
+    p = append_field(p, "lua_contact_matches", g_metrics.matched_pcalls);
+    p = append_field(p, "lua_contact_callbacks", g_metrics.matched_callbacks);
+#endif
+#endif
     *p++ = '\n';
     write(2, buf, static_cast<unsigned long>(p - buf));
 }
@@ -489,10 +626,34 @@ static int measurement_boundary(lua_State *L)
 {
     if (lua_toboolean(L, 1)) {
         g_metrics = {};
+#ifdef BT_FIXTURE_MOTION
+        g_metrics.owner = pthread_self();
+#endif
+#ifdef BT_FIXTURE_DST_BATCH
+        dst_motion_batch::reset_stats();
+#endif
+#ifdef BT_FIXTURE_LUA_CONTACTS
+        if (lua_type(L, 2) == 6) // LUA_TFUNCTION
+            g_metrics.contact_function = lua_topointer(L, 2);
+#endif
+#ifdef BT_FIXTURE_COLLISION_DIAG
+        collision_diag::stats = {};
+#endif
         g_metrics.started_ns = now_ns(kClockMonotonic);
         measuring = true;
     } else if (measuring) {
         measuring = false;
+#ifdef BT_FIXTURE_MOTION
+        if (g_metrics.stepping || !on_simulation_thread()) g_metrics.invalid = true;
+#endif
+#ifdef BT_FIXTURE_DST_BATCH
+        const auto stats = dst_motion_batch::stats();
+        g_metrics.motion_queued = stats.queued;
+        g_metrics.motion_flushed = stats.flushed;
+        g_metrics.motion_flushes = stats.flushes;
+        if (stats.faults || stats.scopes_active != g_metrics.motion_sync_calls)
+            g_metrics.invalid = true;
+#endif
         log_metrics(now_ns(kClockMonotonic) - g_metrics.started_ns);
     }
     return 0;
@@ -530,8 +691,22 @@ static int replace_step_probe(void *world, float time_step, int max_sub_steps,
     }
     bool track = track_world(world);
     u64 started = track ? now_ns(kClockMonotonic) : 0;
+#ifdef BT_FIXTURE_MOTION
+    const auto previous_calls = g_metrics.predict_calls;
+    const auto previous_syncs = g_metrics.motion_sync_calls;
+    if (track) {
+        if (g_metrics.stepping || !on_simulation_thread()) g_metrics.invalid = true;
+        g_metrics.stepping = world;
+    }
+#endif
     int result = g_orig_step(world, time_step, max_sub_steps, fixed_time_step);
     if (track) {
+#ifdef BT_FIXTURE_MOTION
+        g_metrics.stepping = nullptr;
+        const auto substeps = g_metrics.predict_calls - previous_calls;
+        if (g_metrics.motion_sync_calls - previous_syncs != (substeps ? substeps : 1))
+            g_metrics.invalid = true;
+#endif
         u64 elapsed = now_ns(kClockMonotonic) - started;
         ++g_metrics.step_calls;
         g_metrics.step_ns_total += elapsed;
@@ -566,9 +741,46 @@ static void replace_collision_probe(void *world)
 {
     if (!track_world(world)) return g_orig_collision(world);
     PhaseScope scope(Collision);
+#ifdef BT_FIXTURE_COLLISION_DIAG
+    const auto previous = collision_diag::context;
+#ifdef BT_DIAG_THREAD_HITS
+    if (previous.active) g_metrics.invalid = true;
+#endif
+    collision_diag::context = {world, false, false, false};
+#endif
+#ifdef BULLET282_TEST_SINGLE_CHILD
+    const int single_before = bt282SingleChildCalls();
+#endif
+#ifdef BULLET282_TEST_COMPOUND_LEAF
+    const auto leaf_before = bt282CompoundLeafHits();
+#endif
+#ifdef BULLET282_TEST_PAIR_CACHE
+    const auto cache_before = bt282PairCacheHits();
+#endif
+#ifdef BULLET282_TEST_NEON_CAPSULE
+    const auto neon_before = bt282GetNeonCapsuleTestHits();
+#endif
     u64 started = now_ns(kClockMonotonic);
     g_orig_collision(world);
     g_metrics.collision_ns_total += now_ns(kClockMonotonic) - started;
+#ifdef BULLET282_TEST_SINGLE_CHILD
+    g_metrics.single_child_hits += bt282SingleChildCalls() - single_before;
+#endif
+#ifdef BULLET282_TEST_COMPOUND_LEAF
+    g_metrics.compound_leaf_hits += bt282CompoundLeafHits() - leaf_before;
+#endif
+#ifdef BULLET282_TEST_PAIR_CACHE
+    g_metrics.pair_cache_hits += bt282PairCacheHits() - cache_before;
+#endif
+#ifdef BULLET282_TEST_NEON_CAPSULE
+    g_metrics.neon_capsule_hits += bt282GetNeonCapsuleTestHits() - neon_before;
+#endif
+#ifdef BT_FIXTURE_COLLISION_DIAG
+    collision_diag::context = previous;
+#ifdef BT_DIAG_THREAD_HITS
+    if (collision_diag::stats.nested_world) g_metrics.invalid = true;
+#endif
+#endif
     sample_world_state(world);
     g_metrics.manifolds_total += g_metrics.manifolds;
     g_metrics.active_total += g_metrics.active_bodies;
@@ -724,6 +936,14 @@ __attribute__((constructor)) static void bullet_full_replace_init(void)
             if (!match)
                 continue;
             const char *name = names + syms[sym_index].name;
+#ifdef BT_FIXTURE_LUA_CONTACTS
+            if (plt_only && same_str(name, "lua_pcall")) {
+                u64 location = base + entries[i].offset;
+                original_pcall = *reinterpret_cast<int (**)(lua_State *, int, int, int)>(location);
+                patch_word(location, reinterpret_cast<u64>(&trace_pcall), phdr, ehdr->phnum, base);
+                continue;
+            }
+#endif
             if (plt_only && same_str(name, "luaL_openlibs")) {
                 u64 location = base + entries[i].offset;
                 original_openlibs = *reinterpret_cast<void (**)(lua_State *)>(location);

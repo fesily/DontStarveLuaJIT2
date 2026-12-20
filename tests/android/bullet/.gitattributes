@@ -1,0 +1,2 @@
+# Unified diff context starts with a space, even before a source tab.
+*.patch whitespace=-space-before-tab

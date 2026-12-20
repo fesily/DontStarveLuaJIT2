@@ -3,6 +3,9 @@
  * The caller is lane 0; three workers wait on a condition variable and join
  * before btParallelFor282 returns.
  */
+#ifdef BT_FIXTURE_COLLISION_DIAG
+#include "bullet_collision_diag.h"
+#endif
 extern "C" {
 extern long write(int, const void *, unsigned long);
 extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
@@ -86,6 +89,9 @@ extern "C" void btAndroidParallelFor282(int count, void (*function)(int, void *)
     }
     // A nested/competing submission must not overwrite a live stack context.
     if (__atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQUIRE)) {
+#ifdef BT_FIXTURE_COLLISION_DIAG
+        collision_diag::add(collision_diag::stats.busy);
+#endif
         for (int i = 0; i < count; ++i)
             function(i, context);
         return;

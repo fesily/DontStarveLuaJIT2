@@ -1,0 +1,214 @@
+diff --git orig/btCollisionDispatcher.cpp diag/btCollisionDispatcher.cpp
+index 3d9e849..cbcec67 100644
+--- orig/btCollisionDispatcher.cpp
++++ diag/btCollisionDispatcher.cpp
+@@ -18,2 +18,4 @@ subject to the following restrictions:
+ #include "btCollisionDispatcher.h"
++#include "bullet_collision_diag.h"
++#include "BulletCollision/CollisionShapes/btCompoundShape.h"
+
+@@ -236,2 +238,32 @@ public:
+ 	{
++		using namespace collision_diag;
++		if (isSampling() && context.sampled) {
++			const auto *a = static_cast<const btCollisionObject*>(pair.m_pProxy0->m_clientObject)->getCollisionShape();
++			const auto *b = static_cast<const btCollisionObject*>(pair.m_pProxy1->m_clientObject)->getCollisionShape();
++			const auto capsule = [](const btCollisionShape *shape) {
++				if (shape->getShapeType() != COMPOUND_SHAPE_PROXYTYPE) return false;
++				const auto *compound = static_cast<const btCompoundShape*>(shape);
++				return compound->getNumChildShapes() == 1 &&
++					compound->getChildShape(0)->getShapeType() == CAPSULE_SHAPE_PROXYTYPE;
++			};
++			Count *bucket, *elapsed;
++			if (capsule(a) && capsule(b)) {
++				bucket = &stats.capsules; elapsed = &stats.capsules_ns;
++			} else if (a->isCompound() || b->isCompound()) {
++				bucket = &stats.compounds; elapsed = &stats.compounds_ns;
++			} else if (a->isConvex() && b->isConvex()) {
++				bucket = &stats.primitive; elapsed = &stats.primitive_ns;
++			} else {
++				bucket = &stats.other; elapsed = &stats.other_ns;
++			}
++			++*bucket;
++			++stats.sample_pairs;
++			if (!pair.m_algorithm) ++stats.new_pairs;
++			context.sampling_pair = true;
++			const Count start = now();
++			(*m_dispatcher->getNearCallback())(pair,*m_dispatcher,m_dispatchInfo);
++			*elapsed += now() - start;
++			context.sampling_pair = false;
++			return false;
++		}
+ 		(*m_dispatcher->getNearCallback())(pair,*m_dispatcher,m_dispatchInfo);
+@@ -247,3 +279,7 @@ void	btCollisionDispatcher::dispatchAllCollisionPairs(btOverlappingPairCache* pa
+ #if defined(BULLET282_PARALLEL_NARROWPHASE) || defined(BULLET282_PARALLEL_NEW_PAIRS)
++    collision_diag::add(collision_diag::stats.pairs, pairCache->getNumOverlappingPairs());
+     if (btDispatchPairs282(*this, *pairCache, dispatchInfo, dispatcher)) return;
++#else
++    collision_diag::add(collision_diag::stats.pairs, pairCache->getNumOverlappingPairs());
++    collision_diag::add(collision_diag::stats.stock);
+ #endif
+diff --git orig/btCollisionWorld.cpp diag/btCollisionWorld.cpp
+index 28cde1e..64c78a6 100644
+--- orig/btCollisionWorld.cpp
++++ diag/btCollisionWorld.cpp
+@@ -16,2 +16,3 @@ subject to the following restrictions:
+ #include "btCollisionWorld.h"
++#include "bullet_collision_diag.h"
+ #include "btCollisionDispatcher.h"
+@@ -225,6 +226,11 @@ void	btCollisionWorld::performDiscreteCollisionDetection()
+
++	using namespace collision_diag;
++	WorldScope scope(this);
++	Count first = context.active ? now() : 0;
+ 	updateAabbs();
+
++	Count second = context.active ? now() : 0;
+ 	computeOverlappingPairs();
+
++	Count third = context.active ? now() : 0;
+ 	btDispatcher* dispatcher = getDispatcher();
+@@ -235,2 +241,13 @@ void	btCollisionWorld::performDiscreteCollisionDetection()
+ 	}
++	if (context.active) {
++		const Count elapsed = now() - third;
++		++stats.steps;
++		stats.aabb_ns += second - first;
++		stats.overlap_ns += third - second;
++		stats.dispatch_ns += elapsed;
++		if (context.sampled) {
++			++stats.samples;
++			stats.sample_dispatch_ns += elapsed;
++		}
++	}
+
+diff --git orig/btParallelNarrowphase.cpp diag/btParallelNarrowphase.cpp
+index ef11953..4bc93e3 100644
+--- orig/btParallelNarrowphase.cpp
++++ diag/btParallelNarrowphase.cpp
+@@ -4,2 +4,3 @@
+ #include "btParallelNarrowphase.h"
++#include "bullet_collision_diag.h"
+ #include "btBoxBoxCollisionAlgorithm.h"
+@@ -63,15 +64,16 @@ namespace {
+         auto *algorithm = pair.m_algorithm;
+-        if (!algorithm) return false;
++        using namespace collision_diag;
++        if (!algorithm) return reject(stats.uncached);
+         const auto *a = static_cast<const btCollisionObject *>(pair.m_pProxy0->m_clientObject);
+         const auto *b = static_cast<const btCollisionObject *>(pair.m_pProxy1->m_clientObject);
+-        if (a->hasCustomCollisionFilter() || b->hasCustomCollisionFilter()) return false;
+-        if (a->isStaticOrKinematicObject() && b->isStaticOrKinematicObject()) return false;
++        if (a->hasCustomCollisionFilter() || b->hasCustomCollisionFilter()) return reject(stats.filter);
++        if (a->isStaticOrKinematicObject() && b->isStaticOrKinematicObject()) return reject(stats.static_pair);
+         const int shape = a->getCollisionShape()->getShapeType();
+-        if (b->getCollisionShape()->getShapeType() != shape) return false;
++        if (b->getCollisionShape()->getShapeType() != shape) return reject(stats.mixed);
+         switch (shape) {
+             case BOX_SHAPE_PROXYTYPE:
+-                if (typeid(*algorithm) != typeid(btBoxBoxCollisionAlgorithm)) return false;
++                if (typeid(*algorithm) != typeid(btBoxBoxCollisionAlgorithm)) return reject(stats.algorithm);
+                 break;
+             case SPHERE_SHAPE_PROXYTYPE:
+-                if (typeid(*algorithm) != typeid(btSphereSphereCollisionAlgorithm)) return false;
++                if (typeid(*algorithm) != typeid(btSphereSphereCollisionAlgorithm)) return reject(stats.algorithm);
+                 break;
+@@ -80,3 +82,3 @@ namespace {
+                 // This analytic branch returns before accessing the shared GJK simplex solver.
+-                if (typeid(*algorithm) != typeid(btConvexConvexAlgorithm)) return false;
++                if (typeid(*algorithm) != typeid(btConvexConvexAlgorithm)) return reject(stats.algorithm);
+                 break;
+@@ -84,3 +86,3 @@ namespace {
+             default:
+-                return false;
++                return reject(stats.shape);
+         }
+@@ -89,3 +91,3 @@ namespace {
+         algorithm->getAllContactManifolds(scratch);
+-        if (scratch.size() != 1) return false;
++        if (scratch.size() != 1) return reject(stats.manifold_count);
+         auto *manifold = scratch[0];
+@@ -93,4 +95,5 @@ namespace {
+         if (index < 0 || index >= owner.getNumManifolds() || owner.getManifoldByIndexInternal(index) != manifold ||
+-            manifold->getBody0() != a || manifold->getBody1() != b || seen[index])
+-            return false;
++            manifold->getBody0() != a || manifold->getBody1() != b)
++            return reject(stats.ownership);
++        if (seen[index]) return reject(stats.duplicate);
+         seen[index] = 1;
+@@ -109,9 +112,18 @@ bool btDispatchPairs282(btCollisionDispatcher &owner, btOverlappingPairCache &ca
+ #endif
+-    if (dispatcher != &owner || typeid(owner) != typeid(btCollisionDispatcher) ||
+-        typeid(cache) != typeid(btHashedOverlappingPairCache) || info.m_debugDraw ||
+-        info.m_dispatchFunc != btDispatcherInfo::DISPATCH_DISCRETE || requiresSerialDispatch(owner))
+-        return false;
++    using namespace collision_diag;
++    if (dispatcher != &owner) return reject(stats.dispatcher);
++    if (typeid(owner) != typeid(btCollisionDispatcher)) return reject(stats.owner_type);
++    if (typeid(cache) != typeid(btHashedOverlappingPairCache)) return reject(stats.cache_type);
++    if (info.m_debugDraw) return reject(stats.debug);
++    if (info.m_dispatchFunc != btDispatcherInfo::DISPATCH_DISCRETE) return reject(stats.mode);
++    if (requiresSerialDispatch(owner)) {
++        if (owner.getNearCallback() != btCollisionDispatcher::defaultNearCallback) return reject(stats.near);
++        if (gContactAddedCallback) return reject(stats.added);
++        if (gContactDestroyedCallback) return reject(stats.destroyed);
++        return reject(stats.processed);
++    }
++    const auto previousRuns = context.active ? stats.runs : 0;
+
+     const int count = cache.getNumOverlappingPairs();
+-    if (count < minimumPairs) return false;
++    if (count < minimumPairs) return reject(stats.few_pairs);
+     auto *pairs = cache.getOverlappingPairArrayPtr();
+@@ -124,3 +136,3 @@ bool btDispatchPairs282(btCollisionDispatcher &owner, btOverlappingPairCache &ca
+ #ifdef BULLET282_PARALLEL_NARROWPHASE
+-    if (!cold && owner.getNumManifolds() < minimumPairs) return false;
++    if (!cold && owner.getNumManifolds() < minimumPairs) return reject(stats.few_manifolds);
+     // Scheduling and deferred refresh can outweigh cheap geometry at 2048 pairs.
+@@ -129,3 +141,3 @@ bool btDispatchPairs282(btCollisionDispatcher &owner, btOverlappingPairCache &ca
+             auto *algorithm = pairs[i].m_algorithm;
+-            if (!algorithm || typeid(*algorithm) != typeid(btBoxBoxCollisionAlgorithm)) return false;
++            if (!algorithm || typeid(*algorithm) != typeid(btBoxBoxCollisionAlgorithm)) return reject(stats.small_nonbox);
+         }
+@@ -165,4 +177,9 @@ bool btDispatchPairs282(btCollisionDispatcher &owner, btOverlappingPairCache &ca
+             while (end < count && supportsPair(pairs[end], scratch, owner, seen)) ++end;
++            if (context.active && Count(end - begin) > stats.longest) stats.longest = end - begin;
++        } else {
++            add(count - begin < minimumPairs ? stats.tail : stats.callback_changed);
+         }
+         if (end - begin >= minimumPairs) {
++            add(stats.runs);
++            add(stats.run_pairs, end - begin);
+             const bool defer = gContactProcessedCallback != nullptr;
+@@ -192,2 +209,3 @@ bool btDispatchPairs282(btCollisionDispatcher &owner, btOverlappingPairCache &ca
+         } else {
++            add(stats.short_pairs, end - begin);
+             for (int i = begin; i < end; ++i) owner.getNearCallback()(pairs[i], owner, info);
+@@ -202,2 +220,3 @@ bool btDispatchPairs282(btCollisionDispatcher &owner, btOverlappingPairCache &ca
+     }
++    if (context.active) add(stats.runs == previousRuns ? stats.no_run : stats.scheduled);
+     return true;
+diff --git orig/btPersistentManifold.cpp diag/btPersistentManifold.cpp
+index 1beff37..da21a78 100644
+--- orig/btPersistentManifold.cpp
++++ diag/btPersistentManifold.cpp
+@@ -17,2 +17,3 @@ subject to the following restrictions:
+ #include "btPersistentManifold.h"
++#include "bullet_collision_diag.h"
+ #include "LinearMath/btTransform.h"
+@@ -302,4 +303,14 @@ void btPersistentManifold::refreshContactPoints(const btTransform& trA,const btT
+ 				//contact point processed callback
+-				if (gContactProcessedCallback)
++				if (gContactProcessedCallback) {
++					using namespace collision_diag;
++					const Count start = isSampling() && context.sampling_pair ? now() : 0;
++#ifdef BT_FIXTURE_LUA_CONTACTS
++					ProcessedScope trace(start != 0);
++#endif
+ 					(*gContactProcessedCallback)(manifoldPoint,(void*)m_body0,(void*)m_body1);
++					if (start) {
++						stats.callback_ns += now() - start;
++						++stats.callbacks;
++					}
++				}
+ 			}

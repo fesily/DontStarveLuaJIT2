@@ -1,0 +1,33 @@
+diff --git orig/btDiscreteDynamicsWorld.cpp motion/btDiscreteDynamicsWorld.cpp
+--- orig/btDiscreteDynamicsWorld.cpp
++++ motion/btDiscreteDynamicsWorld.cpp
+@@ -18,2 +18,15 @@
+ #include "btDiscreteDynamicsWorld.h"
++#ifdef BT_FIXTURE_DST_BATCH
++#include "bullet_dst_batch.h"
++extern const void *btFixtureGameBase();
++#endif
++extern unsigned long long btFixtureMotionBegin(void *);
++extern void btFixtureMotionEnd(unsigned long long);
++namespace {
++struct MotionTimer {
++	unsigned long long start;
++	explicit MotionTimer(void *world) : start(btFixtureMotionBegin(world)) {}
++	~MotionTimer() { if (start) btFixtureMotionEnd(start); }
++};
++}
+ #ifdef BULLET282_FAST_MOTION
+@@ -397,2 +410,6 @@
+ 				interpolatedTransform);
++#ifdef BT_FIXTURE_DST_BATCH
++			if (dst_motion_batch::tryQueue(this, body->getMotionState(), &interpolatedTransform))
++				return;
++#endif
+ 			body->getMotionState()->setWorldTransform(interpolatedTransform);
+@@ -406,2 +423,6 @@
+ 	BT_PROFILE("synchronizeMotionStates");
++	MotionTimer timer(this);
++#ifdef BT_FIXTURE_DST_BATCH
++	dst_motion_batch::SyncScope batch(btFixtureGameBase(), this, timer.start != 0);
++#endif
+ 	if (m_synchronizeAllMotionStates)
