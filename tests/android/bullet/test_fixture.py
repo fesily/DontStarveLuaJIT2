@@ -59,6 +59,25 @@ def motion_sample(profile):
 
 
 class FixtureTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("clang++"), "requires clang++")
+    def test_adaptive_gc_policy(self):
+        source = Path(__file__).resolve().parents[1] / "test_adaptive_gc.cpp"
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "gc-policy"
+            subprocess.run(["clang++", "-std=c++20", str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_adaptive_gc_opt_in(self):
+        game = runner.enter_game
+        with patch.object(game, "build_sdk_plugin") as build:
+            game.build_fixture_plugin("out")
+            self.assertEqual(build.call_args.args[3], [])
+            game.build_fixture_plugin("out", world_seed=123456, adaptive_gc=True)
+            flags = build.call_args.args[3]
+            self.assertIn("-DFIXTURE_WORLD_SEED=123456", flags)
+            self.assertIn("-DFIXTURE_ADAPTIVE_GC=1", flags)
+            self.assertIn("-mno-outline-atomics", flags)
+
     def test_sdk_runtime_env_is_scoped_to_child(self):
         parent = {"HOME": "/home/test", "MACAPK_ANDROID_ENVIRON": "1",
                   "DST_SDK_ANDROID_MODULES": "stale.so", "DJ_FLIGHT_PREFIX": "stale",

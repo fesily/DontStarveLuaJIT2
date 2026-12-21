@@ -104,8 +104,11 @@ def build_sdk_plugin(source, out_dir, output_name, defines=(), contracts=DEFAULT
     return so
 
 
-def build_fixture_plugin(out_dir, world_seed=None, contracts=DEFAULT_CONTRACTS):
+def build_fixture_plugin(out_dir, world_seed=None, contracts=DEFAULT_CONTRACTS, *, adaptive_gc=False):
     defines = [f"-DFIXTURE_WORLD_SEED={int(world_seed)}"] if world_seed is not None else []
+    if adaptive_gc:
+        # Freestanding fixture has no compiler-rt __aarch64_cas8_* helpers.
+        defines.extend(["-DFIXTURE_ADAPTIVE_GC=1", "-mno-outline-atomics"])
     return build_sdk_plugin(
         FIXTURE_PLUGIN_SRC, out_dir, "libfixture_console.so", defines, contracts)
 

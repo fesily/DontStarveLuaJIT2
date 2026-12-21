@@ -7,6 +7,18 @@ import unittest
 
 @unittest.skipUnless(sys.platform == "darwin", "hosted Android driver uses libproc")
 class ExternalWall(unittest.TestCase):
+    def test_frame_trace_uses_only_complete_intervals(self):
+        from soak import guest_swap_stats
+        text = ("[frame-trace] guest-swap n=4 dt_us=300000,20000,260000,40000 t_end=2.000000\n"
+                "[frame-trace] guest-swap n=2 dt_us=100000 t_end=2.100000\n")
+        row = guest_swap_stats(text, 1.6, 1.97)
+        self.assertEqual(row["samples"], 2)
+        self.assertEqual(row["covered_s"], .28)
+        self.assertEqual(row["over_250ms"], 1)
+        self.assertEqual(row["p50_ms"], 20)
+        self.assertEqual(row["skipped_batches"], 1)
+        self.assertNotIn("over_100ms", guest_swap_stats(text, 3, 4))
+
     def analyze(self, missing="butterfly", gap=0, error=None):
         from soak import analyze
         lines, markers = [], []

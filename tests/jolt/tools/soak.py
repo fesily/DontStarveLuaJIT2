@@ -62,6 +62,34 @@ def taskinfo(pid):
     return {"rss_bytes": info.rss, "threads": info.threads}
 
 
+def guest_swap_stats(text, start_s, end_s):
+    """Mac.apk flushes complete batches only. Keep intervals fully inside the window."""
+    start, end = round(start_s * 1e6), round(end_s * 1e6)
+    durations = []
+    skipped = 0
+    for count, raw, stamp in re.findall(
+            r"\[frame-trace\] guest-swap n=(\d+) dt_us=([\d,]+) t_end=(\d+\.\d+)", text):
+        values = raw.split(",")
+        if len(values) != int(count) or not all(values):
+            skipped += 1
+            continue
+        t = round(float(stamp) * 1e6)
+        for dt in reversed(values):
+            us = int(dt)
+            if start <= t - us and t <= end:
+                durations.append(us)
+            t -= us
+    durations.sort()
+    n = len(durations)
+    result = dict(samples=n, covered_s=sum(durations) / 1e6, skipped_batches=skipped)
+    if n:
+        for p in (50, 95, 99, 100):
+            result[f"p{p}_ms"] = durations[(p * n - 1) // 100] / 1000
+        for ms in (100, 250):
+            result[f"over_{ms}ms"] = sum(us > ms * 1000 for us in durations)
+    return result
+
+
 class Observer:
     def __init__(self, output, proc):
         self.proc = proc
@@ -341,6 +369,10 @@ def analyze(obs, result, args):
                                    and all(row["check"].get("alive") == 1504 for row in rows))
     if begin and end:
         result["elapsed_window_s"] = end[-1]["elapsed_s"] - begin[0]["elapsed_s"]
+        if result.get("frame_trace"):
+            origin = result["observer_start_monotonic_s"]
+            result["guest_swap"] = guest_swap_stats(
+                text, origin + begin[0]["elapsed_s"], origin + end[-1]["elapsed_s"])
     if args.external_wall:
         result["validated_measurement"] = bool(
             result["validated_measurement"] and not result.get("error") and result.get("vm_report")
@@ -364,7 +396,9 @@ def main():
     p.add_argument("--timeout", type=float, default=1200)
     p.add_argument("--no-wake", action="store_true")
     p.add_argument("--rehost", action="store_true", help="restart and rehost after churn in the same PID")
-    p.add_argument("--arm", choices=("jolt", "stock"), default="jolt")
+    p.add_argument("--arm", choices=("jolt", "stock", "builtin"), default="jolt")
+    p.add_argument("--adaptive-gc", action="store_true", help="experimental 30 FPS GC scheduling")
+    p.add_argument("--frame-trace", action="store_true", help="record Mac.apk presentation intervals")
     p.add_argument("--module", type=Path, help="explicit, hash-bound Android stock/Jolt guest module")
     hosts = p.add_mutually_exclusive_group()
     hosts.add_argument("--host", type=Path, help="non-recording Jolt dylib embedded in --module")
@@ -378,7 +412,9 @@ def main():
     p.add_argument("--awake-rocks", action="store_true", help="experiment: disable entity sleep for catapult shots")
     p.add_argument("--work-clock", type=Path, help="second-level diagnostic with embedded thread clock dylib")
     args = p.parse_args()
-    if args.external_wall and (not args.measurement_only or not args.module or args.runtime_smoke
+    if args.arm == "builtin" and (args.module or not args.external_wall):
+        p.error("builtin requires --external-wall and no --module")
+    if args.external_wall and (not args.measurement_only or (not args.module and args.arm != "builtin") or args.runtime_smoke
                                or args.frame_probe or args.life_probe or args.work_clock or args.flight_host
                                or (args.arm == "jolt" and not args.host)):
         p.error("--external-wall requires --measurement-only, explicit module/host and no probes")
@@ -406,19 +442,21 @@ def main():
         p.error("stock requires --module")
     if args.rehost and (args.arm != "jolt" or args.measurement_only):
         p.error("--rehost requires Jolt and post-measurement churn")
-    module = (args.module or Path("builds/jolt-force-mod-v1/libbullet282_stock.so")).resolve(strict=True)
+    module = None if args.arm == "builtin" else (
+        args.module or Path("builds/jolt-force-mod-v1/libbullet282_stock.so")).resolve(strict=True)
     if args.work_clock and os.fsencode(args.work_clock) not in module.read_bytes():
         p.error("thread clock not embedded in guest")
     if (args.host or args.flight_host) and (args.arm != "jolt" or not args.module):
         p.error("explicit host requires a matching Jolt --module")
-    host = (args.host or args.flight_host or Path("builds/jolt-force-v1/libdj_backend.dylib")).resolve(strict=True)
+    host = None if args.arm == "builtin" else (
+        args.host or args.flight_host or Path("builds/jolt-force-v1/libdj_backend.dylib")).resolve(strict=True)
     if args.arm == "jolt":
         assert os.fsencode(host) in module.read_bytes()
         if args.runtime_smoke and b"DST_BULLET_MEASURE" in module.read_bytes():
             p.error("runtime smoke requires a windowless guest")
-    else:
+    elif args.arm == "stock":
         assert os.fsencode(host) not in module.read_bytes() and b"JTAKE_ERROR" not in module.read_bytes()
-    if args.external_wall:
+    if args.external_wall and module:
         image = module.read_bytes()
         if any(tag in image for tag in (b"DST_BULLET_MEASURE", b"JRUNTIME ", b"JQUERY ")):
             p.error("external timing requires an uninstrumented runtime module")
@@ -432,9 +470,10 @@ def main():
     args.output.mkdir()
     root = args.output / "android"
     result = dict(ticks_requested=args.ticks, phase_ticks=args.span, timeout_s=args.timeout,
-                  arm=args.arm, command=sys.argv, cwd=os.getcwd(), module=str(module), android_root=str(base),
+                  arm=args.arm, command=sys.argv, cwd=os.getcwd(), module=str(module) if module else None, android_root=str(base),
+                  adaptive_gc=args.adaptive_gc, frame_trace=args.frame_trace,
                   host=str(host) if args.arm == "jolt" else None,
-                  module_sha256=fixture.validate_arm64_elf(module),
+                  module_sha256=fixture.validate_arm64_elf(module) if module else None,
                   host_sha256=sha(host) if args.arm == "jolt" else None,
                   snapshot_sha256=args.snapshot_sha256, runtime_sha256=sha(runtime),
                   scene="1504", fixed_spawn=args.fixed_spawn, world_seed=args.seed,
@@ -467,11 +506,13 @@ def main():
         result["awake_rocks"] = args.awake_rocks
         if args.work_clock:
             result["work_clock_sha256"] = sha(args.work_clock)
-        fixture_plugin = game.build_fixture_plugin(args.output, world_seed=args.seed)
+        fixture_plugin = game.build_fixture_plugin(args.output, world_seed=args.seed, adaptive_gc=args.adaptive_gc)
         if not Path(game.DEFAULT_LOADER).is_file():
             raise RuntimeError(f"Android SDK loader not found: {game.DEFAULT_LOADER}")
         result["fixture_preload_sha256"] = sha(Path(fixture_plugin))
-        env = game.sdk_runtime_env(game.DEFAULT_LOADER, [fixture_plugin, module])
+        env = game.sdk_runtime_env(game.DEFAULT_LOADER, [fixture_plugin] + ([module] if module else []))
+        if args.frame_trace:
+            env["MACAPK_FRAME_TRACE"] = "1"
         env["ORCA_BACKGROUND_LAUNCH"] = "1"
         if args.flight_host:
             env["DJ_FLIGHT_PREFIX"] = str(args.output / "flight")
@@ -486,7 +527,10 @@ def main():
                                 stderr=subprocess.STDOUT, env=env)
         result["pid"] = proc.pid
         obs = Observer(args.output, proc)
-        obs.wait(r"\[bullet-full-replace\] installed profile=", 25)
+        if args.frame_trace:
+            result["observer_start_monotonic_s"] = obs.start
+        if module:
+            obs.wait(r"\[bullet-full-replace\] installed profile=", 25)
         obs.wait(r"\[android-fixture\] world seed hooked", 10)
         result["screen"] = drive(obs, args.output / "game.log")
         obs.pump()
@@ -494,8 +538,13 @@ def main():
         assert result["screen"] == "HUD"
         if args.flight_host and ("JFLIGHT_OPEN " not in text or "JFLIGHT_ERROR" in text):
             raise RuntimeError("missing or failed flight recorder")
-        receipts = [f"DS_WORLD_REPLAYED\t{args.session}", "installed profile=stock ",
-                    "world vtable predict slot is module code"]
+        receipts = [f"DS_WORLD_REPLAYED\t{args.session}"]
+        if module:
+            receipts.extend(["installed profile=stock ", "world vtable predict slot is module code"])
+        elif "[bullet-full-replace]" in text:
+            raise RuntimeError("unexpected Bullet replacement")
+        if args.adaptive_gc:
+            receipts.append("GC_SLICE ")
         if not args.runtime_smoke and not args.external_wall:
             receipts.extend(["stepSimulation hit", "predictUnconstraintMotion hit"])
         for marker in receipts:
@@ -528,7 +577,9 @@ def main():
         mapped = (args.output / "mapped-text-files.txt").read_text(errors="replace")
         if args.work_clock:
             assert str(args.work_clock) in mapped, "thread clock mapping mismatch"
-        result["host_mapped"] = str(host) in mapped
+        result["host_mapped"] = bool(host and str(host) in mapped)
+        if not module and any(name in mapped for name in ("libbullet282", "libdj_backend")):
+            raise RuntimeError("unexpected replacement module mapped")
         assert result["host_mapped"] == (args.arm == "jolt"), "host mapping mismatch"
         if not args.runtime_smoke:
             began_at = next(m["line"] - 1 for m in obs.markers if m["label"] == "WARMUP")
@@ -584,7 +635,9 @@ def main():
         if root_locker:
             root_locker.close()
         result["total_wall_s"] = time.monotonic() - started
-        inputs = [(module, "module_sha256"), (args.snapshot, "snapshot_sha256")]
+        inputs = [(args.snapshot, "snapshot_sha256")]
+        if module:
+            inputs.append((module, "module_sha256"))
         if args.work_clock and "work_clock_sha256" in result:
             inputs.append((args.work_clock, "work_clock_sha256"))
         if args.arm == "jolt":

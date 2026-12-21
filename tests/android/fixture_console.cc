@@ -21,6 +21,9 @@ NATIVE_SDK_MODULE("example.android.fixture-console", "1.0.0");
 extern "C" {
 extern long write(int, const void *, unsigned long);
 }
+#ifdef FIXTURE_ADAPTIVE_GC
+#include "fixture_gc.hpp"
+#endif
 
 #ifndef FIXTURE_WORLD_SEED
 #define FIXTURE_WORLD_SEED 0
@@ -135,6 +138,14 @@ NATIVE_MODULE_INITIALIZE
     if (target && dst::sdk::hook::patch_plt(reinterpret_cast<const void *>(target),
             reinterpret_cast<void *>(fixture_console_enabled), g_console_enabled_patch)) {
         g_orig_console_enabled = reinterpret_cast<ConsoleEnabledFn>(g_console_enabled_patch.previous);
+#ifdef FIXTURE_ADAPTIVE_GC
+        if (!adaptive_gc::install(reinterpret_cast<const void *>(target))) {
+            dst::sdk::hook::restore_slot(g_console_enabled_patch);
+            dst::sdk::hook::restore_slot(g_world_seed_patch);
+            dst::sdk::hook::restore_slot(g_stream_main_patch);
+            return false;
+        }
+#endif
         static const char plt_msg[] =
             "[android-fixture] console PLT hook installed\n";
         write(2, plt_msg, sizeof(plt_msg) - 1);
@@ -154,6 +165,9 @@ NATIVE_MODULE_INITIALIZE
 
 NATIVE_MODULE_SHUTDOWN
 {
+#ifdef FIXTURE_ADAPTIVE_GC
+    adaptive_gc::remove();
+#endif
     if (g_console_enabled_patch.installed()) {
         dst::sdk::hook::restore_slot(g_console_enabled_patch);
         g_orig_console_enabled = nullptr;
