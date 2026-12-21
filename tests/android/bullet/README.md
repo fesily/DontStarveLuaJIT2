@@ -8,6 +8,7 @@
 - DST 2.3.1 APK，默认路径 `~/Downloads/dont-starve-together-mod_2.3.1-an1.com1.apk`
 - Android root 缓存已预热，默认路径 `~/Library/Application Support/MacApk/com.playdigious.dst/android`
 - `clang++` 支持 `aarch64-linux-android21`，并有 `ld.lld`
+- `sdk-android` 已生成 Android 契约到 `builds/sdk-android/android-contracts`，并已构建 Guest Loader 到 `builds/sdk-android-guest/libdst_sdk_android_loader.so`（见 `sdk-android/README.md`）
 - `3rd/bullet282` 已检出 `fesily/bullet2` 的 `bullet-2.82-parallel`；也可以给构建脚本传 `--source`。两组应使用同一份源码。
 - 需要支持 `cp -cR` 的 APFS 卷，临时目录与 Android 缓存位于同一卷。每次启动克隆一次缓存，不直接写入原始游戏目录。
 - 运行测试时设置 `ORCA_BACKGROUND_LAUNCH=1`，避免抢焦点
@@ -39,9 +40,9 @@ ORCA_BACKGROUND_LAUNCH=1 python3 -B tests/android/bullet/run.py \
 | `test_fixture.py` | 离线校验模块选择、测量、配对、原生实现和补丁 |
 | `run.py` | Android 版压力 A/B 入口；复用 `tests/performance/stress_scenes.py` |
 | `build.py` | 构建全量替换模块，支持 `stock`、`parallel`、`single_child`、`compound_leaf`、`pair_cache`、`neon_capsule`、`combined`、`dst_direct`、`dst_motion` |
-| `bullet_dst_batch.h` / `test_dst_batch.cc` | DST 同线程位置队列适配与独立主机差分、重入、并发隔离和压力测试 |
-| `bullet_full_replace.cc` | 全量替换 ELF 的 PLT/GOT、数据重定位和 vtable，并输出阶段计时 |
-| `bullet282_module.cc` | 轻量 `predictUnconstraintMotion` 并行模块，旧默认 treatment |
+| `bullet_dst_batch.h` / `test_dst_batch.cc` | DST 同线程位置队列适配与独立主机差分、重入、并发隔离和压力测试；目标全局、vtable 与函数地址由 SDK 绑定，函数代码签名由 SDK `sig()` 在加载时校验 |
+| `bullet_full_replace.cc` | 由 `AndroidHook` 遍历 `libDontStarve.so` 的 dynsym、虚表、PLT/GOT 和数据重定位完成全量替换，并输出阶段计时；SDK 模块由 loader 绑定世界虚表、console 虚表和全局符号，并用生成头提供自身 Bullet 符号 |
+| `bullet282_module.cc` | 轻量 `predictUnconstraintMotion` 并行 SDK 模块：通过 `sdk-android/declarations/bullet.bro` 与 `bindings/android64/bullet.bro` 导入 `btRigidBody` 方法、`btDiscreteDynamicsWorld` vtable 和布局字段；旧默认 treatment |
 | `bullet_parallel_for.cc` | 并行模块的 Android pthread 版 `btParallelFor282` |
 
 ## 构建

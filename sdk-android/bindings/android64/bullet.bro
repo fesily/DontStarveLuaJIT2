@@ -3,6 +3,54 @@
 // 3rd/dst/game_decompiler/types_android_2.3.1.hpp. The platform loader supplies
 // Callbacks::lookup_symbol from the loaded libDontStarve.so symbol table.
 
+layout btTransform { m_basis = 0; m_origin = 0x30; m_pad = 0x3c; }
+layout btPersistentManifoldArray {
+    m_size = 4;
+    m_capacity = 8;
+    m_data = 0x10;
+    m_ownsMemory = 0x18;
+}
+layout btRigidBodyArray {
+    m_size = 4;
+    m_capacity = 8;
+    m_data = 0x10;
+    m_ownsMemory = 0x18;
+}
+layout btTypedConstraintArray {
+    m_size = 4;
+    m_capacity = 8;
+    m_data = 0x10;
+    m_ownsMemory = 0x18;
+}
+layout btDispatcherInfo { m_useContinuous = 0x10; }
+layout btContactSolverInfo {
+    m_numIterations = 0x14;
+    m_solverMode = 0x40;
+    m_minimumSolverBatchSize = 0x48;
+}
+layout btCollisionWorld {
+    m_dispatcher1 = 0x28;
+    m_dispatchInfo = 0x30;
+}
+layout btDynamicsWorld { m_solverInfo = 0x90; }
+layout btCollisionDispatcher { m_manifoldsPtr = 0x10; }
+layout btRigidBody {
+    m_interpolationWorldTransform = 0x48;
+    m_collisionFlags = 0xe0;
+    m_activationState1 = 0xec;
+    m_ccdMotionThreshold = 0x118;
+}
+layout MyMotionState {
+    mTrans = 0x08;
+    mGraphicsWorldTrans = 0x10;
+}
+layout btDiscreteDynamicsWorld {
+    m_constraints = 0x120;
+    m_nonStaticRigidBodies = 0x140;
+    m_applySpeculativeContactRestitution = 0x17b;
+    m_predictiveManifolds = 0x1a8;
+}
+
 bind btRigidBody::setDamping(float, float) = symbol("_ZN11btRigidBody10setDampingEff");
 bind btRigidBody::setGravity(btVector3 const&) = symbol("_ZN11btRigidBody10setGravityERK9btVector3");
 bind btRigidBody::applyDamping(float) = symbol("_ZN11btRigidBody12applyDampingEf");
@@ -84,5 +132,14 @@ bind btSequentialImpulseConstraintSolver::resolveSingleConstraintRowLowerLimitSI
 bind btSequentialImpulseConstraintSolver::resolveSplitPenetrationImpulseCacheFriendly(btSolverBody&, btSolverBody&, btSolverConstraint const&) = symbol("_ZN35btSequentialImpulseConstraintSolver43resolveSplitPenetrationImpulseCacheFriendlyER12btSolverBodyS1_RK18btSolverConstraint");
 bind btSequentialImpulseConstraintSolver::solveGroupCacheFriendlySplitImpulseIterations(btCollisionObject**, int, btPersistentManifold**, int, btTypedConstraint**, int, btContactSolverInfo const&, btIDebugDraw*) = symbol("_ZN35btSequentialImpulseConstraintSolver45solveGroupCacheFriendlySplitImpulseIterationsEPP17btCollisionObjectiPP20btPersistentManifoldiPP17btTypedConstraintiRK19btContactSolverInfoP12btIDebugDraw");
 
+bind btDiscreteDynamicsWorld::vtable = symbol("_ZTV23btDiscreteDynamicsWorld");
+
 bind MyMotionState::getWorldTransform(btTransform&) const = symbol("_ZNK13MyMotionState17getWorldTransformER11btTransform");
 bind MyMotionState::setWorldTransform(btTransform const&) = symbol("_ZN13MyMotionState17setWorldTransformERK11btTransform");
+
+// Motion batch bindings used by tests/android/bullet/bullet_dst_batch.h.
+bind gMotionStates = symbol("_ZN22cPhysicsWakerComponent17sMaxPhysicsRadiusE").offset(-0x40);
+bind gMyMotionStateVtableAddress = symbol("_ZTV13MyMotionState").offset(0x10);
+bind gFlushMotionStatesFunction = sig("fd 7b bd a9 f5 0b 00 f9 fd 03 00 91 f4 4f 02 a9 a8 43 00 d0 ea f3 01 b2 08 61 28 91 6a 55 95 f2");
+bind gAppendMotionStateFunction = sig("fd 7b bb a9 f9 0b 00 f9 fd 03 00 91 f8 5f 02 a9 f6 57 03 a9 f4 4f 04 a9 14 a0 40 a9 e9 f3 01 b2");
+bind gMyMotionStateSetTransformFunction = sig("ff 43 01 d1 fd 7b 02 a9 fd 83 00 91 f6 57 03 a9 f4 4f 04 a9 56 d0 3b d5 f3 03 00 aa ?? ?? ?? ?? a8 83 1f f8 00 04 40 f9");

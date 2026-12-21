@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef BT_FIXTURE_DST_BATCH
+#include "DstSdk.hpp"
+#endif
+
 #pragma GCC visibility push(hidden)
 
 // DST Android 2.3.1 motion-only batch experiment. No worker is created and
@@ -22,29 +26,18 @@ namespace dst_motion_batch {
     static_assert(sizeof(usize) == 8, "DST Android 2.3.1 is LP64");
     static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "DST Android 2.3.1 is little-endian");
 
-    static constexpr uptr kThreadedPhysicsFlagVa = 0xf4cbc8u;
-    static constexpr uptr kMotionStatesVectorVa = 0xf59a18u;
-    static constexpr uptr kFlushMotionStatesVa = 0x6e39e8u;
-    static constexpr uptr kAppendMotionStateVa = 0x6e6f98u;
-    static constexpr uptr kMyMotionStateVtablePointVa = 0xec4720u;
-    static constexpr uptr kMyMotionStateSetTransformVa = 0x6e6ec8u;
-
-    static constexpr usize kPendingStateSize = 24;
-    static constexpr usize kMyMotionStateComponentOffset = 8;
-    static constexpr usize kBtTransformOriginOffset = 0x30;
-
     using AppendMotionStateFn = void (*)(void *, usize);
     using FlushMotionStatesFn = void (*)();
 
-    // Game addresses derived from libDontStarve.so's ELF load bias. The code_base
-    // check pins the verified 2.3.1 instruction prefixes before any queue access.
     struct Binding {
         const volatile unsigned char *threaded_physics;
         void *motion_states;
         AppendMotionStateFn append_motion_state;
         FlushMotionStatesFn flush_motion_states;
         const void *my_motion_state_vtable;
-        const unsigned char *code_base;
+        const void *my_motion_state_set_transform;
+        usize component_offset;
+        usize transform_origin_offset;
     };
 
     // Mutable totals for diagnostics and the Android metric receipt. They start
@@ -84,7 +77,7 @@ namespace dst_motion_batch {
         };
 
         static_assert(sizeof(QueueHeader) == 3 * sizeof(void *), "libc++ vector header layout");
-        static_assert(sizeof(PendingState) == kPendingStateSize, "TPendingState is 24 bytes");
+        static_assert(sizeof(PendingState) == 24, "TPendingState is 24 bytes");
 
         inline u64 counter_load(const u64 *counter) noexcept { return __atomic_load_n(counter, __ATOMIC_RELAXED); }
 
@@ -96,32 +89,13 @@ namespace dst_motion_batch {
             __atomic_store_n(counter, value, __ATOMIC_RELAXED);
         }
 
-        inline u64 load_code_word(const unsigned char *base, uptr offset) noexcept {
-            u64 word = 0;
-            __builtin_memcpy(&word, base + offset, sizeof(word));
-            return word;
-        }
-
-        inline bool code_matches(const unsigned char *base) noexcept {
-            if (base == nullptr || (reinterpret_cast<uptr>(base) & 0xfffu) != 0) return false;
-            return load_code_word(base, kFlushMotionStatesVa) == 0xf9000bf5a9bd7bfdull &&
-                   load_code_word(base, kFlushMotionStatesVa + 8) == 0xa9024ff4910003fdull &&
-                   load_code_word(base, kFlushMotionStatesVa + 16) == 0xb201f3ead00043a8ull &&
-                   load_code_word(base, kFlushMotionStatesVa + 24) == 0xf295556a91286108ull &&
-                   load_code_word(base, kAppendMotionStateVa) == 0xf9000bf9a9bb7bfdull &&
-                   load_code_word(base, kAppendMotionStateVa + 8) == 0xa9025ff8910003fdull &&
-                   load_code_word(base, kAppendMotionStateVa + 16) == 0xa9044ff4a90357f6ull &&
-                   load_code_word(base, kAppendMotionStateVa + 24) == 0xb201f3e9a940a014ull &&
-                   load_code_word(base, kMyMotionStateSetTransformVa) == 0xa9027bfdd10143ffull &&
-                   load_code_word(base, kMyMotionStateSetTransformVa + 8) == 0xa90357f6910083fdull;
-        }
-
         inline bool binding_is_supported(const Binding &binding) noexcept {
             if (binding.threaded_physics == nullptr || binding.motion_states == nullptr ||
                 binding.append_motion_state == nullptr || binding.flush_motion_states == nullptr ||
-                binding.my_motion_state_vtable == nullptr)
+                binding.my_motion_state_vtable == nullptr ||
+                binding.my_motion_state_set_transform == nullptr)
                 return false;
-            return binding.code_base == nullptr || code_matches(binding.code_base);
+            return true;
         }
 
         inline bool threaded_physics_is_clear(const Binding &binding) noexcept { return *binding.threaded_physics == 0; }
@@ -149,8 +123,8 @@ namespace dst_motion_batch {
             }
             if (end < begin || capacity < end) return false;
             const uptr bytes = end - begin;
-            if ((bytes % kPendingStateSize) != 0 || ((capacity - begin) % kPendingStateSize) != 0) return false;
-            *count = static_cast<usize>(bytes / kPendingStateSize);
+            if ((bytes % sizeof(PendingState)) != 0 || ((capacity - begin) % sizeof(PendingState)) != 0) return false;
+            *count = static_cast<usize>(bytes / sizeof(PendingState));
             return true;
         }
 
@@ -160,32 +134,41 @@ namespace dst_motion_batch {
             return vptr;
         }
 
-        inline void *read_component(const void *motion_state) noexcept {
+        inline void *read_component(const void *motion_state, usize component_offset) noexcept {
             void *component = nullptr;
-            __builtin_memcpy(&component, static_cast<const unsigned char *>(motion_state) + kMyMotionStateComponentOffset,
+            __builtin_memcpy(&component, static_cast<const unsigned char *>(motion_state) + component_offset,
                              sizeof(component));
             return component;
         }
 
-        inline void record_pending(PendingState *record, const void *transform, void *component) noexcept {
-            __builtin_memcpy(record->origin, static_cast<const unsigned char *>(transform) + kBtTransformOriginOffset,
+        inline void record_pending(PendingState *record, const void *transform, void *component,
+                                   usize transform_origin_offset) noexcept {
+            __builtin_memcpy(record->origin,
+                             static_cast<const unsigned char *>(transform) + transform_origin_offset,
                              sizeof(record->origin));
             record->component = component;
         }
     }// namespace detail
 
-    inline Binding android_231_binding(const void *game_base) noexcept {
-        if (game_base == nullptr) return Binding{};
-        const uptr base = reinterpret_cast<uptr>(game_base);
+#ifdef BT_FIXTURE_DST_BATCH
+    inline Binding sdk_binding() noexcept {
         Binding binding{};
-        binding.threaded_physics = reinterpret_cast<const volatile unsigned char *>(base + kThreadedPhysicsFlagVa);
-        binding.motion_states = reinterpret_cast<void *>(base + kMotionStatesVectorVa);
-        binding.append_motion_state = reinterpret_cast<AppendMotionStateFn>(base + kAppendMotionStateVa);
-        binding.flush_motion_states = reinterpret_cast<FlushMotionStatesFn>(base + kFlushMotionStatesVa);
-        binding.my_motion_state_vtable = reinterpret_cast<const void *>(base + kMyMotionStateVtablePointVa);
-        binding.code_base = reinterpret_cast<const unsigned char *>(base);
+        binding.threaded_physics =
+            reinterpret_cast<const volatile unsigned char *>(&dst::gUseThreadedPhysics);
+        binding.motion_states = const_cast<void *>(reinterpret_cast<const void *>(&dst::gMotionStates));
+        binding.append_motion_state =
+            reinterpret_cast<AppendMotionStateFn>(&dst::gAppendMotionStateFunction);
+        binding.flush_motion_states =
+            reinterpret_cast<FlushMotionStatesFn>(&dst::gFlushMotionStatesFunction);
+        binding.my_motion_state_vtable =
+            reinterpret_cast<const void *>(&dst::gMyMotionStateVtableAddress);
+        binding.my_motion_state_set_transform =
+            reinterpret_cast<const void *>(&dst::gMyMotionStateSetTransformFunction);
+        binding.component_offset = __builtin_offsetof(dst::MyMotionState, mTrans);
+        binding.transform_origin_offset = __builtin_offsetof(dst::btTransform, m_origin);
         return binding;
     }
+#endif
 
     inline Stats stats() noexcept {
         Stats snapshot{};
@@ -220,8 +203,10 @@ namespace dst_motion_batch {
 
     class SyncScope {
     public:
-        SyncScope(const void *game_base, const void *world, bool verified_target) noexcept
-            : SyncScope(game_base == nullptr ? Binding{} : android_231_binding(game_base), world, verified_target) {}
+#ifdef BT_FIXTURE_DST_BATCH
+        explicit SyncScope(const void *world, bool verified_target) noexcept
+            : SyncScope(sdk_binding(), world, verified_target) {}
+#endif
 
         SyncScope(const Binding &binding, const void *world, bool verified_target) noexcept
             : binding_(binding),
@@ -374,13 +359,13 @@ namespace dst_motion_batch {
             return false;
         }
 
-        void *component = detail::read_component(motion_state);
+        void *component = detail::read_component(motion_state, binding.component_offset);
         // The exact MyMotionState setter is a no-op without a component and does
         // not inspect gUseThreadedPhysics in that case.
         if (component == nullptr) return true;
 
         detail::PendingState record{};
-        detail::record_pending(&record, transform, component);
+        detail::record_pending(&record, transform, component, binding.transform_origin_offset);
 
         // One-word guard against foreign appends or reallocation before touching
         // the native vector. It does not replace the post-append size check.
@@ -402,7 +387,7 @@ namespace dst_motion_batch {
             return false;
         }
 
-        unsigned char *tail = static_cast<unsigned char *>(after.end) - kPendingStateSize;
+        unsigned char *tail = static_cast<unsigned char *>(after.end) - sizeof(detail::PendingState);
         __builtin_memcpy(tail, &record, sizeof(record));
         scope->pending_ = next;
         scope->expected_end_ = after.end;

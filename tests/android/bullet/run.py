@@ -117,18 +117,8 @@ COLUMNS = (
 
 
 def build_bullet_module(out_dir: Path) -> Path:
-    obj = out_dir / "bullet282_module.o"
-    so = out_dir / "libbullet282.so"
-    clangxx = shutil.which("clang++") or "/usr/bin/clang++"
-    subprocess.run(
-        [clangxx, "--target=aarch64-linux-android21", "-std=c++17", "-fPIC", "-O2",
-         "-fno-exceptions", "-fno-rtti", "-w", "-c", str(BULLET_MODULE_SRC),
-         "-o", str(obj)],
-        check=True,
-    )
-    subprocess.run([enter_game.find_lld(), "-shared", "-o", str(so), str(obj)],
-                   check=True)
-    return so
+    return Path(enter_game.build_sdk_plugin(
+        str(BULLET_MODULE_SRC), out_dir, "libbullet282_predict.so"))
 
 
 def build_full_module(out_dir: Path, profile: str, diagnostics=False, trace_lua=False) -> Path:
@@ -547,9 +537,11 @@ def run_arm(args, label: str, round_idx: int) -> dict:
         if not os.path.isfile(enter_game.DEFAULT_LOADER):
             raise RuntimeError(
                 f"Android SDK loader not found: {enter_game.DEFAULT_LOADER}")
+        light_module = module is not None and label == "bullet282" and not args.full
         preloads = [enter_game.DEFAULT_LOADER]
+        sdk_modules = [fixture]
         if module is not None:
-            preloads.append(str(module))
+            sdk_modules.append(str(module))
 
         suffix = f"{label}_{round_idx}"
         begin = "DST_BULLET_MEASURE(true)\n" if profile else ""
@@ -586,7 +578,7 @@ def run_arm(args, label: str, round_idx: int) -> dict:
         for key in ("MACAPK_PRELOAD_SO", "MACAPK_PRELOAD_AFTER"):
             env.pop(key, None)
         env["MACAPK_PRELOAD_SO"] = ":".join(preloads)
-        env["DST_SDK_ANDROID_MODULES"] = fixture
+        env["DST_SDK_ANDROID_MODULES"] = ":".join(sdk_modules)
         env["MACAPK_PRELOAD_AFTER"] = "libDontStarve.so"
         env["MACAPK_MOUSE_POINTER"] = "0"
         env["MACAPK_PAUSE_WHEN_HIDDEN"] = "0"
@@ -608,12 +600,20 @@ def run_arm(args, label: str, round_idx: int) -> dict:
         )
 
         if module is not None:
-            mapped = re.escape(str(module))
-            if not enter_game.wait_for(
-                    log_path, r"\[arm64-native\] preload: mapped " + mapped, 20):
-                raise RuntimeError(
-                    f"bullet module was not preloaded: {module}; log tail:\n" +
-                    "\n".join(enter_game.read_log(log_path).splitlines()[-12:]))
+            if light_module:
+                if not enter_game.wait_for(
+                        log_path,
+                        r"\[bullet282-module\] predict \+ phase timing vtable hooks installed",
+                        20):
+                    raise RuntimeError(
+                        f"bullet SDK module did not initialize: {module}; log tail:\n" +
+                        "\n".join(enter_game.read_log(log_path).splitlines()[-12:]))
+            else:
+                if not enter_game.wait_for(
+                        log_path, r"\[bullet-full-replace\] installed profile=", 20):
+                    raise RuntimeError(
+                        f"bullet module did not initialize: {module}; log tail:\n" +
+                        "\n".join(enter_game.read_log(log_path).splitlines()[-12:]))
             result["module_preloaded"] = True
 
         if not enter_game.wait_for(

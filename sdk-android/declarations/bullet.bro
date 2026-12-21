@@ -6,10 +6,58 @@
 class btCollisionShape {
 }
 
-class btDynamicsWorld {
+class btTransform {
+    float m_basis[12];
+    float m_origin[3];
+    float m_pad;
+}
+
+class btPersistentManifoldArray {
+    int m_size;
+    int m_capacity;
+    btPersistentManifold** m_data;
+    bool m_ownsMemory;
+}
+
+class btRigidBodyArray {
+    int m_size;
+    int m_capacity;
+    btRigidBody** m_data;
+    bool m_ownsMemory;
+}
+
+class btTypedConstraintArray {
+    int m_size;
+    int m_capacity;
+    btTypedConstraint** m_data;
+    bool m_ownsMemory;
+}
+
+class btDispatcherInfo {
+    bool m_useContinuous;
+}
+
+class btCollisionWorld {
+    btCollisionDispatcher* m_dispatcher1;
+    btDispatcherInfo m_dispatchInfo;
+}
+
+class btDynamicsWorld : btCollisionWorld {
+    btContactSolverInfo m_solverInfo;
+}
+
+class btDiscreteDynamicsWorld : btDynamicsWorld {
+    btTypedConstraintArray m_constraints;
+    btRigidBodyArray m_nonStaticRigidBodies;
+    bool m_applySpeculativeContactRestitution;
+    btPersistentManifoldArray m_predictiveManifolds;
 }
 
 class btRigidBody {
+    btTransform m_interpolationWorldTransform;
+    int m_collisionFlags;
+    int m_activationState1;
+    float m_ccdMotionThreshold;
     void setDamping(float, float);
     void setGravity(btVector3 const&);
     void applyDamping(float);
@@ -54,6 +102,7 @@ class btDefaultCollisionConfiguration {
 }
 
 class btCollisionDispatcher {
+    btPersistentManifoldArray m_manifoldsPtr;
     void clearManifold(btPersistentManifold*);
     btCollisionAlgorithm* findAlgorithm(btCollisionObjectWrapper const*, btCollisionObjectWrapper const*, btPersistentManifold*);
     bool needsResponse(btCollisionObject const*, btCollisionObject const*);
@@ -110,4 +159,25 @@ class MyMotionState : btMotionState {
     virtual ~MyMotionState();
     virtual void getWorldTransform(btTransform&) const;
     virtual void setWorldTransform(btTransform const&);
+}
+
+global unsigned char gMotionStates;
+global unsigned char gMyMotionStateVtableAddress;
+global unsigned char gFlushMotionStatesFunction;
+global unsigned char gAppendMotionStateFunction;
+global unsigned char gMyMotionStateSetTransformFunction;
+
+class btContactSolverInfo {
+    int m_numIterations;
+    int m_solverMode;
+    int m_minimumSolverBatchSize;
+}
+
+vtable btDiscreteDynamicsWorld {
+    [11] void performDiscreteCollisionDetection();
+    [13] int stepSimulation(float, int, float);
+    [35] void predictUnconstraintMotion(float);
+    [36] void integrateTransforms(float);
+    [37] void calculateSimulationIslands();
+    [38] void solveConstraints(btContactSolverInfo&);
 }

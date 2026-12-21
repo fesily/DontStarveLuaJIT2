@@ -3618,6 +3618,7 @@ struct RakPeerInterface { // polymorphic (vtable _ZTVN6RakNet7RakPeerE @0xed9f98
     // --- virtuals (vtable slot order; Phase H) ---
     virtual ~RakPeerInterface(); // vtable located (Phase H); slots resolve to unrepresented base impls
     // secondary vtable group v0g1 @0xeda308 (offset-to-top -8, 5 slots — thunks; inherited)
+    auto Get64BitUniqueRandomNumber(); // _ZN6RakNet16RakPeerInterface26Get64BitUniqueRandomNumberEv @0x936818
 };
 
 // 2.3.1: unresolved (1.1.28 layout retained; see type-recovery-2.3.1/INDEX.md)

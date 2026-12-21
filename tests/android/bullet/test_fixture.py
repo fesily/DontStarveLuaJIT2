@@ -117,11 +117,12 @@ class MeasurementTest(unittest.TestCase):
             overlay = Path(tmp) / "motion"
             builder.motion_source(builder.DEFAULT_SOURCE, overlay)
             for profile in builder.MOTION_PROFILES:
-                flags = ["-DBT_FIXTURE_DST_BATCH=1"] if profile == "dst_motion" else []
+                flags = (["-DBT_FIXTURE_DST_BATCH=1", "-I", builder.DEFAULT_CONTRACTS]
+                         if profile == "dst_motion" else [])
                 with self.subTest(profile=profile):
                     subprocess.run(["clang++", "-std=c++17", "-DBT_NO_PROFILE", "-fsyntax-only",
-                                    "-I", source, "-I", builder.HERE, "-iquote",
-                                    source / "BulletDynamics/Dynamics", *flags,
+                                    *flags, "-I", source, "-I", builder.HERE, "-iquote",
+                                    source / "BulletDynamics/Dynamics",
                                     overlay / "btDiscreteDynamicsWorld.cpp"], check=True)
 
     @unittest.skipUnless(os.getenv("BULLET282_TEST_OVERLAY") == "1", "opt-in host build")

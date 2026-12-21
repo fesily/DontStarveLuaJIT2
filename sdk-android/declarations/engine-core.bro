@@ -31,6 +31,8 @@ vtable cConsoleInput {
 }
 
 global unsigned char g_bLuaIoOpenWriteSandboxed;
+global unsigned char gUseThreadedPhysics;
+global unsigned char gWorldSeedCallerReturn;
 
 class NdkVector {
     void* begin;
@@ -94,6 +96,10 @@ class cCameraInfo {
 
 class cSimulation {
     bool GetConsoleEnabledConfiguration();
+}
+
+class RakPeerInterface {
+    uint64_t Get64BitUniqueRandomNumber();
 }
 
 class SceneGraphNode {

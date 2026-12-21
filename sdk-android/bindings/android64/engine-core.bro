@@ -12,6 +12,9 @@ layout cGame { base(cGameEventListener) = 0xb8; }
 bind cConsoleInput::vtable = symbol("_ZTV13cConsoleInput");
 // Internal byte at ELF VA 0xf47b80, not a named dynamic export.
 bind g_bLuaIoOpenWriteSandboxed = symbol("_ZTV13cConsoleInput").offset(0x7e1a8);
+bind gUseThreadedPhysics = symbol("_ZN12cApplication19gUseThreadedPhysicsE");
+// Return address of the Get64BitUniqueRandomNumber PLT call in WorldSim::SimThread::SimThread.
+bind gWorldSeedCallerReturn = symbol("_ZN8WorldSim9SimThreadC2EPKcS2_P11cSimulationj").offset(0x6c0);
 
 bind cCameraInfo::SetMaxDist(float) = symbol("_ZN11cCameraInfo10SetMaxDistEf");
 bind cCameraInfo::SetMinDist(float) = symbol("_ZN11cCameraInfo10SetMinDistEf");
@@ -23,6 +26,7 @@ bind SceneGraphNode::MoveToFront() = symbol("_ZN14SceneGraphNode11MoveToFrontEv"
 bind SceneGraphNode::SetAABBDirty() = symbol("_ZN14SceneGraphNode12SetAABBDirtyEv");
 
 bind cSimulation::GetConsoleEnabledConfiguration() = symbol("_ZN11cSimulation30GetConsoleEnabledConfigurationEv");
+bind RakPeerInterface::Get64BitUniqueRandomNumber() = symbol("_ZN6RakNet16RakPeerInterface26Get64BitUniqueRandomNumberEv");
 
 bind cEntity::MoveToBack() = symbol("_ZN7cEntity10MoveToBackEv");
 bind cEntity::SetVisible(bool) = symbol("_ZN7cEntity10SetVisibleEb");

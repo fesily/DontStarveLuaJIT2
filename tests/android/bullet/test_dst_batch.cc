@@ -41,7 +41,7 @@ namespace {
         FakeRecord *capacity;
     };
 
-    static_assert(sizeof(FakeRecord) == dst_motion_batch::kPendingStateSize, "test record ABI");
+    static_assert(sizeof(FakeRecord) == sizeof(dst_motion_batch::detail::PendingState), "test record ABI");
     static_assert(sizeof(QueueWords) == 3 * sizeof(void *), "test vector header ABI");
 
     // Matches libc++ vector layout [begin, end, cap] and the native append
@@ -110,9 +110,8 @@ namespace {
         void *component;
     };
 
-    static_assert(offsetof(FakeMotionState, component) == dst_motion_batch::kMyMotionStateComponentOffset,
-                  "MyMotionState component offset");
     static_assert(offsetof(FakeTransform, bytes) == 0, "transform prefix");
+    constexpr std::size_t kFakeTransformOriginOffset = 0x30;
 
     alignas(16) const unsigned char kTargetVtable[16] = {};
     alignas(16) const unsigned char kOtherVtable[16] = {};
@@ -131,9 +130,9 @@ namespace {
     FakeTransform make_transform(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
         FakeTransform transform{};
         std::memset(transform.bytes, 0xa5, sizeof(transform.bytes));
-        std::memcpy(transform.bytes + dst_motion_batch::kBtTransformOriginOffset + 0, &x, sizeof(x));
-        std::memcpy(transform.bytes + dst_motion_batch::kBtTransformOriginOffset + 4, &y, sizeof(y));
-        std::memcpy(transform.bytes + dst_motion_batch::kBtTransformOriginOffset + 8, &z, sizeof(z));
+        std::memcpy(transform.bytes + kFakeTransformOriginOffset + 0, &x, sizeof(x));
+        std::memcpy(transform.bytes + kFakeTransformOriginOffset + 4, &y, sizeof(y));
+        std::memcpy(transform.bytes + kFakeTransformOriginOffset + 8, &z, sizeof(z));
         return transform;
     }
 
@@ -180,9 +179,10 @@ namespace {
         dst_motion_batch::reset_stats();
     }
 
-    Binding make_binding(FakeQueue &queue, const volatile unsigned char *flag,
-                         const unsigned char *code_base = nullptr) {
-        return Binding{flag, &queue.words, &fake_append, &fake_flush, &kTargetVtable[0], code_base};
+    Binding make_binding(FakeQueue &queue, const volatile unsigned char *flag) {
+        return Binding{flag, &queue.words, &fake_append, &fake_flush, &kTargetVtable[0],
+                       reinterpret_cast<const void *>(&fake_flush),
+                       offsetof(FakeMotionState, component), kFakeTransformOriginOffset};
     }
 
     void fill_foreign_record(FakeQueue &queue, std::uint32_t value) {
@@ -540,8 +540,9 @@ namespace {
         {
             FakeQueue queue;
             begin_case(queue);
+            const Binding empty{};
             {
-                SyncScope scope(nullptr, &world, true);
+                SyncScope scope(empty, &world, true);
                 CHECK(!static_cast<bool>(scope));
                 CHECK(!tryQueue(&world, &state, &transform));
             }
@@ -549,66 +550,6 @@ namespace {
             CHECK(g_native_flush_calls == 0);
             CHECK(dst_motion_batch::stats().scopes_rejected == 1);
         }
-    }
-
-    void test_abi_fingerprint_fail_closed() {
-        constexpr std::size_t kCodeSpan = 0x6e7000;
-        std::vector<unsigned char> memory(kCodeSpan + 0x1000, 0);
-        const std::uintptr_t raw = reinterpret_cast<std::uintptr_t>(memory.data());
-        const std::uintptr_t aligned = (raw + 0xfffu) & ~static_cast<std::uintptr_t>(0xfffu);
-        unsigned char *const code_base = reinterpret_cast<unsigned char *>(aligned);
-
-        struct Word {
-            std::size_t offset;
-            std::uint64_t value;
-        };
-        const Word words[] = {
-                {dst_motion_batch::kFlushMotionStatesVa, 0xf9000bf5a9bd7bfdull},
-                {dst_motion_batch::kFlushMotionStatesVa + 8, 0xa9024ff4910003fdull},
-                {dst_motion_batch::kFlushMotionStatesVa + 16, 0xb201f3ead00043a8ull},
-                {dst_motion_batch::kFlushMotionStatesVa + 24, 0xf295556a91286108ull},
-                {dst_motion_batch::kAppendMotionStateVa, 0xf9000bf9a9bb7bfdull},
-                {dst_motion_batch::kAppendMotionStateVa + 8, 0xa9025ff8910003fdull},
-                {dst_motion_batch::kAppendMotionStateVa + 16, 0xa9044ff4a90357f6ull},
-                {dst_motion_batch::kAppendMotionStateVa + 24, 0xb201f3e9a940a014ull},
-                {dst_motion_batch::kMyMotionStateSetTransformVa, 0xa9027bfdd10143ffull},
-                {dst_motion_batch::kMyMotionStateSetTransformVa + 8, 0xa90357f6910083fdull},
-        };
-        for (const Word &word: words) std::memcpy(code_base + word.offset, &word.value, sizeof(word.value));
-
-        FakeQueue queue;
-        begin_case(queue);
-        unsigned char flag = 0;
-        const Binding binding = make_binding(queue, &flag, code_base);
-        const int world = 1;
-        int component = 0;
-        FakeMotionState state = motion(&component);
-        const FakeTransform transform = make_transform(1u, 2u, 3u);
-
-        {
-            SyncScope scope(binding, &world, true);
-            CHECK(static_cast<bool>(scope));
-            CHECK(tryQueue(&world, &state, &transform));
-        }
-        CHECK(g_native_flush_calls == 1);
-        CHECK(dst_motion_batch::stats().scopes_active == 1);
-
-        const unsigned char saved = code_base[dst_motion_batch::kMyMotionStateSetTransformVa + 15];
-        code_base[dst_motion_batch::kMyMotionStateSetTransformVa + 15] = static_cast<unsigned char>(saved ^ 1u);
-        begin_case(queue);
-        {
-            SyncScope scope(binding, &world, true);
-            CHECK(!static_cast<bool>(scope));
-            CHECK(!tryQueue(&world, &state, &transform));
-        }
-        code_base[dst_motion_batch::kMyMotionStateSetTransformVa + 15] = saved;
-        CHECK(queue.size() == 0);
-        CHECK(queue.append_calls == 1);
-        CHECK(g_native_flush_calls == 0);
-        const Stats rejected = dst_motion_batch::stats();
-        CHECK(rejected.scopes_rejected == 1);
-        CHECK(rejected.scopes_active == 0);
-        CHECK(rejected.faults == 0);
     }
 
     void test_external_queue_mutation_and_mid_scope_flag_flip() {
@@ -902,7 +843,6 @@ int main() {
     test_non_target_setter_barrier_preserves_order();
     test_world_null_and_null_component_paths();
     test_identity_busy_flag_and_existing_queue_rejected();
-    test_abi_fingerprint_fail_closed();
     test_external_queue_mutation_and_mid_scope_flag_flip();
     test_multithread_lease_isolation();
     test_nested_scopes_and_reentrant_flush();

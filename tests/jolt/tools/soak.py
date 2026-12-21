@@ -473,8 +473,8 @@ def main():
         result["fixture_preload_sha256"] = sha(Path(fixture))
         env = dict(os.environ, ORCA_BACKGROUND_LAUNCH="1", MACAPK_MOUSE_POINTER="0",
                    MACAPK_PAUSE_WHEN_HIDDEN="0", MACAPK_PRELOAD_AFTER="libDontStarve.so",
-                   DST_SDK_ANDROID_MODULES=str(fixture),
-                   MACAPK_PRELOAD_SO=f"{game.DEFAULT_LOADER}:{module}")
+                   DST_SDK_ANDROID_MODULES=f"{fixture}:{module}",
+                   MACAPK_PRELOAD_SO=str(game.DEFAULT_LOADER))
         env.pop("DJ_FLIGHT_PREFIX", None)
         if args.flight_host:
             env["DJ_FLIGHT_PREFIX"] = str(args.output / "flight")
@@ -489,7 +489,7 @@ def main():
                                 stderr=subprocess.STDOUT, env=env)
         result["pid"] = proc.pid
         obs = Observer(args.output, proc)
-        obs.wait(r"preload: mapped " + re.escape(str(module)) + r" \(", 25)
+        obs.wait(r"\[bullet-full-replace\] installed profile=", 25)
         obs.wait(r"\[android-fixture\] world seed hooked", 10)
         result["screen"] = drive(obs, args.output / "game.log")
         obs.pump()

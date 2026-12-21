@@ -8,18 +8,20 @@ Android 专用 SDK，共享 `3rd/native-sdk/` 的编译器、绑定运行时与�
 
 | 目录 | 内容 |
 | --- | --- |
-| [`declarations/bullet.bro`](declarations/bullet.bro) | `btRigidBody`、`btDbvtBroadphase`、`btDefaultCollisionConfiguration`、`btCollisionDispatcher`、`btSequentialImpulseConstraintSolver` 的完整方法集，`btMotionState` / `MyMotionState`，以及不透明 `btCollisionShape` / `btDynamicsWorld` |
-| [`declarations/engine-core.bro`](declarations/engine-core.bro) | `NdkVector`、`NdkTreeHead`、`Mutex`、`cHashedString`、`cHashedStringCSL`、`cStdString`、`cSimTime`、`cCameraInfo`、`cSimulation`、`SceneGraphNode`、`cEntity` |
-| [`bindings/android64/bullet.bro`](bindings/android64/bullet.bro)、[`bindings/android64/engine-core.bro`](bindings/android64/engine-core.bro) | 每条方法对应 `types_android_2.3.1.hpp` 注释中的 Itanium ELF 符号名 |
+| [`declarations/bullet.bro`](declarations/bullet.bro) | `btRigidBody`、`btDbvtBroadphase`、`btDefaultCollisionConfiguration`、`btCollisionDispatcher`、`btSequentialImpulseConstraintSolver` 的完整方法集，`btDiscreteDynamicsWorld` 虚表槽，`btMotionState` / `MyMotionState`，以及不透明 `btCollisionShape` / `btDynamicsWorld` / `btContactSolverInfo` |
+| [`declarations/engine-core.bro`](declarations/engine-core.bro) | `NdkVector`、`NdkTreeHead`、`Mutex`、`cHashedString`、`cHashedStringCSL`、`cStdString`、`cSimTime`、`cCameraInfo`、`cSimulation`、`SceneGraphNode`、`cEntity`，以及 `gUseThreadedPhysics` 等全局数据符号 |
+| [`bindings/android64/bullet.bro`](bindings/android64/bullet.bro)、[`bindings/android64/engine-core.bro`](bindings/android64/engine-core.bro) | 每条方法对应 `types_android_2.3.1.hpp` 注释中的 Itanium ELF 符号名；`btDiscreteDynamicsWorld::vtable` 对应 `_ZTV23btDiscreteDynamicsWorld` |
 | [`tests/ContractTest.cpp`](tests/ContractTest.cpp) | 运行生成表、检查 SDK 导入名和原生定位符号，启用 Clang 时逐条关联参考声明 |
 | [`loader/AndroidBackend.cpp`](loader/AndroidBackend.cpp) | 配置契约、候选文件和 Mac.apk 镜像查询 |
 | [通用 ELF 后端](../3rd/native-sdk/platform/elf/) | 封装 Frida Gum，检查 ELF、映射模块、核对入口和绑定 `NativeTarget` |
 | [`loader/AndroidResident.cpp`](loader/AndroidResident.cpp) | 通过 `dl_iterate_phdr` 检查驻留镜像，通过游戏句柄查找原生符号 |
 | [`loader/SdkLoader.cpp`](loader/SdkLoader.cpp) | 将 Guest 的构造、析构事件交给 SDK Framework |
-| [`hook/AndroidHook.hpp`](hook/AndroidHook.hpp)、[`hook/AndroidHook.cpp`](hook/AndroidHook.cpp) | 插件侧 Android arm64 补丁层：ELF64 镜像定位、按函数地址查找 PLT 槽、可恢复的指针槽补丁 |
+| [`hook/AndroidHook.hpp`](hook/AndroidHook.hpp)、[`hook/AndroidHook.cpp`](hook/AndroidHook.cpp) | 插件侧 Android arm64 补丁层：ELF64 镜像定位、符号解析、按函数地址查找 PLT 槽、遍历 `_ZTV*`/`.rela.plt`/`.rela.dyn` 批量替换符号、可恢复的指针槽补丁 |
 | [`../tests/android/fixture_console.cc`](../tests/android/fixture_console.cc) | SDK 插件夹具：通过生成头导入符号地址，调用 hook 层完成 vtable/PLT 补丁；导出生命周期入口 |
 
 模板或命名空间类型（如 `KleiMath::Vector3<float>` 参数）的方法暂未纳入生成契约：当前 C++ 生成器不支持这些类型。
+
+当前 C++ 生成器支持带 `layout` 的静态字段、非虚继承和从地址点起算的虚表槽。Bullet 插件直接使用生成的 `dst::btDiscreteDynamicsWorld`、`dst::btRigidBody`、`dst::btCollisionDispatcher` 字段与 `dst::btDiscreteDynamicsWorldVTable` 回调类型，不维护裸偏移访问。
 
 绑定使用 `symbol("...")` 定位器。Android 的 `lookup_symbol` 返回 `libDontStarve.so` 内的相对偏移。框架对函数检查可执行段和 ARM64 指令对齐，对数据检查类型对齐和整个声明范围可读。参考头注释不是实际 ELF 导出证明。
 

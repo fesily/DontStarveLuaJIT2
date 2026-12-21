@@ -124,7 +124,7 @@ def read(folder, scene, arm, module, control=False, ablation=None, blocks=None, 
           row["substeps"] == row["predict_calls"] > 0 and
           not any(meta[k] for k in ("collision_diagnostics", "trace_lua_contacts", "lua_contact_control")) and
           Path(row["bullet_module"]) == module.resolve() and sha(module) == row["module_sha256"] and
-          f"preload: mapped {module.resolve()} (" in text, str(folder))
+          "[bullet-full-replace] installed profile=" in text, str(folder))
     info = {k: row[k] for k in METRICS + ("module_sha256", "snapshot_sha256", "world_seed",
                                          "step_calls", "substeps", "step_us_total", "wall_p99_ms",
                                          "wall_max_ms", "wall_over_100ms", "process_exit_code",

@@ -4,24 +4,29 @@
  * Redirects libDontStarve's Bullet PLT/GOT entries, data relocations and
  * vtable function words to the matching symbols of this module. Generated
  * bullet_symbols.inc maps exported symbol names to this module's ELF offsets.
+ * The world vtable layout and slot names come from the bro-defined SDK.
  */
+#include "DstSdk.hpp"
+#include "NativeModule.hpp"
+#include "AndroidHook.hpp"
+NATIVE_SDK_MODULE("example.android.bullet-full-replace", "1.0.0");
 #ifdef BT_FIXTURE_COLLISION_DIAG
 #include "bullet_collision_diag.h"
 #endif
 #ifdef BT_FIXTURE_DST_BATCH
 #include "bullet_dst_batch.h"
 #endif
+struct Timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+
 extern "C" {
-extern char _ZTV13cConsoleInput[];
-extern int mprotect(void *, unsigned long, int);
-extern long write(int, const void *, unsigned long);
-extern void *malloc(unsigned long);
-extern void *calloc(unsigned long, unsigned long);
+extern long write(int, const char *, unsigned long);
 extern char __ehdr_start[];
-extern int clock_gettime(int, void *);
+extern int clock_gettime(int, Timespec *);
 #ifdef BT_FIXTURE_MOTION
 extern unsigned long pthread_self();
-extern unsigned char _ZN12cApplication19gUseThreadedPhysicsE;
 #endif
 struct lua_State;
 extern void lua_pushcclosure(lua_State *, int (*)(lua_State *), int);
@@ -51,6 +56,9 @@ using u16 = unsigned short;
 using u32 = unsigned int;
 using u64 = unsigned long long;
 using i64 = long long;
+using World = dst::btDiscreteDynamicsWorld;
+using RigidBody = dst::btRigidBody;
+using ContactSolverInfo = dst::btContactSolverInfo;
 
 struct BulletSymbolEntry {
     const char *name;
@@ -58,63 +66,7 @@ struct BulletSymbolEntry {
 };
 
 #include "bullet_symbols.inc"
-
-static constexpr u64 kConsoleInputVTableVa = 0xec99d8;
-static constexpr u64 kPageSize = 0x4000;
-
-struct Elf64Ehdr {
-    u8 ident[16];
-    u16 type, machine;
-    u32 version;
-    u64 entry, phoff, shoff;
-    u32 flags;
-    u16 ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
-};
-
-struct Elf64Phdr {
-    u32 type, flags;
-    u64 offset, vaddr, paddr, filesz, memsz, align;
-};
-
-struct Elf64Dyn {
-    i64 tag;
-    u64 val;
-};
-
-struct Elf64Sym {
-    u32 name;
-    u8 info, other;
-    u16 shndx;
-    u64 value, size;
-};
-
-struct Elf64Rela {
-    u64 offset;
-    u64 info;
-    i64 addend;
-};
-
-static constexpr u32 kPtLoad = 1;
-static constexpr u32 kPtDynamic = 2;
-static constexpr i64 kDtNull = 0;
-static constexpr i64 kDtPltRelSz = 2;
-static constexpr i64 kDtStrTab = 5;
-static constexpr i64 kDtSymTab =6;
-static constexpr i64 kDtRela = 7;
-static constexpr i64 kDtRelaSz = 8;
-static constexpr i64 kDtPltRel = 20;
-static constexpr i64 kDtJmpRel = 23;
-static constexpr i64 kDtGnuHash = 0x6ffffef5;
-static constexpr u32 kRelaAbs64 = 257;
-static constexpr u32 kRelaGlobDat = 1025;
-static constexpr u32 kRelaJumpSlot = 1026;
-static constexpr u32 kRelaRelative = 1027;
-static constexpr u32 kPfExec = 1;
-static constexpr u32 kPfWrite = 2;
-static constexpr u32 kPfRead = 4;
-static constexpr int kProtRead = 1;
-static constexpr int kProtWrite = 2;
-static constexpr int kProtExec = 4;
+#include "bullet_own_symbols.inc"
 
 static bool same_str(const char *a, const char *b)
 {
@@ -157,134 +109,6 @@ static u64 own_base()
     return reinterpret_cast<u64>(__ehdr_start);
 }
 
-static u64 game_image_base()
-{
-    return reinterpret_cast<u64>(_ZTV13cConsoleInput) - kConsoleInputVTableVa;
-}
-
-#ifdef BT_FIXTURE_DST_BATCH
-__attribute__((visibility("hidden"))) const void *btFixtureGameBase()
-{
-    return reinterpret_cast<const void *>(game_image_base());
-}
-#endif
-
-static int segment_prot(const Elf64Phdr *phdr, u16 phnum, u64 base, u64 va)
-{
-    for (u16 i = 0; i < phnum; ++i) {
-        if (phdr[i].type != kPtLoad)
-            continue;
-        if (va >= phdr[i].vaddr && va < phdr[i].vaddr + phdr[i].memsz) {
-            int prot = 0;
-            if (phdr[i].flags & kPfRead) prot |= kProtRead;
-            if (phdr[i].flags & kPfWrite) prot |= kProtWrite;
-            if (phdr[i].flags & kPfExec) prot |= kProtExec;
-            (void)base;
-            return prot;
-        }
-    }
-    return kProtRead;
-}
-
-static void patch_word(u64 address, u64 value, const Elf64Phdr *phdr,
-                       u16 phnum, u64 base)
-{
-    u64 page = address & ~(kPageSize - 1);
-    int prot = segment_prot(phdr, phnum, base, address - base);
-    mprotect(reinterpret_cast<void *>(page), kPageSize, prot | kProtWrite);
-    *reinterpret_cast<u64 *>(address) = value;
-    mprotect(reinterpret_cast<void *>(page), kPageSize, prot);
-}
-
-struct GameSymbol {
-    u64 value;
-    const char *name;
-    u64 size;
-};
-
-struct ValueSlot {
-    u64 value;
-    const char *name;
-};
-
-static ValueSlot *g_value_table;
-static u32 g_value_capacity;
-
-static u32 hash_value(u64 value)
-{
-    value ^= value >> 33;
-    value *= 0xff51afd7ed558ccdull;
-    value ^= value >> 33;
-    return static_cast<u32>(value);
-}
-
-static void insert_value_symbol(u64 value, const char *name)
-{
-    u32 mask = g_value_capacity - 1;
-    u32 slot = hash_value(value) & mask;
-    for (;;) {
-        ValueSlot *entry = &g_value_table[slot];
-        if (entry->value == 0) {
-            entry->value = value;
-            entry->name = name;
-            return;
-        }
-        if (entry->value == value) {
-            u64 unused;
-            if (!lookup_our(entry->name, &unused) && lookup_our(name, &unused))
-                entry->name = name;
-            return;
-        }
-        slot = (slot + 1) & mask;
-    }
-}
-
-static const char *lookup_value_symbol(u64 value)
-{
-    if (!g_value_table || !g_value_capacity)
-        return nullptr;
-    u32 mask = g_value_capacity - 1;
-    u32 slot = hash_value(value) & mask;
-    for (;;) {
-        ValueSlot *entry = &g_value_table[slot];
-        if (entry->value == 0)
-            return nullptr;
-        if (entry->value == value)
-            return entry->name;
-        slot = (slot + 1) & mask;
-    }
-}
-
-static u64 count_dynsym(const u32 *gnu_hash, u32 *out_symoffset)
-{
-    if (!gnu_hash) {
-        *out_symoffset = 1;
-        return 0;
-    }
-    u32 nbuckets = gnu_hash[0];
-    u32 symoffset = gnu_hash[1];
-    u32 bloom_size = gnu_hash[2];
-    const u8 *p = reinterpret_cast<const u8 *>(gnu_hash + 4);
-    p += static_cast<u64>(bloom_size) * 8;
-    const u32 *buckets = reinterpret_cast<const u32 *>(p);
-    const u32 *chains = buckets + nbuckets;
-    *out_symoffset = symoffset;
-    u64 max_index = symoffset;
-    for (u32 i = 0; i < nbuckets; ++i) {
-        u32 index = buckets[i];
-        if (index < symoffset)
-            continue;
-        const u32 *chain = chains + (index - symoffset);
-        while ((*chain & 1u) == 0) {
-            ++index;
-            ++chain;
-        }
-        if (static_cast<u64>(index) + 1 > max_index)
-            max_index = static_cast<u64>(index) + 1;
-    }
-    return max_index;
-}
-
 static char *append_text(char *p, const char *text)
 {
     while (*text)
@@ -313,10 +137,6 @@ static char *append_field(char *p, const char *name, u64 value)
     return append_u64(p, value);
 }
 
-struct Timespec {
-    long tv_sec;
-    long tv_nsec;
-};
 static constexpr int kClockRealtime = 0;
 static constexpr int kClockMonotonic = 1;
 
@@ -328,17 +148,15 @@ static u64 now_ns(int clock_id)
            static_cast<u64>(ts.tv_nsec);
 }
 
-static int world_body_count(void *world)
+static int world_body_count(const World *world)
 {
-    if (!world)
-        return 0;
-    return *reinterpret_cast<int *>(static_cast<char *>(world) + 0x144);
+    return world ? world->m_nonStaticRigidBodies.m_size : 0;
 }
 
 struct MetricState {
 #ifdef BT_FIXTURE_MOTION
     unsigned long owner;
-    void *stepping;
+    const World *stepping;
     u64 motion_sync_calls, motion_sync_ns;
     u64 motion_queued, motion_flushed, motion_flushes;
 #endif
@@ -390,7 +208,7 @@ struct MetricState {
     u64 tasks[5];
     u64 max_bodies;
     u64 started_ns;
-    void *world;
+    const World *world;
     bool invalid;
 };
 
@@ -431,7 +249,7 @@ extern "C" void btFixtureSubmitted(int count)
     g_metrics.tasks[phase] += count;
 }
 
-static bool track_world(void *world)
+static bool track_world(const World *world)
 {
     if (!measuring || world_body_count(world) <= 0) return false;
     if (!g_metrics.world) g_metrics.world = world;
@@ -445,11 +263,12 @@ static bool track_world(void *world)
 #ifdef BT_FIXTURE_MOTION
 static bool on_simulation_thread()
 {
-    return pthread_self() == g_metrics.owner && !_ZN12cApplication19gUseThreadedPhysicsE;
+    return pthread_self() == g_metrics.owner && !dst::gUseThreadedPhysics;
 }
 
-__attribute__((visibility("hidden"))) u64 btFixtureMotionBegin(void *world)
+__attribute__((visibility("hidden"))) u64 btFixtureMotionBegin(void *world_ptr)
 {
+    const World *world = static_cast<const World *>(world_ptr);
     if (!measuring || g_metrics.stepping != world) return 0;
     if (!on_simulation_thread()) {
         g_metrics.invalid = true;
@@ -475,20 +294,23 @@ struct PhaseScope {
     ~PhaseScope() { phase = previous; }
 };
 
-static void sample_world_state(void *world)
+static RigidBody *const *world_bodies(const World *world)
 {
-    char *w = static_cast<char *>(world);
-    void **bodies = *reinterpret_cast<void ***>(w + 0x150);
-    int count = *reinterpret_cast<int *>(w + 0x144);
+    return world->m_nonStaticRigidBodies.m_data;
+}
+
+static void sample_world_state(const World *world)
+{
+    RigidBody *const *bodies = world_bodies(world);
+    int count = world_body_count(world);
     unsigned dynamic = 0, active = 0, sleeping = 0, wants = 0;
     unsigned disabled = 0, ccd = 0;
     for (int i = 0; i < count; ++i) {
-        char *body = static_cast<char *>(bodies[i]);
-        int flags = *reinterpret_cast<int *>(body + 0xe0);
-        if ((flags & 3) != 0)
+        const RigidBody *rigid_body = bodies[i];
+        if ((rigid_body->m_collisionFlags & 3) != 0)
             continue;
         ++dynamic;
-        int state = *reinterpret_cast<int *>(body + 0xec);
+        int state = rigid_body->m_activationState1;
         if (state == 1 || state == 3 || state == 4)
             ++active;
         else if (state == 2)
@@ -497,15 +319,11 @@ static void sample_world_state(void *world)
             ++disabled;
         if (state == 3)
             ++wants;
-        float threshold = *reinterpret_cast<float *>(body + 0x118);
-        if (threshold != 0.0f)
+        if (rigid_body->m_ccdMotionThreshold != 0.0f)
             ++ccd;
     }
-    void *dispatcher = *reinterpret_cast<void **>(w + 0x28);
-    unsigned manifolds = dispatcher
-        ? static_cast<unsigned>(*reinterpret_cast<int *>(
-              static_cast<char *>(dispatcher) + 0x14))
-        : 0;
+    const auto *dispatcher = world->m_dispatcher1;
+    unsigned manifolds = dispatcher ? static_cast<unsigned>(dispatcher->m_manifoldsPtr.m_size) : 0;
     g_metrics.dynamic_bodies = dynamic;
     g_metrics.active_bodies = active;
     g_metrics.sleeping_bodies = sleeping;
@@ -513,18 +331,15 @@ static void sample_world_state(void *world)
     g_metrics.disabled_bodies = disabled;
     g_metrics.ccd_bodies = ccd;
     g_metrics.manifolds = manifolds;
-    g_metrics.constraints = static_cast<unsigned>(
-        *reinterpret_cast<int *>(w + 0x124));
-    g_metrics.predictive_manifolds = static_cast<unsigned>(
-        *reinterpret_cast<int *>(w + 0x1ac));
-    g_metrics.solver_iterations = static_cast<unsigned>(
-        *reinterpret_cast<int *>(w + 0xa4));
-    g_metrics.solver_mode = static_cast<unsigned>(
-        *reinterpret_cast<int *>(w + 0xd0));
-    g_metrics.min_solver_batch = static_cast<unsigned>(
-        *reinterpret_cast<int *>(w + 0xd8));
-    g_metrics.use_continuous = *reinterpret_cast<unsigned char *>(w + 0x40);
-    g_metrics.speculative = *reinterpret_cast<unsigned char *>(w + 0x17b);
+    g_metrics.constraints = static_cast<unsigned>(world->m_constraints.m_size);
+    g_metrics.predictive_manifolds =
+        static_cast<unsigned>(world->m_predictiveManifolds.m_size);
+    g_metrics.solver_iterations = static_cast<unsigned>(world->m_solverInfo.m_numIterations);
+    g_metrics.solver_mode = static_cast<unsigned>(world->m_solverInfo.m_solverMode);
+    g_metrics.min_solver_batch =
+        static_cast<unsigned>(world->m_solverInfo.m_minimumSolverBatchSize);
+    g_metrics.use_continuous = world->m_dispatchInfo.m_useContinuous;
+    g_metrics.speculative = world->m_applySpeculativeContactRestitution;
 }
 
 static void log_metrics(u64 elapsed)
@@ -667,10 +482,10 @@ static void fixture_openlibs(lua_State *L)
     lua_setfield(L, -10002, "DST_BULLET_MEASURE"); // LUA_GLOBALSINDEX, Lua 5.1
 }
 
-using StepSimulationFn = int (*)(void *, float, int, float);
-using PredictFn = void (*)(void *, float);
-using NoArgFn = void (*)(void *);
-using SolveFn = void (*)(void *, void *);
+using StepSimulationFn = decltype(dst::btDiscreteDynamicsWorldVTable::stepSimulation);
+using PredictFn = decltype(dst::btDiscreteDynamicsWorldVTable::predictUnconstraintMotion);
+using NoArgFn = decltype(dst::btDiscreteDynamicsWorldVTable::performDiscreteCollisionDetection);
+using SolveFn = decltype(dst::btDiscreteDynamicsWorldVTable::solveConstraints);
 static StepSimulationFn g_orig_step;
 static PredictFn g_orig_predict;
 static NoArgFn g_orig_collision;
@@ -680,7 +495,7 @@ static SolveFn g_orig_solve;
 static int g_step_hit_logged;
 static int g_predict_hit_logged;
 
-static int replace_step_probe(void *world, float time_step, int max_sub_steps,
+static int replace_step_probe(World *world, float time_step, int max_sub_steps,
                               float fixed_time_step)
 {
     if (!g_step_hit_logged) {
@@ -716,7 +531,7 @@ static int replace_step_probe(void *world, float time_step, int max_sub_steps,
     return result;
 }
 
-static void replace_predict_probe(void *world, float dt)
+static void replace_predict_probe(World *world, float dt)
 {
     if (!g_predict_hit_logged) {
         g_predict_hit_logged = 1;
@@ -737,7 +552,7 @@ static void replace_predict_probe(void *world, float dt)
     if (elapsed > g_metrics.predict_ns_max) g_metrics.predict_ns_max = elapsed;
 }
 
-static void replace_collision_probe(void *world)
+static void replace_collision_probe(World *world)
 {
     if (!track_world(world)) return g_orig_collision(world);
     PhaseScope scope(Collision);
@@ -786,7 +601,7 @@ static void replace_collision_probe(void *world)
     g_metrics.active_total += g_metrics.active_bodies;
 }
 
-static void replace_islands_probe(void *world)
+static void replace_islands_probe(World *world)
 {
     if (!track_world(world)) return g_orig_islands(world);
     PhaseScope scope(Islands);
@@ -795,7 +610,7 @@ static void replace_islands_probe(void *world)
     g_metrics.island_ns_total += now_ns(kClockMonotonic) - started;
 }
 
-static void replace_integrate_probe(void *world, float dt)
+static void replace_integrate_probe(World *world, float dt)
 {
     if (!track_world(world)) return g_orig_integrate(world, dt);
     PhaseScope scope(Integrate);
@@ -804,7 +619,7 @@ static void replace_integrate_probe(void *world, float dt)
     g_metrics.integrate_ns_total += now_ns(kClockMonotonic) - started;
 }
 
-static void replace_solve_probe(void *world, void *info)
+static void replace_solve_probe(World *world, ContactSolverInfo &info)
 {
     if (!track_world(world)) return g_orig_solve(world, info);
     PhaseScope scope(Solve);
@@ -813,216 +628,101 @@ static void replace_solve_probe(void *world, void *info)
     g_metrics.solve_ns_total += now_ns(kClockMonotonic) - started;
 }
 
-__attribute__((constructor)) static void bullet_full_replace_init(void)
+static void *full_replace_symbol(void *, const char *name)
 {
-    u64 base = game_image_base();
-    const Elf64Ehdr *ehdr = reinterpret_cast<const Elf64Ehdr *>(base);
-    const Elf64Phdr *phdr =
-        reinterpret_cast<const Elf64Phdr *>(base + ehdr->phoff);
-    const Elf64Dyn *dynamic = nullptr;
-    for (u16 i = 0; i < ehdr->phnum; ++i) {
-        if (phdr[i].type == kPtDynamic) {
-            dynamic = reinterpret_cast<const Elf64Dyn *>(base + phdr[i].vaddr);
-            break;
-        }
-    }
-    if (!dynamic) {
-        static const char err[] = "[bullet-full-replace] no dynamic segment\n";
-        write(2, err, sizeof(err) - 1);
-        return;
-    }
-
-    u64 symtab = 0, strtab = 0, rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0;
-    u64 gnu_hash = 0;
-    i64 pltrel = 0;
-    for (const Elf64Dyn *d = dynamic; d->tag != kDtNull; ++d) {
-        switch (d->tag) {
-        case kDtSymTab: symtab = base + d->val; break;
-        case kDtStrTab: strtab = base + d->val; break;
-        case kDtRela: rela = base + d->val; break;
-        case kDtRelaSz: relasz = d->val; break;
-        case kDtJmpRel: jmprel = base + d->val; break;
-        case kDtPltRelSz: pltrelsz = d->val; break;
-        case kDtPltRel: pltrel = static_cast<i64>(d->val); break;
-        case kDtGnuHash: gnu_hash = base + d->val; break;
-        default: break;
-        }
-    }
-    if (!symtab || !strtab) {
-        static const char err[] = "[bullet-full-replace] missing symbol tables\n";
-        write(2, err, sizeof(err) - 1);
-        return;
-    }
-    u32 symoffset = 1;
-    u64 nsyms = count_dynsym(
-        reinterpret_cast<const u32 *>(gnu_hash), &symoffset);
-    if (nsyms == 0) {
-        static const char err[] = "[bullet-full-replace] empty dynsym\n";
-        write(2, err, sizeof(err) - 1);
-        return;
-    }
-    const Elf64Sym *syms = reinterpret_cast<const Elf64Sym *>(symtab);
-    const char *names = reinterpret_cast<const char *>(strtab);
-
-    u32 cap = 1;
-    while (cap < nsyms * 2)
-        cap <<= 1;
-    g_value_table = reinterpret_cast<ValueSlot *>(
-        calloc(cap, sizeof(ValueSlot)));
-    g_value_capacity = g_value_table ? cap : 0;
-
-    for (u64 i = 1; i < nsyms; ++i) {
-        if (syms[i].shndx == 0 || syms[i].value == 0)
-            continue;
-        const char *name = names + syms[i].name;
-        if (name[0] == '\0')
-            continue;
-        u64 unused;
-        if (syms[i].name && (name[0] == '_' && name[1] == 'Z' &&
-                             name[2] == 'T' && name[3] == 'I'))
-            continue;
-        if (syms[i].name && (name[0] == '_' && name[1] == 'Z' &&
-                             name[2] == 'T' && name[3] == 'S'))
-            continue;
-        insert_value_symbol(syms[i].value, name);
-    }
-
-    u64 patched_vtable = 0;
-    u64 patched_jmprel = 0;
-    u64 patched_dynrel = 0;
-
-    for (u64 i = 1; i < nsyms; ++i) {
-        if (syms[i].value == 0 || syms[i].size == 0)
-            continue;
-        const char *name = names + syms[i].name;
-        if (!(name[0] == '_' && name[1] == 'Z' && name[2] == 'T' &&
-              name[3] == 'V'))
-            continue;
-        u64 vtable = base + syms[i].value;
-        u64 words = syms[i].size / 8;
-        for (u64 w = 0; w < words; ++w) {
-            u64 current = *reinterpret_cast<u64 *>(vtable + w * 8);
-            if (!current)
-                continue;
-            const char *target = lookup_value_symbol(current - base);
-            if (!target || target[0] == '\0')
-                continue;
-            if (target[0] == '_' && target[1] == 'Z' && target[2] == 'T' &&
-                (target[3] == 'I' || target[3] == 'S'))
-                continue;
-            u64 replacement;
-            if (!lookup_our(target, &replacement))
-                continue;
-            patch_word(vtable + w * 8, replacement, phdr, ehdr->phnum, base);
-            ++patched_vtable;
-        }
-    }
-
-    auto patch_rela = [&](u64 table, u64 size, bool plt_only, u64 *counter) {
-        if (!table || size == 0)
-            return;
-        const Elf64Rela *entries = reinterpret_cast<const Elf64Rela *>(table);
-        u64 count = size / sizeof(Elf64Rela);
-        for (u64 i = 0; i < count; ++i) {
-            u32 type = static_cast<u32>(entries[i].info & 0xffffffffu);
-            u32 sym_index = static_cast<u32>(entries[i].info >> 32);
-            if (sym_index == 0 || sym_index >= nsyms)
-                continue;
-            bool match = false;
-            if (plt_only)
-                match = (type == kRelaJumpSlot);
-            else
-                match = (type == kRelaGlobDat || type == kRelaAbs64);
-            if (!match)
-                continue;
-            const char *name = names + syms[sym_index].name;
 #ifdef BT_FIXTURE_LUA_CONTACTS
-            if (plt_only && same_str(name, "lua_pcall")) {
-                u64 location = base + entries[i].offset;
-                original_pcall = *reinterpret_cast<int (**)(lua_State *, int, int, int)>(location);
-                patch_word(location, reinterpret_cast<u64>(&trace_pcall), phdr, ehdr->phnum, base);
-                continue;
-            }
+    if (same_str(name, "lua_pcall"))
+        return reinterpret_cast<void *>(&trace_pcall);
 #endif
-            if (plt_only && same_str(name, "luaL_openlibs")) {
-                u64 location = base + entries[i].offset;
-                original_openlibs = *reinterpret_cast<void (**)(lua_State *)>(location);
-                patch_word(location, reinterpret_cast<u64>(&fixture_openlibs), phdr, ehdr->phnum, base);
-                continue;
-            }
-            if (name[0] == '\0')
-                continue;
-            if (name[0] == '_' && name[1] == 'Z' && name[2] == 'T' &&
-                (name[3] == 'I' || name[3] == 'S'))
-                continue;
-            u64 replacement;
-            if (!lookup_our(name, &replacement))
-                continue;
-            u64 location = base + entries[i].offset;
-            u64 old = *reinterpret_cast<u64 *>(location);
-            if (old == replacement)
-                continue;
-            patch_word(location, replacement, phdr, ehdr->phnum, base);
-            ++(*counter);
-        }
-    };
-    patch_rela(jmprel, pltrelsz, true, &patched_jmprel);
-    patch_rela(rela, relasz, false, &patched_dynrel);
+    if (same_str(name, "luaL_openlibs"))
+        return reinterpret_cast<void *>(&fixture_openlibs);
+    u64 address = 0;
+    return lookup_our(name, &address) ? reinterpret_cast<void *>(address) : nullptr;
+}
 
-    u64 world_vtable = base + 0xed9748;
-    const int slot_indices[6] = {11, 13, 35, 36, 37, 38};
-    const u64 replacements[6] = {
-        reinterpret_cast<u64>(&replace_collision_probe),
-        reinterpret_cast<u64>(&replace_step_probe),
-        reinterpret_cast<u64>(&replace_predict_probe),
-        reinterpret_cast<u64>(&replace_integrate_probe),
-        reinterpret_cast<u64>(&replace_islands_probe),
-        reinterpret_cast<u64>(&replace_solve_probe),
-    };
-    u64 module_predict = 0;
-    lookup_our("_ZN23btDiscreteDynamicsWorld25predictUnconstraintMotionEf",
-               &module_predict);
-    u64 own_vtable = 0;
-    bool have_own = lookup_our("_ZTV23btDiscreteDynamicsWorld", &own_vtable) != 0;
-    u64 source_vtable = have_own ? own_vtable : world_vtable;
-    g_orig_collision = reinterpret_cast<NoArgFn>(
-        *reinterpret_cast<u64 *>(source_vtable + (2 + 11) * 8));
-    g_orig_step = reinterpret_cast<StepSimulationFn>(
-        *reinterpret_cast<u64 *>(source_vtable + (2 + 13) * 8));
-    g_orig_predict = reinterpret_cast<PredictFn>(
-        *reinterpret_cast<u64 *>(source_vtable + (2 + 35) * 8));
-    g_orig_integrate = reinterpret_cast<PredictFn>(
-        *reinterpret_cast<u64 *>(source_vtable + (2 + 36) * 8));
-    g_orig_islands = reinterpret_cast<NoArgFn>(
-        *reinterpret_cast<u64 *>(source_vtable + (2 + 37) * 8));
-    g_orig_solve = reinterpret_cast<SolveFn>(
-        *reinterpret_cast<u64 *>(source_vtable + (2 + 38) * 8));
+static void bullet_full_replace_init(void)
+{
+    const void *anchor = &dst::cConsoleInput::vtable;
+#ifdef BT_FIXTURE_LUA_CONTACTS
+    original_pcall = reinterpret_cast<decltype(original_pcall)>(
+        dst::sdk::hook::resolve_image_symbol(anchor, "lua_pcall"));
+#endif
+    original_openlibs = reinterpret_cast<decltype(original_openlibs)>(
+        dst::sdk::hook::resolve_image_symbol(anchor, "luaL_openlibs"));
+    dst::sdk::hook::ImagePatchStats stats{};
+    if (!dst::sdk::hook::patch_image_symbols(
+            anchor, full_replace_symbol, nullptr, stats)) {
+        static const char err[] = "[bullet-full-replace] ELF symbol patch failed\n";
+        write(2, err, sizeof(err) - 1);
+        return;
+    }
+
+    auto *world_vtable = &dst::btDiscreteDynamicsWorld::vtable;
+    u64 module_predict = own_world_predict_symbol();
+    u64 own_vtable = own_world_vtable_symbol();
+    auto *source_vtable =
+        reinterpret_cast<dst::btDiscreteDynamicsWorldVTable *>(own_vtable);
+    g_orig_collision = source_vtable->performDiscreteCollisionDetection;
+    g_orig_step = source_vtable->stepSimulation;
+    g_orig_predict = source_vtable->predictUnconstraintMotion;
+    g_orig_integrate = source_vtable->integrateTransforms;
+    g_orig_islands = source_vtable->calculateSimulationIslands;
+    g_orig_solve = source_vtable->solveConstraints;
     if (module_predict &&
-        *reinterpret_cast<u64 *>(world_vtable + (2 + 35) * 8) == module_predict) {
+        reinterpret_cast<u64>(world_vtable->predictUnconstraintMotion) == module_predict) {
         static const char ok[] =
             "[bullet-full-replace] world vtable predict slot is module code\n";
         write(2, ok, sizeof(ok) - 1);
     }
-    for (int i = 0; i < 6; ++i)
-        patch_word(world_vtable + (2 + slot_indices[i]) * 8,
-                   replacements[i], phdr, ehdr->phnum, base);
-    if (have_own) {
-        u64 own_page = (own_vtable + (2 + 11) * 8) & ~(kPageSize - 1);
-        mprotect(reinterpret_cast<void *>(own_page), kPageSize,
-                 kProtRead | kProtWrite);
-        for (int i = 0; i < 6; ++i)
-            *reinterpret_cast<u64 *>(own_vtable + (2 + slot_indices[i]) * 8) =
-                replacements[i];
-        mprotect(reinterpret_cast<void *>(own_page), kPageSize, kProtRead);
-    }
+    static dst::sdk::hook::Patch probe_patches[12];
+    unsigned probe_index = 0;
+    auto install_probe = [&](void *slot, void *replacement) {
+        dst::sdk::hook::patch_slot(slot, replacement, probe_patches[probe_index++]);
+    };
+    install_probe(reinterpret_cast<void *>(&world_vtable->performDiscreteCollisionDetection),
+                  reinterpret_cast<void *>(&replace_collision_probe));
+    install_probe(reinterpret_cast<void *>(&world_vtable->stepSimulation),
+                  reinterpret_cast<void *>(&replace_step_probe));
+    install_probe(reinterpret_cast<void *>(&world_vtable->predictUnconstraintMotion),
+                  reinterpret_cast<void *>(&replace_predict_probe));
+    install_probe(reinterpret_cast<void *>(&world_vtable->integrateTransforms),
+                  reinterpret_cast<void *>(&replace_integrate_probe));
+    install_probe(reinterpret_cast<void *>(&world_vtable->calculateSimulationIslands),
+                  reinterpret_cast<void *>(&replace_islands_probe));
+    install_probe(reinterpret_cast<void *>(&world_vtable->solveConstraints),
+                  reinterpret_cast<void *>(&replace_solve_probe));
+    auto *own_table =
+        reinterpret_cast<dst::btDiscreteDynamicsWorldVTable *>(own_vtable);
+    install_probe(reinterpret_cast<void *>(&own_table->performDiscreteCollisionDetection),
+                  reinterpret_cast<void *>(&replace_collision_probe));
+    install_probe(reinterpret_cast<void *>(&own_table->stepSimulation),
+                  reinterpret_cast<void *>(&replace_step_probe));
+    install_probe(reinterpret_cast<void *>(&own_table->predictUnconstraintMotion),
+                  reinterpret_cast<void *>(&replace_predict_probe));
+    install_probe(reinterpret_cast<void *>(&own_table->integrateTransforms),
+                  reinterpret_cast<void *>(&replace_integrate_probe));
+    install_probe(reinterpret_cast<void *>(&own_table->calculateSimulationIslands),
+                  reinterpret_cast<void *>(&replace_islands_probe));
+    install_probe(reinterpret_cast<void *>(&own_table->solveConstraints),
+                  reinterpret_cast<void *>(&replace_solve_probe));
 
     char buf[256];
     char *p = buf;
     p = append_text(p, "[bullet-full-replace] installed profile=" BT_FIXTURE_PROFILE);
     p = append_field(p, "symbols", kBulletSymbolCount);
-    p = append_field(p, "vtable", patched_vtable);
-    p = append_field(p, "plt", patched_jmprel);
-    p = append_field(p, "dyn", patched_dynrel);
+    p = append_field(p, "vtable", stats.vtable);
+    p = append_field(p, "plt", stats.plt);
+    p = append_field(p, "dyn", stats.dyn);
     *p++ = '\n';
     write(2, buf, static_cast<unsigned long>(p - buf));
+}
+
+NATIVE_MODULE_INITIALIZE
+{
+    bullet_full_replace_init();
+    return true;
+}
+
+NATIVE_MODULE_SHUTDOWN
+{
 }

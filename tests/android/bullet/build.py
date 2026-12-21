@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 DEFAULT_SOURCE = REPO / "3rd" / "bullet282"
 DEFAULT_OUTPUT = REPO / "builds" / "android-bullet282-stock"
+DEFAULT_CONTRACTS = REPO / "builds" / "sdk-android" / "android-contracts"
 WRAPPER_SRC = HERE / "bullet_full_replace.cc"
 
 # Fork-only files; not part of the stock upstream build.
@@ -278,10 +279,30 @@ def write_symbol_inc(path: Path, symbols: dict[str, int]) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def write_own_symbols_inc(path: Path, symbols: dict[str, int]) -> None:
+    names = ("_ZTV23btDiscreteDynamicsWorld",
+             "_ZN23btDiscreteDynamicsWorld25predictUnconstraintMotionEf")
+    for name in names:
+        if name not in symbols:
+            raise SystemExit(f"missing Bullet module symbol: {name}")
+    path.write_text("\n".join([
+        "extern \"C\" char _ZTV23btDiscreteDynamicsWorld[];",
+        "extern \"C\" void _ZN23btDiscreteDynamicsWorld25predictUnconstraintMotionEf();",
+        "static u64 own_world_vtable_symbol() {",
+        "    return reinterpret_cast<u64>(_ZTV23btDiscreteDynamicsWorld) + 2 * sizeof(void *);",
+        "}",
+        "static u64 own_world_predict_symbol() {",
+        "    return reinterpret_cast<u64>(&_ZN23btDiscreteDynamicsWorld25predictUnconstraintMotionEf);",
+        "}",
+    ]) + "\n", encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--contracts", type=Path, default=DEFAULT_CONTRACTS,
+                        help="generated sdk-android contracts (DstSdk.hpp)")
     parser.add_argument("--profile", choices=("stock", "parallel", *COLLISION_VARIANTS), default="stock")
     parser.add_argument("--collision-diagnostics", action="store_true",
                         help="instrument dispatch guards and sample serial pairs (not a timing baseline)")
@@ -293,8 +314,11 @@ def main() -> int:
         parser.error("--trace-lua-contacts requires --collision-diagnostics")
     source = args.source.resolve()
     output = args.output.resolve()
+    contracts = args.contracts.resolve()
     if not (source / "src/btBulletDynamicsCommon.h").is_file():
         parser.error(f"Bullet source not found: {source}; run git submodule update --init 3rd/bullet282")
+    if not (contracts / "DstSdk.hpp").is_file():
+        parser.error(f"generated Android contracts not found: {contracts}; build sdk-android first")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     output.mkdir(parents=True, exist_ok=True)
@@ -313,7 +337,7 @@ def main() -> int:
         "--target=aarch64-linux-android21", "-std=c++17", "-O2", "-fPIC",
         "-fno-exceptions", "-fno-stack-protector", "-mno-outline-atomics",
         "-DBT_NO_PROFILE", "-DNDEBUG", "-w",
-        f"-I{minimal}", f"-I{source / 'src'}",
+        f"-I{minimal}", f"-I{source / 'src'}", f"-I{contracts}",
     ]
     # Keep RTTI, optimization and link order identical across profiles.
     if parallel:
@@ -360,6 +384,14 @@ def main() -> int:
         return obj
 
     objects: list[Path] = []
+    hook_src = HERE.parents[2] / "sdk-android" / "hook" / "AndroidHook.cpp"
+    hook_obj = obj_dir / "AndroidHook.o"
+    subprocess.run(
+        [clangxx, *common_flags, f"-I{hook_src.parent}", "-c", str(hook_src),
+         "-o", str(hook_obj)],
+        check=True,
+    )
+    objects.append(hook_obj)
     if parallel:
         extra_src = HERE / "bullet_parallel_for.cc"
         extra_obj = obj_dir / "bullet_parallel_for.o"
@@ -381,16 +413,19 @@ def main() -> int:
     symbols = dynsym_defined(core_so)
     inc = output / "bullet_symbols.inc"
     write_symbol_inc(inc, symbols)
+    own_inc = output / "bullet_own_symbols.inc"
+    write_own_symbols_inc(own_inc, symbols)
     wrapper_obj = output / "bullet_full_replace.o"
     common_flags.append(f'-DBT_FIXTURE_PROFILE="{profile_name}"')
+    wrapper_flags = [flag for flag in common_flags if flag != "-std=c++17"]
     subprocess.run(
-        [clangxx, *common_flags, f"-I{output}", "-c", str(WRAPPER_SRC),
-         "-o", str(wrapper_obj)],
+        [clangxx, *wrapper_flags, "-std=c++20", f"-I{output}", f"-I{contracts}",
+         f"-I{hook_src.parent}", "-c", str(WRAPPER_SRC), "-o", str(wrapper_obj)],
         check=True,
     )
     final_so = output / module_name(profile_name, args.collision_diagnostics, args.trace_lua_contacts)
     for attempt in range(4):
-        subprocess.run([lld, "-shared", "-Bsymbolic", "-o", str(final_so),
+        subprocess.run([lld, "-shared", "-Bsymbolic", "-z", "norelro", "-o", str(final_so),
                         *map(str, objects), str(wrapper_obj)], check=True)
         final_symbols = dynsym_defined(final_so)
         mismatches = [
@@ -405,7 +440,8 @@ def main() -> int:
                    if name in final_symbols}
         write_symbol_inc(inc, symbols)
         subprocess.run(
-            [clangxx, *common_flags, f"-I{output}", "-c", str(WRAPPER_SRC),
+            [clangxx, *wrapper_flags, "-std=c++20", f"-I{output}",
+             f"-I{contracts}", f"-I{hook_src.parent}", "-c", str(WRAPPER_SRC),
              "-o", str(wrapper_obj)], check=True)
     else:
         raise SystemExit("symbol offsets did not stabilize")

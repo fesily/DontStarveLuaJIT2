@@ -31,6 +31,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 DEFAULT_LOADER = os.path.join(REPO, "builds", "sdk-android-guest", "libdst_sdk_android_loader.so")
 DEFAULT_PLUGIN = os.path.join(REPO, "builds", "sdk-android", "android-fixture", "libfixture_console.so")
 DEFAULT_CONTRACTS = os.path.join(REPO, "builds", "sdk-android", "android-contracts")
+SDK_LOADER_DIR = os.path.join(REPO, "sdk-android", "loader")
+SDK_HOOK_DIR = os.path.join(REPO, "sdk-android", "hook")
 FIXTURE_PLUGIN_SRC = os.path.join(HERE, "fixture_console.cc")
 FIXTURE_LUA_SRC = os.path.join(HERE, "fixture.lua")
 FIXTURE_LUA_NAME = "dst_android_fixture.lua"
@@ -54,12 +56,15 @@ def find_lld():
     raise SystemExit("ld.lld not found (need an LLVM linker for the arm64 plugin ELF)")
 
 
-def build_fixture_plugin(out_dir, world_seed=None, contracts=DEFAULT_CONTRACTS):
+def build_sdk_plugin(source, out_dir, output_name, defines=(), contracts=DEFAULT_CONTRACTS):
     if not os.path.isfile(os.path.join(contracts, "NativeModule.hpp")):
         raise SystemExit(
             f"Missing generated Android contracts: {contracts} (build sdk-android first)")
-    obj = os.path.join(out_dir, "fixture_console.o")
-    so = os.path.join(out_dir, "libfixture_console.so")
+    os.makedirs(out_dir, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(source))[0]
+    obj = os.path.join(out_dir, stem + ".o")
+    hook_obj = os.path.join(out_dir, "AndroidHook.o")
+    so = os.path.join(out_dir, output_name)
     clangxx = shutil.which("clang++") or "/usr/bin/clang++"
     resource = subprocess.check_output(
         [clangxx, "-print-resource-dir"], text=True).strip()
@@ -67,14 +72,28 @@ def build_fixture_plugin(out_dir, world_seed=None, contracts=DEFAULT_CONTRACTS):
         clangxx, "--target=aarch64-linux-android21", "-std=c++20", "-fPIC", "-O2",
         "-ffreestanding", "-nostdinc", "-isystem", os.path.join(resource, "include"),
         "-fno-exceptions", "-fno-rtti", "-w",
-        "-I", contracts, "-I", os.path.join(REPO, "sdk-android", "loader"),
+        "-I", contracts, "-I", SDK_HOOK_DIR,
+        *defines,
+        "-c", source, "-o", obj,
     ]
-    if world_seed is not None:
-        command.append(f"-DFIXTURE_WORLD_SEED={int(world_seed)}")
-    command += ["-c", FIXTURE_PLUGIN_SRC, "-o", obj]
     subprocess.run(command, check=True)
-    subprocess.run([find_lld(), "-shared", "-z", "norelro", "-o", so, obj], check=True)
+    hook_command = [
+        clangxx, "--target=aarch64-linux-android21", "-std=c++20", "-fPIC", "-O2",
+        "-ffreestanding", "-nostdinc", "-isystem", os.path.join(resource, "include"),
+        "-fno-exceptions", "-fno-rtti", "-w",
+        "-I", SDK_HOOK_DIR,
+        "-c", os.path.join(SDK_HOOK_DIR, "AndroidHook.cpp"), "-o", hook_obj,
+    ]
+    subprocess.run(hook_command, check=True)
+    subprocess.run([find_lld(), "-shared", "-z", "norelro", "-o", so, obj, hook_obj],
+                   check=True)
     return so
+
+
+def build_fixture_plugin(out_dir, world_seed=None, contracts=DEFAULT_CONTRACTS):
+    defines = [f"-DFIXTURE_WORLD_SEED={int(world_seed)}"] if world_seed is not None else []
+    return build_sdk_plugin(
+        FIXTURE_PLUGIN_SRC, out_dir, "libfixture_console.so", defines, contracts)
 
 
 def fixture_mount(android_root):
