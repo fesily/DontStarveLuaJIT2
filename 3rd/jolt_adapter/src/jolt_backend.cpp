@@ -2,6 +2,9 @@
 
 #include <Jolt/Jolt.h>
 
+static_assert(JPH_VERSION_MAJOR == 5 && JPH_VERSION_MINOR == 7 && JPH_VERSION_PATCH == 0,
+              "The DST adapter requires Jolt v5.7.0");
+
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -42,6 +45,7 @@
 
 #include "contact_merge.hpp"
 #ifdef DJ_FLIGHT
+#include <Jolt/Physics/StateRecorderImpl.h>
 #include "flight_probe.hpp"
 #endif
 
@@ -420,6 +424,49 @@ namespace {
             if (index >= frozenHandleByBody.size()) return {};
             return frozenHandleByBody[index];
         }
+
+#ifdef DJ_FLIGHT
+        // Replay only: compare pair-cache invalidation with removing whole contact
+        // histories. Never use the solver probes to select the neighborhood.
+        bool trialContactCache(DJTrial mode, uint64_t target) {
+            struct Filter final : JPH::StateRecorderFilter {
+                std::vector<JPH::BodyID> ids;
+                mutable unsigned omitted = 0;
+                bool ShouldSaveContact(const JPH::BodyID &a, const JPH::BodyID &b) const override {
+                    for (auto id : ids)
+                        if (a == id || b == id) {
+                            ++omitted;
+                            return false;
+                        }
+                    return true;
+                }
+            } filter;
+            if (mode != DJTrial::FilterControl) {
+                const auto slot = uint32_t(target >> 32);
+                if (slot >= slots.size() || !slots[slot].alive || slots[slot].generation != uint32_t(target))
+                    return false;
+                const auto id = slots[slot].bodyId;
+                filter.ids.push_back(id);
+                if (mode != DJTrial::FilterTarget)
+                    for (auto index : aliveSlots) {
+                        const auto &other = slots[index];
+                        if (other.motion == MotionType::Dynamic && other.bodyId != id &&
+                            physics.WereBodiesInContact(id, other.bodyId))
+                            filter.ids.push_back(other.bodyId);
+                    }
+            }
+            if (mode == DJTrial::InvalidateRing) {
+                for (auto id : filter.ids) physics.GetBodyInterface().InvalidateContactCache(id);
+            } else {
+                JPH::StateRecorderImpl state;
+                physics.SaveState(state, JPH::EStateRecorderState::Contacts, &filter);
+                state.Rewind();
+                if (!physics.RestoreState(state)) return false;
+            }
+            std::fprintf(stderr, "CACHE bodies=%zu omitted_pairs=%u\n", filter.ids.size(), filter.omitted);
+            return true;
+        }
+#endif
 
         void collectContacts(
                 const JPH::Body &body1,
@@ -884,6 +931,14 @@ namespace {
 #endif
             applyCommands(input.commands, stats);
             freezeMapping();
+#ifdef DJ_FLIGHT
+            if ((input.trial == DJTrial::InvalidateRing || input.trial == DJTrial::FilterControl ||
+                 input.trial == DJTrial::FilterTarget || input.trial == DJTrial::FilterRing) &&
+                !trialContactCache(input.trial, input.trialTarget)) {
+                error = "contact cache trial failed";
+                return StepStatus::InvalidState;
+            }
+#endif
 #ifdef DJ_EXPERIMENTS
             timing.input_us = elapsedUs(t0, Clock::now());
 #endif
@@ -916,8 +971,42 @@ namespace {
 #ifdef DJ_EXPERIMENTS
                     const auto updateStart = Clock::now();
 #endif
-                    const JPH::EPhysicsUpdateError result =
-                            physics.Update(input.fixedDt, 1, &tempAllocator, &executor);
+#ifdef DJ_FLIGHT
+                    const bool retry = input.trial == DJTrial::RetryControl || input.trial == DJTrial::RetryRing;
+                    std::unique_ptr<JPH::StateRecorderImpl> checkpoint;
+                    if (retry) {
+                        if (input.substeps != 1) {
+                            error = "cache retry requires a single step";
+                            return StepStatus::InvalidState;
+                        }
+                        checkpoint = std::make_unique<JPH::StateRecorderImpl>();
+                        physics.SaveState(*checkpoint);
+                    }
+#endif
+                    auto result = physics.Update(input.fixedDt, 1, &tempAllocator, &executor);
+#ifdef DJ_FLIGHT
+                    // Retry once, before merging any events. Select by public post-step velocity only.
+                    if (checkpoint && result == JPH::EPhysicsUpdateError::None) {
+                        for (auto index : aliveSlots) {
+                            const auto &body = slots[index];
+                            if (body.motion != MotionType::Dynamic) continue;
+                            auto v = physics.GetBodyInterface().GetLinearVelocity(body.bodyId);
+                            if (v.LengthSq() < 40000.0f) continue;
+                            std::fprintf(stderr, "RETRY handle=%u:%u speed=%g\n", index, body.generation, v.Length());
+                            checkpoint->Rewind();
+                            if (!physics.RestoreState(*checkpoint) ||
+                                (input.trial == DJTrial::RetryRing &&
+                                 !trialContactCache(DJTrial::FilterRing, handleForBodyId(body.bodyId).key()))) {
+                                error = "contact retry restore failed";
+                                return StepStatus::InvalidState;
+                            }
+                            clearScratchForStep();
+                            for (auto &worker : scratch) worker.probes.clear();
+                            result = physics.Update(input.fixedDt, 1, &tempAllocator, &executor);
+                            break;
+                        }
+                    }
+#endif
 #ifdef DJ_EXPERIMENTS
                     const auto updateEnd = Clock::now();
                     timing.update_us += elapsedUs(updateStart, updateEnd);

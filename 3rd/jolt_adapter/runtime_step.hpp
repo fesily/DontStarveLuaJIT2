@@ -27,7 +27,7 @@
 #include "runtime_queries.hpp"
 #endif
 
-static int replace_step_probe(void *world, float dt, int limit, float fixed) {
+static int replace_step_probe(World *world, float dt, int limit, float fixed) {
     auto *ctx = multi::find(world);
     if (!ctx) {
         emit_model("JWORLD_ERROR missing constructor %p\n", world);
@@ -40,32 +40,32 @@ static int replace_step_probe(void *world, float dt, int limit, float fixed) {
 }
 
 // Outside an outer step, preserve direct Bullet calls (including queries).
-static void replace_predict_probe(void *world, float dt) {
+static void replace_predict_probe(World *world, float dt) {
     auto *ctx = multi::find(world);
     if (!ctx || !ctx->busy) return g_orig_predict(world, dt);
     ++ctx->steps;
     ctx->begin(world, dt);
 }
 
-static void replace_collision_probe(void *world) {
+static void replace_collision_probe(World *world) {
     auto *ctx = multi::find(world);
     if (!ctx || !ctx->busy) return g_orig_collision(world);
     ctx->clear_warmup(world);
 }
 
-static void replace_islands_probe(void *world) {
+static void replace_islands_probe(World *world) {
     auto *ctx = multi::find(world);
     if (!ctx || !ctx->busy) return g_orig_islands(world);
     ctx->validate(world);
 }
 
-static void replace_solve_probe(void *world, void *info) {
+static void replace_solve_probe(World *world, ContactSolverInfo &info) {
     auto *ctx = multi::find(world);
     if (!ctx || !ctx->busy) return g_orig_solve(world, info);
     ctx->solve();
 }
 
-static void replace_integrate_probe(void *world, float dt) {
+static void replace_integrate_probe(World *world, float dt) {
     auto *ctx = multi::find(world);
     if (!ctx || !ctx->busy) return g_orig_integrate(world, dt);
     ctx->commit(world);

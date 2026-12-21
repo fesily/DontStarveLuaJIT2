@@ -24,7 +24,7 @@ C 相对 A 的 TPS 提升 17.17%，分轮为 12.10% 和 22.36%；相对 B 提升
 
 | 要查的问题 | 先读 | 对应入口 |
 | --- | --- | --- |
-| 为什么局部清除热启动历史？ | [失稳复现](FLIGHT_RUN.md)、[局部试验](LOCAL_WARM_START.md)、[C100 实测](C100_GAME.md) | [宿主构建](../../../../3rd/jolt_adapter/CMakeLists.txt#L67)、[构建副本补丁](../../../../3rd/jolt_adapter/flight.cmake) |
+| 为什么局部清除热启动历史？ | [失稳复现](FLIGHT_RUN.md)、[局部试验](LOCAL_WARM_START.md)、[C100 实测](C100_GAME.md) | [宿主构建](../../../../3rd/jolt_adapter/CMakeLists.txt#L67)、[构建副本补丁](../../../../3rd/jolt_adapter/patches/) |
 | 谁接管世界，何时派发事件？ | [世界生命周期](../multi/REPORT.md)、[订阅时序](../multi/CONTACT_AUDIT.md) | [世界注册](../../../../3rd/jolt_adapter/world_registry.hpp)、[外层步进](../../../../3rd/jolt_adapter/multi.hpp)、[子步写回](../../../../3rd/jolt_adapter/replace_live.hpp)、[碰撞派发](../../../../3rd/jolt_adapter/contact_dispatch.hpp) |
 | 为什么保持弹丸唤醒？ | [实体生命周期](LIFE_LONG.md)、[双组基线](AWAKE_CLEAN.md) | [夹具脚本](../../tools/awake_rocks.lua) |
 | 整帧与物理时间如何区分？ | [整帧](FRAME_PROBE.md)、[工作量](WORK_PROBE.md)、[适配层分段](ADAPTER_PHASES.md) | [长测驱动](../../tools/soak.py)、[对比工具](../../tools/soak_compare.py) |

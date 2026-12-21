@@ -9,10 +9,11 @@ F 只清目标接触；两组也未越界，但末步干预仍留下目标速度
 
 ## 实现及边界
 
-`tests/jolt/flight.cmake` 只在 `DJ_FLIGHT=ON` 对 build 目录中的
+当时的 `tests/jolt/flight.cmake` 只在 `DJ_FLIGHT=ON` 对 build 目录中的
 `ContactConstraintManager.cpp` 插桩副本修改 `sWarmStartConstraint`。
 同一源文件的两个插桩锚点从原始源码一次性应用，不修改外部 Jolt cache。
 保留已有 `StoreAppliedImpulses` 和 `PhysicsSystem` 的 V 插桩。
+本文命令仅记录历史实验环境。当前版本的回放结果见 [JOLT_570.md](JOLT_570.md)。
 
 对于一个接触点：
 

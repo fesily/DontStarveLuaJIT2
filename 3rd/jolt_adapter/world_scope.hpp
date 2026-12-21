@@ -2,14 +2,14 @@
 extern "C" unsigned long pthread_self();
 namespace world_scope {
 unsigned long owner;
-void *active;
+const World *active;
 bool closed;
 
-bool selected(void *world) {
+bool selected(const World *world) {
     return __atomic_load_n(&owner, __ATOMIC_ACQUIRE) == pthread_self() && active == world;
 }
 
-void select(void *world) {
+void select(const World *world) {
     if (world_body_count(world) <= 0) return;
     unsigned long thread = pthread_self(), expected = 0;
     if (!__atomic_compare_exchange_n(&owner, &expected, thread, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)

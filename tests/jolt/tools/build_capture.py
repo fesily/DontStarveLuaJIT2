@@ -75,7 +75,7 @@ def main():
                          "--boats-shadow DYLIB|--boats-events DYLIB|--terrain-shadow DYLIB|--terrain-events DYLIB|"
                          "--world-shadow DYLIB|--world-events DYLIB|--multi DYLIB|--multi-queries DYLIB|--multi-freeze-audit DYLIB|--multi-freeze DYLIB|--multi-freeze-long DYLIB|--multi-motion DYLIB|--multi-phases DYLIB|--multi-phases-skip DYLIB|--multi-shadow DYLIB|--multi-events DYLIB|--multi-bench DYLIB|--multi-sparse DYLIB|--multi-ablation DYLIB|--multi-blocks DYLIB|--multi-audit DYLIB]")
     edits = [
-        ("static void replace_predict_probe(void *world, float dt)\n{",
+        ("static void replace_predict_probe(World *world, float dt)\n{",
          '#include "capture.hpp"\n'),
         ("    g_orig_predict(world, dt);", "    capture_input(world, dt, g_metrics.predict_calls);\n"),
         ("    sample_world_state(world);", "    capture_contacts(world, g_metrics.predict_calls - 1);\n"),
@@ -91,10 +91,10 @@ def main():
         edits = []
     if lifecycle:
         edits = [
-            ("static int replace_step_probe(void *world, float time_step, int max_sub_steps,\n",
+            ("static int replace_step_probe(World *world, float time_step, int max_sub_steps,\n",
              '#include "capture.hpp"\nextern "C" unsigned long pthread_self();\n'),
             ("    bool track = track_world(world);", """
-    auto &w = *static_cast<btDiscreteDynamicsWorld *>(world);
+    auto &w = *reinterpret_cast<btDiscreteDynamicsWorld *>(world);
     u64 shapes = 0;
     int dynamic = 0;
     for (int i = 0; i < w.getNumCollisionObjects(); ++i) {
@@ -172,10 +172,10 @@ def main():
             if wrapper.count(guard) != 1:
                 raise RuntimeError("world guard changed")
             wrapper = wrapper.replace(guard, "    if (!world_scope::selected(world)) return false;")
-            edits.append(("static bool track_world(void *world)",
-                          "namespace world_scope { bool selected(void *); }\n"))
+            edits.append(("static bool track_world(const World *world)",
+                          "namespace world_scope { bool selected(const World *); }\n"))
     if trace:
-        edits[0] = ("static int replace_step_probe(void *world, float time_step, int max_sub_steps,\n",
+        edits[0] = ("static int replace_step_probe(World *world, float time_step, int max_sub_steps,\n",
                     '#include "capture.hpp"\n#include "trace.hpp"\n')
         edits[1] = ("    g_orig_predict(world, dt);", "    trace_before(world, dt, g_metrics.predict_calls);\n")
         edits.append(("    int result = g_orig_step(world, time_step, max_sub_steps, fixed_time_step);",

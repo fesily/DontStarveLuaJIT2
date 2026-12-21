@@ -3,6 +3,8 @@
 #include <cstdlib>
 
 using u64 = unsigned long long;
+using World = btDiscreteDynamicsWorld;
+using ContactSolverInfo = btContactSolverInfo;
 static unsigned logs;
 template<class... Args>
 static void emit_model(const char *fmt, Args... args) {
@@ -16,7 +18,7 @@ static int g_orig_step(void *world, float dt, int limit, float fixed) {
 static void g_orig_predict(void *, float) { std::abort(); }
 static void g_orig_collision(void *) { std::abort(); }
 static void g_orig_islands(void *) { std::abort(); }
-static void g_orig_solve(void *, void *) { std::abort(); }
+static void g_orig_solve(World *, ContactSolverInfo &) { std::abort(); }
 static void g_orig_integrate(void *, float) { std::abort(); }
 
 extern "C" {
@@ -28,12 +30,12 @@ unsigned char _ZN12cApplication19gUseThreadedPhysicsE = 0;
 #undef pthread_self
 
 // Stand in for the hosted module's virtual entries, retaining Bullet's real step loop.
-struct World : btDiscreteDynamicsWorld {
+struct FixtureWorld : btDiscreteDynamicsWorld {
     using btDiscreteDynamicsWorld::btDiscreteDynamicsWorld;
     void predictUnconstraintMotion(btScalar dt) override { replace_predict_probe(this, dt); }
     void performDiscreteCollisionDetection() override { replace_collision_probe(this); }
     void calculateSimulationIslands() override { replace_islands_probe(this); }
-    void solveConstraints(btContactSolverInfo &info) override { replace_solve_probe(this, &info); }
+    void solveConstraints(btContactSolverInfo &info) override { replace_solve_probe(this, info); }
     void integrateTransforms(btScalar dt) override { replace_integrate_probe(this, dt); }
 };
 
@@ -42,7 +44,7 @@ struct Scene {
     btCollisionDispatcher dispatcher{&config};
     btDbvtBroadphase bp;
     btSequentialImpulseConstraintSolver solver;
-    World world{&dispatcher, &bp, &solver, &config};
+    FixtureWorld world{&dispatcher, &bp, &solver, &config};
     btStaticPlaneShape plane{{0, 1, 0}, 0};
     btSphereShape shape{.5f};
     btRigidBody floor{0, nullptr, &plane};

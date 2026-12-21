@@ -111,8 +111,12 @@ def runtime_wrapper(wrapper, library):
         start = text.index(first)
         return text[:start] + replacement + text[text.index(after, start):]
 
-    wrapper = splice(wrapper, "struct Timespec {", "using StepSimulationFn =")
-    wrapper = splice(wrapper, "static int g_step_hit_logged;", "__attribute__((constructor))", f"""
+    wrapper = splice(wrapper, "struct Timespec {", "using u8 =", """
+extern "C" long write(int, const char *, unsigned long);
+extern "C" char __ehdr_start[];
+""")
+    wrapper = splice(wrapper, "static constexpr int kClockRealtime", "using StepSimulationFn =")
+    wrapper = splice(wrapper, "static int g_step_hit_logged;", "static void *full_replace_symbol(", f"""
 #include "btBulletDynamicsCommon.h"
 extern "C" int snprintf(char *, unsigned long, const char *, ...);
 template<class... Args>
@@ -125,16 +129,13 @@ static void emit_model(const char *fmt, Args... args) {{
 #include "runtime_step.hpp"
 
 """)
-    lua_start = '#ifdef BT_FIXTURE_LUA_CONTACTS\n            if (plt_only'
-    if lua_start not in wrapper:
-        lua_start = '            if (plt_only && same_str(name, "luaL_openlibs"))'
-    wrapper = splice(wrapper, lua_start, "            if (name[0] == '\\0')")
+    wrapper = splice(wrapper, "#ifdef BT_FIXTURE_LUA_CONTACTS\n    if (same_str", "    u64 address = 0;")
+    wrapper = splice(wrapper, "#ifdef BT_FIXTURE_LUA_CONTACTS\n    original_pcall", "    dst::sdk::hook::ImagePatchStats")
     if library is None:
         # Keep the stock symbol replacements and installation receipt, no step hooks.
-        wrapper = splice(wrapper, "using StepSimulationFn =", "__attribute__((constructor))")
-        wrapper = splice(wrapper, "    const int slot_indices[6]", "    u64 module_predict = 0;")
-        wrapper = splice(wrapper, "    u64 own_vtable = 0;", "    if (module_predict &&")
-        wrapper = splice(wrapper, "    for (int i = 0; i < 6; ++i)\n        patch_word(world_vtable",
+        wrapper = splice(wrapper, "using StepSimulationFn =", "static void *full_replace_symbol(")
+        wrapper = splice(wrapper, "    u64 own_vtable = own_world_vtable_symbol();", "    if (module_predict &&")
+        wrapper = splice(wrapper, "    static dst::sdk::hook::Patch probe_patches",
                          "    char buf[256];\n    char *p = buf;\n    p = append_text(p, \"[bullet-full-replace] installed")
     return wrapper
 
@@ -280,12 +281,12 @@ static bool audit_entered;''')
     includes += '#include "multi.hpp"\n'
     edits = [
         ("static int measurement_boundary(lua_State *L)", includes),
-        ("static bool track_world(void *world)", 'extern "C" unsigned long pthread_self();\n'
+        ("static bool track_world(const World *world)", 'extern "C" unsigned long pthread_self();\n'
          'static unsigned long metric_thread;\n'),
         ("    if (!measuring || world_body_count(world) <= 0) return false;",
          "    if (__atomic_load_n(&metric_thread, __ATOMIC_ACQUIRE) != pthread_self()) return false;\n"),
         ("        measuring = true;", "        __atomic_store_n(&metric_thread, pthread_self(), __ATOMIC_RELEASE);\n"),
-        ("        measuring = false;", "        multi::snapshot(g_metrics.world);\n"
+        ("        measuring = false;", "        multi::snapshot(const_cast<World *>(g_metrics.world));\n"
          "        __atomic_store_n(&metric_thread, 0ul, __ATOMIC_RELEASE);\n"),
         ("    u64 started = track ? now_ns(kClockMonotonic) : 0;",
          "    auto *ctx = multi::find(world);\n"

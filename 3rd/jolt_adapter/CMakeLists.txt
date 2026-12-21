@@ -11,9 +11,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Jolt Physics v5.7.0. Override in a separate build directory for the v5.3.0 baseline.
-set(DS_JOLT_COMMIT "cf16769bb0ede9c45d57d06068ff0689e9702f5c" CACHE STRING "Pinned Jolt commit")
-set(DS_JOLT_SOURCE_DIR "" CACHE PATH "Local JoltPhysics checkout at DS_JOLT_COMMIT (optional)")
+# Jolt Physics v5.7.0. Old build directories may still cache a different revision.
+set(DS_JOLT_COMMIT "cf16769bb0ede9c45d57d06068ff0689e9702f5c")
+if (DEFINED CACHE{DS_JOLT_COMMIT} AND NOT "$CACHE{DS_JOLT_COMMIT}" STREQUAL DS_JOLT_COMMIT)
+    message(FATAL_ERROR "Only Jolt v5.7.0 is supported. Use a fresh build directory without -DDS_JOLT_COMMIT.")
+endif ()
+set(DS_JOLT_SOURCE_DIR "" CACHE PATH "Local JoltPhysics v5.7.0 checkout (optional)")
 
 # Fixed Jolt compile options for reproducible measurements.
 set(USE_ASSERTS OFF CACHE BOOL "" FORCE)
@@ -69,7 +72,7 @@ if (DJ_FLIGHT AND DJ_WARM_CLEAR100)
     message(FATAL_ERROR "Use trial C in DJ_FLIGHT; DJ_WARM_CLEAR100 is for non-recording builds")
 endif ()
 if (DJ_FLIGHT OR DJ_WARM_CLEAR100)
-    include(flight.cmake)
+    include(patches/apply.cmake)
 endif ()
 set_target_properties(dj_backend PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 option(DJ_BUILD_BRIDGE "Build the native Bullet 2.82 bridge" OFF)

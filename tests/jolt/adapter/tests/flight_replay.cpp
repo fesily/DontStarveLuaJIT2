@@ -34,6 +34,12 @@ DJTrial mode(std::string_view name) {
     if (name == "D") return DJTrial::WarmClear50;
     if (name == "E") return DJTrial::WarmCap50;
     if (name == "F") return DJTrial::WarmTarget;
+    if (name == "invalidate-ring") return DJTrial::InvalidateRing;
+    if (name == "filter-control") return DJTrial::FilterControl;
+    if (name == "filter-target") return DJTrial::FilterTarget;
+    if (name == "filter-ring") return DJTrial::FilterRing;
+    if (name == "retry-control") return DJTrial::RetryControl;
+    if (name == "retry-ring") return DJTrial::RetryRing;
     throw std::runtime_error("unknown trial");
 }
 
@@ -127,7 +133,7 @@ void replay(const char *path, unsigned start = 0, DJTrial selected = DJTrial::Ba
         require(status == DJ_OK, "step");
         auto hit = flight::trigger(out);
         if (flight::checksum(out) != f.crc || hit.slot != f.trigger.slot || hit.generation != f.trigger.generation) {
-            if (!trial || epoch < start || selected == DJTrial::Baseline)
+            if (!trial || epoch < start || selected == DJTrial::Baseline || selected == DJTrial::FilterControl)
                 throw std::runtime_error("motion divergence at epoch " + std::to_string(epoch));
             if (!divergence) divergence = epoch;
         }
@@ -243,6 +249,8 @@ void fixture() {
             text.find("M 2 ") == text.npos && text.find("M 3 ") != text.npos, "missing probes or bad ring");
     replay((prefix + "-1.gz").c_str());
     replay((prefix + "-1.gz").c_str(), 10, DJTrial::SkipVelocity, {2, 1});
+    for (auto mode : {DJTrial::FilterControl, DJTrial::FilterRing, DJTrial::RetryControl, DJTrial::RetryRing})
+        replay((prefix + "-1.gz").c_str(), 10, mode, {2, 1});
     std::filesystem::remove(prefix + "-1.gz");
     std::filesystem::remove(prefix + "-1.log");
 }

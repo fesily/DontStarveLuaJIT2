@@ -14,7 +14,8 @@ void dj_probe(DJProbe probe);
 
 enum class DJTrial {
     Baseline, Cold, Velocity20, Position4, NoPairCache, SkipVelocity,
-    WarmClear100, WarmClear50, WarmCap50, WarmTarget
+    WarmClear100, WarmClear50, WarmCap50, WarmTarget,
+    InvalidateRing, FilterControl, FilterTarget, FilterRing, RetryControl, RetryRing
 };
 
 inline bool dj_local_warm(DJTrial mode) {

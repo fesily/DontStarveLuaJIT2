@@ -25,8 +25,14 @@ bash tests/jolt/adapter/runtime/check.sh
 Build the conservative guest and its native host from the repository root
 on the macOS arm64 fixture machine. The guest embeds the absolute host path.
 Use a fresh guest output directory for each build.
+Generate the [Android SDK contracts](../../../sdk-android/README.md) first.
+The overlay keeps the SDK module lifecycle and symbol patcher; both the game
+and module world vtables receive the six typed hooks. Loading the resulting
+guest requires a matching SDK loader.
 
 ```sh
+cmake -S sdk-android -B builds/sdk-android -G Ninja -DDST_SDK_CLANG_ROOT=/opt/homebrew/opt/llvm@16
+cmake --build builds/sdk-android --target android-contracts
 cmake -S 3rd/jolt_adapter -B builds/jolt-host -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build builds/jolt-host --target dj_backend -j 6
 python3.12 -B tests/jolt/tools/build_runtime.py builds/jolt-guest --host builds/jolt-host/libdj_backend.dylib

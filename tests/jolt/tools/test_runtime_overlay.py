@@ -17,6 +17,9 @@ class RuntimeOverlay(unittest.TestCase):
         for token in ('#include "runtime_step.hpp"', '#define DJ_BACKEND_PATH "/tmp/test host.dylib"',
                       "static StepSimulationFn g_orig_step;", "static void bullet_full_replace_init(void)"):
             self.assertEqual(code.count(token), 1)
+        for table in ("world_vtable", "own_table"):
+            self.assertEqual(code.count(f"install_probe(reinterpret_cast<void *>(&{table}->"), 6)
+        self.assertIn("NATIVE_MODULE_INITIALIZE", code)
 
     def test_reject_changed_wrapper(self):
         for text in (self.wrapper.replace("struct Timespec {", "struct Timespec{"),
@@ -30,7 +33,8 @@ class RuntimeOverlay(unittest.TestCase):
                       "g_orig_", "now_ns(", "luaL_openlibs"):
             self.assertNotIn(token, code)
         self.assertIn("world vtable predict slot is module code", code)
-        self.assertIn("patch_rela(jmprel", code)
+        self.assertIn("dst::sdk::hook::patch_image_symbols(", code)
+        self.assertNotIn("install_probe", code)
 
     def test_runtime_stages_no_diagnostics(self):
         for optimized in (False, True):

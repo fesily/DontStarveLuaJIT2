@@ -37,9 +37,8 @@ The standalone probe does not link Bullet or load DST or Lua.
 
 ## Build
 
-Fresh builds pin Jolt `v5.7.0` (`cf16769bb0ede9c45d57d06068ff0689e9702f5c`).
-Use a separate build directory and `-DDS_JOLT_COMMIT=0373ec0dd762e4bc2f6acdb08371ee84fa23c6db`
-for historical v5.3.0 results. Fixed Jolt options are set in
+Only Jolt `v5.7.0` (`cf16769bb0ede9c45d57d06068ff0689e9702f5c`) is supported.
+Use a fresh build directory if a different revision was cached. Fixed Jolt options are set in
 `3rd/jolt_adapter/CMakeLists.txt` (single precision, asserts off, RTTI/exceptions off, LTO off,
 debug renderer/profiler off).
 
@@ -205,7 +204,7 @@ Godot reference: at `a7f39f70ebe0a8a03018e136473c2d10f0d344a7`,
 passes its stored job system to Update, and
 [JoltJobSystem](https://github.com/godotengine/godot/blob/a7f39f70ebe0a8a03018e136473c2d10f0d344a7/modules/jolt_physics/spaces/jolt_job_system.cpp#L163)
 gets concurrency from the worker pool. The explicit switch here is our own
-experiment. Jolt's [collision job sizing](https://github.com/jrouwe/JoltPhysics/blob/0373ec0dd762e4bc2f6acdb08371ee84fa23c6db/Jolt/Physics/PhysicsSystem.cpp#L786)
+experiment. Jolt's [collision job sizing](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/PhysicsSystem.cpp#L267)
 is a separate internal mechanism.
 
 ## Workload transfer experiment
