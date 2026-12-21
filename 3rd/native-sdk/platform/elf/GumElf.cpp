@@ -94,14 +94,23 @@ namespace native_sdk::elf {
             }
             if (!r.symbol || !r.symbol->name || !result.symbols.imports.contains(r.symbol->name)) return;
             const bool data = catalog.globals.contains(r.symbol->name);
-            const auto &rela = require(data ? ".rela.dyn" : ".rela.plt");
-            const auto &got = require(data ? ".got" : ".got.plt");
-            const std::size_t reserved = data ? 0 : 24;
+            const auto *plt_rela = sections.contains(".rela.plt") ? &sections.at(".rela.plt") : nullptr;
+            const auto *dyn_rela = sections.contains(".rela.dyn") ? &sections.at(".rela.dyn") : nullptr;
+            const bool in_plt = r.parent && plt_rela && r.parent->offset == plt_rela->offset;
+            const bool in_dyn = r.parent && dyn_rela && r.parent->offset == dyn_rela->offset;
+            // Functions import both call targets (JUMP_SLOT) and address references (GLOB_DAT).
+            const auto *rela = data ? (in_dyn ? dyn_rela : nullptr)
+                                 : in_plt ? plt_rela : in_dyn ? dyn_rela : nullptr;
+            const auto *got = !rela ? nullptr
+                              : (rela == plt_rela ? (sections.contains(".got.plt") ? &sections.at(".got.plt") : nullptr)
+                                                  : (sections.contains(".got") ? &sections.at(".got") : nullptr));
+            const std::size_t reserved = rela == plt_rela ? 24 : 0;
+            const guint32 expected_relocation = rela == plt_rela ? jump : global;
             const auto offset = gum_elf_module_translate_to_offline(elf, r.address);
-            if (!r.parent || r.parent->offset != rela.offset || r.type != (data ? global : jump) || r.addend ||
-                r.symbol->shdr_index != GUM_ELF_SHDR_INDEX_UNDEF ||
-                offset % 8 || got.size < reserved + 8 || offset < got.address || offset - got.address < reserved ||
-                offset - got.address > got.size - 8)
+            if (!rela || !got || !r.parent || r.parent->offset != rela->offset || r.type != expected_relocation ||
+                r.addend || r.symbol->shdr_index != GUM_ELF_SHDR_INDEX_UNDEF ||
+                offset % 8 || got->size < reserved + 8 || offset < got->address || offset - got->address < reserved ||
+                offset - got->address > got->size - 8)
                 throw std::runtime_error(std::string("unsupported SDK relocation: ") + r.symbol->name);
             image.slots[r.symbol->name].push_back(offset);
         });

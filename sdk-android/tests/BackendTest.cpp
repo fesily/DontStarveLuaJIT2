@@ -27,6 +27,7 @@ namespace android_sdk {
 
     void *game_symbol(const char *name) {
         if (std::strcmp(name, "_ZTV13cConsoleInput") == 0) return game + 128;
+        if (std::strcmp(name, "_ZN11cSimulation30GetConsoleEnabledConfigurationEv") == 0) return game + 64;
         if (std::strcmp(name, "_ZN11cCameraInfo10SetMaxDistEf") == 0) return game + 96;
         return std::strcmp(name, "_ZN11btRigidBody10setDampingEff") == 0 ? target : nullptr;
     }
@@ -167,18 +168,18 @@ int main(int argc, char **argv) {
             runtime.excluded().contains(id) != (variant == 1) ||
             runtime.rejected().contains(argv[1]) != (variant == 2)) return 3;
         if (variant == 0) {
-            // Both imports share the _ZTV anchor; only the table gets ABI normalization.
+            // Data imports share the _ZTV anchor; the function import carries an address reference.
             const auto &imports = runtime.plan().links().modules.at(0).imports;
-            auto matches = [&](const char *key, std::size_t relative) {
+            auto matches = [&](const char *key, native_sdk::Kind kind, std::size_t offset) {
                 return std::any_of(imports.begin(), imports.end(), [&](const auto &item) {
                     const auto &edge = item.second;
                     const auto *address = std::get_if<native_sdk::NativeTarget>(&edge.target);
-                    return edge.key == key && edge.kind == native_sdk::Kind::Global && address &&
-                           address->image_offset == 128 + relative;
+                    return edge.key == key && edge.kind == kind && address && address->image_offset == offset;
                 });
             };
-            if (imports.size() != 2 || !matches("cConsoleInput::vtable", 0x10) ||
-                !matches("g_bLuaIoOpenWriteSandboxed", 0x7e1a8)) return 17;
+            if (imports.size() != 3 || !matches("cConsoleInput::vtable", native_sdk::Kind::Global, 128 + 0x10) ||
+                !matches("g_bLuaIoOpenWriteSandboxed", native_sdk::Kind::Global, 128 + 0x7e1a8) ||
+                !matches("cSimulation::GetConsoleEnabledConfiguration()", native_sdk::Kind::Function, 64)) return 17;
         }
         if (!runtime.start() || !runtime.shutdown() || mapped != 1) return 4;
     }

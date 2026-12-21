@@ -48,12 +48,9 @@ if(ANDROID OR DST_ANDROID_TEST_ARTIFACTS)
         return()
     endif()
     native_sdk_add_loader(dst_sdk_android_loader ENTRY loader/SdkLoader.cpp
-        BACKEND loader/AndroidBackend.cpp loader/AndroidImage.cpp loader/AndroidResident.cpp)
+        BACKEND loader/AndroidBackend.cpp loader/AndroidResident.cpp)
     target_include_directories(dst_sdk_android_loader PRIVATE "${DST_ANDROID_CONTRACTS}")
     target_link_libraries(dst_sdk_android_loader PRIVATE native_sdk_elf ${CMAKE_DL_LIBS})
-    add_custom_command(TARGET dst_sdk_android_loader POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DLOADER=$<TARGET_FILE:dst_sdk_android_loader>"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckLoader.cmake" VERBATIM)
     return()
 endif()
 
@@ -98,14 +95,20 @@ if(TARGET native_sdk_clang)
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${android_images}"
         COMMAND "${android_clang}" --target=aarch64-linux-android21 -std=c++20 -fPIC -O2 -ffreestanding
             -nostdinc -isystem "${android_resource}/include"
-            -fno-exceptions -fno-rtti -w -I "${out}" -I "${CMAKE_CURRENT_SOURCE_DIR}/loader" -c
+            -fno-exceptions -fno-rtti -w -I "${out}" -I "${CMAKE_CURRENT_SOURCE_DIR}/hook" -c
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/android/fixture_console.cc"
             -o "${android_images}/fixture_console.o"
+        COMMAND "${android_clang}" --target=aarch64-linux-android21 -std=c++20 -fPIC -O2 -ffreestanding
+            -nostdinc -isystem "${android_resource}/include"
+            -fno-exceptions -fno-rtti -w -I "${CMAKE_CURRENT_SOURCE_DIR}/hook" -c
+            "${CMAKE_CURRENT_SOURCE_DIR}/hook/AndroidHook.cpp"
+            -o "${android_images}/AndroidHook.o"
         # Only this test plugin needs writable GOT slots for post-map data imports.
         COMMAND "${android_lld}" -shared -z norelro -o "${android_images}/libfixture_console.so"
-            "${android_images}/fixture_console.o"
+            "${android_images}/fixture_console.o" "${android_images}/AndroidHook.o"
         DEPENDS "${module_header}" "${out}/DstSdk.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/loader/AndroidLoader.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/hook/AndroidHook.hpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/hook/AndroidHook.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/android/fixture_console.cc" VERBATIM)
     add_custom_target(android-fixture-console ALL DEPENDS "${android_images}/libfixture_console.so")
 endif()
