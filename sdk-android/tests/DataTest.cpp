@@ -44,14 +44,17 @@ int main(int argc, char **argv) {
     };
     const auto current = slot("current");
     const auto vtable = slot("Simulation::vtable");
-    auto mismatch = config.catalog.symbols;
-    mismatch.globals.erase(table.at("current").link_name);
-    try {
-        elf::ModuleImage bad{};
-        bad.bytes = image.bytes;
-        elf::inspect(bad, mismatch);
-        return 10;
-    } catch (const std::runtime_error &) {}
+    if (mixed) {
+        // A function call relocation must not be accepted as a data import.
+        auto mismatch = config.catalog.symbols;
+        mismatch.globals.insert(table.at("Tick()").link_name);
+        try {
+            elf::ModuleImage bad{};
+            bad.bytes = image.bytes;
+            elf::inspect(bad, mismatch);
+            return 10;
+        } catch (const std::runtime_error &) {}
+    }
     const auto rela = std::find_if(image.identity.begin(), image.identity.end(),
                                    [](const auto &s) { return s.name == ".rela.dyn"; });
     if (rela == image.identity.end()) return 11;

@@ -16,8 +16,8 @@ Android 专用 SDK，共享 `3rd/native-sdk/` 的编译器、绑定运行时与�
 | [通用 ELF 后端](../3rd/native-sdk/platform/elf/) | 封装 Frida Gum，检查 ELF、映射模块、核对入口和绑定 `NativeTarget` |
 | [`loader/AndroidResident.cpp`](loader/AndroidResident.cpp) | 通过 `dl_iterate_phdr` 检查驻留镜像，通过游戏句柄查找原生符号 |
 | [`loader/SdkLoader.cpp`](loader/SdkLoader.cpp) | 将 Guest 的构造、析构事件交给 SDK Framework |
-| [`loader/AndroidImage.cpp`](loader/AndroidImage.cpp)、[`loader/AndroidLoader.hpp`](loader/AndroidLoader.hpp) | 平台 ELF/镜像地址与 GOT/vtable 补丁 API |
-| [`../tests/android/fixture_console.cc`](../tests/android/fixture_console.cc) | SDK 插件夹具：内嵌 `.natsdk` 描述符、导出生命周期入口，不注册宿主回调 |
+| [`hook/AndroidHook.hpp`](hook/AndroidHook.hpp)、[`hook/AndroidHook.cpp`](hook/AndroidHook.cpp) | 插件侧 Android arm64 补丁层：ELF64 镜像定位、按函数地址查找 PLT 槽、可恢复的指针槽补丁 |
+| [`../tests/android/fixture_console.cc`](../tests/android/fixture_console.cc) | SDK 插件夹具：通过生成头导入符号地址，调用 hook 层完成 vtable/PLT 补丁；导出生命周期入口 |
 
 模板或命名空间类型（如 `KleiMath::Vector3<float>` 参数）的方法暂未纳入生成契约：当前 C++ 生成器不支持这些类型。
 
@@ -91,14 +91,15 @@ builds/sdk-android/knowledge/dst-knowledge --types --clang-android64 \
 
 | SDK 声明 | 重定位 | 目标槽 |
 | --- | --- | --- |
-| 函数 | `.rela.plt` 的 `R_AARCH64_JUMP_SLOT` | `.got.plt` |
+| 函数调用 | `.rela.plt` 的 `R_AARCH64_JUMP_SLOT` | `.got.plt` |
+| 函数地址引用 | `.rela.dyn` 的 `R_AARCH64_GLOB_DAT` | `.got` |
 | `global` / `vtable` | `.rela.dyn` 的 `R_AARCH64_GLOB_DAT` | `.got` |
 | `dynamic` 字段 | `.rela.dyn` 的 `R_AARCH64_GLOB_DAT` | `.got`，指向偏移值而非游戏对象 |
 
-两者都要求零加数，槽可写且不在 RELRO 页内；后端不修改页面权限。`global T* p` 绑定 `&p`，不读取指针值。虚表按声明指定的起点绑定，偏移由普通定位规则表达。允许纯数据模块没有 PLT。函数地址引用和 `-fno-plt` 产生的函数 `GLOB_DAT` 不受支持。
+所有 SDK 重定位都要求零加数，槽可写且不在 RELRO 页内；后端不修改页面权限。`global T* p` 绑定 `&p`，不读取指针值。虚表按声明指定的起点绑定，偏移由普通定位规则表达。允许纯数据模块没有 PLT。函数地址引用（含 `-fno-plt` 产生的函数 `GLOB_DAT`）绑定为游戏函数入口地址。Loader 只解析并绑定声明符号；拿到地址后如何 hook、替换指针或恢复由插件用自身实现或 Frida 等模块完成。
 
 映射必须能容纳尚未解析的强导入。Mac.apk 对未解析 PLT 的延迟报错行为不能推导出对 `GLOB_DAT` 的支持。`sdk-android-data` 和 `sdk-android-mixed` 用[独立契约](tests/Data.bro)交叉编译 ARM64 模块，仅测试夹具使用 `-z norelro`。测试模拟驻留镜像，验证全局指针、虚表和混合导入的绑定，不验证 Guest 的 `dlopen`。
 
 `sdk-android-native-provider` 使用[真实 ARM64 测试模块](tests/NativeConsumer.cpp)和模拟驻留镜像，同时验证 `btRigidBody::setDamping` 与 `cCameraInfo::SetMaxDist` 的解析、计划、槽写入及拒绝路径。它不执行 ARM64 代码，也不代替游戏内调用验证。
 
-`fixture_console` 使用 `engine-core.bro` 中的静态布局访问 `self->pNetworkManager`、`manager->pGame` 和 `game->nGameIndex`，不再包含反编译类型头。`cConsoleInput` 单继承 `cStreamInput`；`cGame` 从主基类 `cGameBase` 继承索引，次基类 `cGameEventListener` 对应 `cEventListener<cGameEvent>`，位于 `0xb8`。插件通过 SDK 导入 `cConsoleInput::vtable` 与 `g_bLuaIoOpenWriteSandboxed`。后者是 Android 2.3.1 的内部字节，使用相对虚表符号的版本专用偏移，升级游戏时须重新核对。更新静态布局后需同步重建 Guest Loader 和插件。独立的 `DataSDK` 夹具通过 `sim->count()` 验证动态偏移导入。
+`fixture_console` 使用 `engine-core.bro` 中的静态布局访问 `self->pNetworkManager`、`manager->pGame` 和 `game->nGameIndex`，不再包含反编译类型头。`cConsoleInput` 单继承 `cStreamInput`；`cGame` 从主基类 `cGameBase` 继承索引，次基类 `cGameEventListener` 对应 `cEventListener<cGameEvent>`，位于 `0xb8`。插件通过生成的 `DstSdk.hpp` 导入 `cConsoleInput::vtable`、`g_bLuaIoOpenWriteSandboxed` 和 `cSimulation::GetConsoleEnabledConfiguration()` 的地址；插件通过 [`hook/AndroidHook.hpp`](hook/AndroidHook.hpp) 的插件侧层定位 PLT 槽并写入 vtable/GOT 指针，Loader 只负责符号解析与导入绑定。`g_bLuaIoOpenWriteSandboxed` 是 Android 2.3.1 的内部字节，使用相对虚表符号的版本专用偏移，升级游戏时须重新核对。更新静态布局后需同步重建 Guest Loader 和插件。独立的 `DataSDK` 夹具通过 `sim->count()` 验证动态偏移导入。

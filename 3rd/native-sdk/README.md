@@ -568,7 +568,7 @@ auto plan = plan_providers(generated::symbols(), names, "win", image, providers,
 
 ## 可选的 Frida Gum 导入读取器
 
-`DST_SDK_GUM_ELF=ON` 构建 [native_sdk_elf](platform/elf/ElfBackend.hpp)。`native_sdk::elf::configure` 接收目标镜像、驻留模块查询和可选的符号查找函数。Gum 从同一份文件快照枚举节、动态符号和重定位；后端核对已映射镜像并绑定获准的可写、非 RELRO 槽。支持小端 ELF64 ARM64 / x86_64 的零加数 `JUMP_SLOT`（函数）和 `GLOB_DAT`（数据）。运行环境必须允许 SDK 导入在映射后、初始化前绑定，不能据此假定普通 Linux `dlopen` 能接受未解析强导入。见 [Android 接入](../../sdk-android/README.md)。
+`DST_SDK_GUM_ELF=ON` 构建 [native_sdk_elf](platform/elf/ElfBackend.hpp)。`native_sdk::elf::configure` 接收目标镜像、驻留模块查询和可选的符号查找函数。Gum 从同一份文件快照枚举节、动态符号和重定位；后端核对已映射镜像并绑定获准的可写、非 RELRO 槽。支持小端 ELF64 ARM64 / x86_64 的零加数 `JUMP_SLOT`（函数调用）和 `GLOB_DAT`（函数地址引用与数据）；Loader 只解析符号并绑定导入槽，hook 策略由插件实现。运行环境必须允许 SDK 导入在映射后、初始化前绑定，不能据此假定普通 Linux `dlopen` 能接受未解析强导入。见 [Android 接入](../../sdk-android/README.md)。
 
 独立的 `DST_SDK_GUM_IMPORTS` 选项构建 `native_sdk_gum_imports`，使用 Gum 的文件 API，在加载之前读取 SDK 名字，不执行插件初始化代码。两种选项均复用已有 `Frida::Gum`，否则通过 `DST_SDK_GUM_ROOT` 指向与目标架构匹配的 `include/`、`lib/` 目录。例如使用本仓库的 macOS x86_64 共享库：
 
