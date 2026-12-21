@@ -2282,13 +2282,13 @@ struct cNetworkClientObject2 {
     auto SetUserID(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char> > const&, bool); // _ZN21cNetworkClientObject29SetUserIDERKNSt6__ndk112basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEb @0x93acf8
 };
 
-struct MyMotionState : public btMotionState {
-    uint8_t UNKNOWN_0x08[8]; // no observed access
-    uint8_t mGraphicsWorldTrans[64]; // getWorldTransform 0x007f5848: copies 64B (btTransform: 4 stp qword pairs) from this+0x10..0x4f into btTransform& param
-    // --- virtuals (vtable slot order; Phase H) ---
-    virtual ~MyMotionState(); // dtor D2 0x7f5844 / D0 next slot
-    virtual __ret getWorldTransform(btTransform&) const; // _ZNK13MyMotionState17getWorldTransformER11btTransform @0x7f5848
-    virtual __ret setWorldTransform(btTransform const&); // _ZN13MyMotionState17setWorldTransformERK11btTransform @0x7f586c
+struct MyMotionState : public btMotionState { // sizeof 0x50; OnSetEntity 0x7e3b28: operator new(0x50) (ELF 0x6e3b9c)
+    cTransformComponent* mTrans; // @0x08; OnSetEntity 0x7e3b28 stores entity+0x180 ("mTrans"); setWorldTransform 0x7e6ec8 null-checks it and calls cTransformComponent::SetPosition
+    uint8_t mGraphicsWorldTrans[64]; // @0x10..0x4f btTransform (m_basis 0x10..0x3f, m_origin 0x40..0x4b, pad 0x4c..0x4f); getWorldTransform 0x7e6ea4 copies 64B from this+0x10; OnSetEntity inits identity + entity position
+    // --- virtuals (vtable slot order; Phase H); _ZTV13MyMotionState 0x00fc4710, address point 0x00fc4720 ---
+    virtual ~MyMotionState(); // slot0 complete D1 aliased to btMotionState D2 0x007c5ed8; slot1 deleting D0 0x007e6ea0
+    virtual __ret getWorldTransform(btTransform&) const; // _ZNK13MyMotionState17getWorldTransformER11btTransform @0x7e6ea4 (ELF 0x6e6ea4)
+    virtual __ret setWorldTransform(btTransform const&); // _ZN13MyMotionState17setWorldTransformERK11btTransform @0x7e6ec8 (ELF 0x6e6ec8)
 };
 
 // ---------------------------------------------------------------------------

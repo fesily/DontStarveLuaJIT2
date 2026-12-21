@@ -153,9 +153,9 @@ class btMotionState {
     virtual ~btMotionState();
 }
 
-class MyMotionState : btMotionState {
-    uint8_t UNKNOWN_0x08[8];
-    uint8_t mGraphicsWorldTrans[64];
+class MyMotionState : btMotionState { // sizeof 0x50
+    cTransformComponent* mTrans; // @0x08 cTransformComponent* (OnSetEntity 0x6e3b28; setWorldTransform 0x6e6ec8)
+    uint8_t mGraphicsWorldTrans[64]; // @0x10 btTransform; getWorldTransform 0x6e6ea4 copies 64B
     virtual ~MyMotionState();
     virtual void getWorldTransform(btTransform&) const;
     virtual void setWorldTransform(btTransform const&);
