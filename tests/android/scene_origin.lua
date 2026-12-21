@@ -12,6 +12,14 @@ local function dry(x, z)
 end
 
 local x, z = ...
+if x == "player" then
+    local px, _, pz = ThePlayer.Transform:GetWorldPosition()
+    if dry(px, pz) then return px, 0, pz end
+    -- The replay spawn can straddle water. Keep the whole ring on land.
+    assert(dry(0, 0), "fallback stress area not passable")
+    ThePlayer.Physics:Teleport(0, 0, 0)
+    return 0, 0, 0
+end
 if x then
     assert(dry(x, z), "fixed stress area not passable")
     return x, 0, z

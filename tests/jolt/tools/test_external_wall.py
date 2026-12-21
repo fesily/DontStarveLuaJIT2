@@ -7,6 +7,21 @@ import unittest
 
 @unittest.skipUnless(sys.platform == "darwin", "hosted Android driver uses libproc")
 class ExternalWall(unittest.TestCase):
+    def test_player_scene_protects_before_spawning(self):
+        from soak import scenes, spawn_script
+        scene = scenes.scene_scripts("1504")
+        args = SimpleNamespace(protect_player=True, fixed_spawn=None)
+        script = spawn_script(args, scene)
+        self.assertLess(script.index("assert(TheWorld.ismastersim"), script.index("health:SetInvincible"))
+        self.assertLess(script.index("health:SetInvincible"), script.index("ThePlayer.Physics:Teleport"))
+        self.assertLess(script.index('end)("player")'), script.index("SpawnPrefab("))
+        self.assertIn('rawset(_G, "_ds_soak_center", {wx, wz})', script)
+        args.fixed_spawn = (0.0, 0.0)
+        args.protect_player = False
+        legacy = spawn_script(args, scene)
+        self.assertIn("end)(0.0,0.0)", legacy)
+        self.assertNotIn("ThePlayer.components.health", legacy)
+
     def test_frame_trace_uses_only_complete_intervals(self):
         from soak import guest_swap_stats
         text = ("[frame-trace] guest-swap n=4 dt_us=300000,20000,260000,40000 t_end=2.000000\n"

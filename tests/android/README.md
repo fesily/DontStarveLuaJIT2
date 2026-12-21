@@ -27,6 +27,15 @@ SDK Loader、世界快照和预热模板。串行运行，每次指定新目录�
 `--adaptive-gc`，保留 `--frame-trace`。`builtin` 是 APK 内置 Bullet，
 `stock` 则加载重编译的替换模块。
 
+`soak.py` 的 1504 测量默认在主模拟端先开启玩家无敌，再以玩家位置为圆心。
+若出生区不能容纳完整陆地场景，先验证 `(0,0)` 周围可通行并把玩家传送到
+该中心，再生成实体。`summary.json` 中的 `player_spawn`、`player_at_scene`、
+`scene_center` 分别记录原位置、生成时玩家位置与压测中心。初始实体仍沿用
+共享脚本的强制唤醒；后续炮弹默认由游戏管理，不需要 `--awake-rocks`。
+`--life-probe` 的 `near` 以压测中心为基准。复现旧的远场长测时显式使用
+`--legacy-origin --protect-player`；`--runtime-smoke` 仍使用旧固定坐标。
+近场包含玩家周围的模拟与渲染，不能把旧远场 TPS 直接用作性能基线。
+
 ```sh
 ORCA_BACKGROUND_LAUNCH=1 python3.12 -B tests/jolt/tools/soak.py builds/gc-trial \
   --arm builtin --adaptive-gc --frame-trace --android-root builds/jolt-wall-template-v1/android \

@@ -5,6 +5,7 @@ import ctypes
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -157,11 +158,32 @@ class Observer:
         self.log.close()
 
 
+def spawn_script(args, scene):
+    setup = """
+assert(TheWorld.ismastersim and ThePlayer and ThePlayer.HUD)
+local player_x, _, player_z = ThePlayer.Transform:GetWorldPosition()
+print("SOAK_SPAWN", player_x, player_z)
+"""
+    if args.protect_player:
+        setup += """
+local health = assert(ThePlayer.components.health)
+health:SetInvincible(true)
+assert(health:IsInvincible() and not health:IsDead())
+print("SOAK_INVINCIBLE", true)
+"""
+    return (setup + fixture.scene_spawn(scene, args.fixed_spawn, at_player=args.fixed_spawn is None)
+            + """
+local x, _, z = ThePlayer.Transform:GetWorldPosition()
+print("SOAK_PLAYER", x, z)
+rawset(_G, "_ds_soak_center", {wx, wz})
+dofile("dst_soak.lua")
+""")
+
+
 def stage(args, root):
     fixture.stage_world(args, root, False)
     scene = scenes.scene_scripts("1504")
-    game.stage_lua(root, "dst_soak_spawn.lua",
-                   fixture.scene_spawn(scene, args.fixed_spawn) + '\ndofile("dst_soak.lua")\n')
+    game.stage_lua(root, "dst_soak_spawn.lua", spawn_script(args, scene))
     if args.runtime_smoke:
         staged = game.stage_lua(root, "dst_soak.lua", f"""
 local world = assert(TheWorld)
@@ -404,6 +426,7 @@ def main():
     hosts.add_argument("--host", type=Path, help="non-recording Jolt dylib embedded in --module")
     hosts.add_argument("--flight-host", type=Path, help="diagnostic Jolt dylib, record into the run directory")
     p.add_argument("--protect-player", action="store_true", help="prevent player death during long runs")
+    p.add_argument("--legacy-origin", action="store_true", help="replay the old offscreen fixed scene")
     p.add_argument("--measurement-only", action="store_true", help="skip post-measurement churn")
     p.add_argument("--runtime-smoke", action="store_true", help="windowless Jolt startup and object churn only")
     p.add_argument("--external-wall", action="store_true", help="time tick markers outside uninstrumented guests")
@@ -434,7 +457,9 @@ def main():
     if args.span <= 0 or args.ticks <= 0 or args.ticks % args.span or args.timeout <= 0:
         p.error("ticks must be a positive multiple of span; timeout must be positive")
     snapshot, spawn, args.warmup, _ = SCENES["1504"]
-    args.fixed_spawn = tuple(map(float, spawn.split(",")))
+    args.fixed_spawn = tuple(map(float, spawn.split(","))) if args.legacy_origin or args.runtime_smoke else None
+    if args.fixed_spawn is None:
+        args.protect_player = True
     args.snapshot = Path("builds/fixture-v2") / snapshot
     args.snapshot_sha256 = sha(args.snapshot)
     args.seed = 123456
@@ -477,12 +502,13 @@ def main():
                   host_sha256=sha(host) if args.arm == "jolt" else None,
                   snapshot_sha256=args.snapshot_sha256, runtime_sha256=sha(runtime),
                   scene="1504", fixed_spawn=args.fixed_spawn, world_seed=args.seed,
+                  scene_origin="fixed" if args.fixed_spawn else "player", protect_player=args.protect_player,
                   git_head=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
     if args.runtime_smoke:
         result.update(runtime_smoke=True, ticks_requested=0, phase_ticks=0)
     if args.external_wall:
         result.update(external_wall=True, observer_poll_s=.15, driver_sha256=sha(Path(__file__)),
-                      warmup_ticks=args.warmup, protect_player=args.protect_player,
+                      warmup_ticks=args.warmup,
                       git_status=subprocess.check_output(["git", "status", "--short"], text=True))
     args.session = re.search(rb'\bsession_identifier="([A-F0-9]{16})"',
                              args.snapshot.read_bytes())[1].decode()
@@ -553,7 +579,15 @@ def main():
         obs.phase = "spawn-warmup"
         game.send_console_line(proc, 'dofile("dst_soak_spawn.lua")')
         obs.wait(r"DS_PERF_SPAWNED\s+1504\b", 120)
-        obs.wait(rf"DS_WORLD_ACTIVE\s+{args.session}\s+{args.seed}\s+0\s+0", 5)
+        pair = r"\s+(\S+)\s+(\S+)"
+        player = obs.wait("SOAK_PLAYER" + pair, 5)
+        active = obs.wait(rf"DS_WORLD_ACTIVE\s+{args.session}\s+{args.seed}" + pair, 5)
+        result["player_spawn"] = tuple(map(float, obs.wait("SOAK_SPAWN" + pair, 5).groups()))
+        result["player_at_scene"] = tuple(map(float, player.groups()))
+        result["scene_center"] = tuple(map(float, active.groups()))
+        if (not all(map(math.isfinite, result["scene_center"]))
+                or result["scene_center"] != (args.fixed_spawn or result["player_at_scene"])):
+            raise RuntimeError("unexpected stress scene center")
         if args.runtime_smoke:
             obs.wait(rf"SOAK_RUNTIME_READY\s+{args.warmup}\s+1504\b", 60)
             result["runtime_ready"] = True

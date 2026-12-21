@@ -1,5 +1,7 @@
 local life_snapshot
 do
+    local center = assert(rawget(_G, "_ds_soak_center"))
+    local center_x, center_z = center[1], center[2]
     local cls = require("components/complexprojectile")
     local launch, hit, cancel = cls.Launch, cls.Hit, cls.Cancel
     local born = setmetatable({}, {__mode="k"})
@@ -49,7 +51,8 @@ do
             local x, y, z
             if e.Transform then
                 x, y, z = e.Transform:GetWorldPosition()
-                if x*x + z*z <= 400 then r.near = r.near + 1 end
+                local dx, dz = x - center_x, z - center_z
+                if dx*dx + dz*dz <= 400 then r.near = r.near + 1 end
             end
             local c = e.components and e.components.complexprojectile
             -- These unnamed children already contribute to the <none> census.

@@ -409,11 +409,15 @@ def save_path(root):
     return (root / enter_game.FIXTURE_MOUNT_SUBPATH).parent / "client_save" / "dst_bullet_world"
 
 
-def scene_spawn(scene, fixed_spawn):
+def scene_spawn(scene, fixed_spawn, *, at_player=False):
     old = "local wx,wy,wz = TheWorld.components.playerspawner:GetAnySpawnPoint()"
     if scene["spawn"].count(old) != 1:
         raise ValueError("missing stress scene origin")
     coords = ",".join(map(str, fixed_spawn)) if fixed_spawn else ""
+    if at_player:
+        if fixed_spawn is not None:
+            raise ValueError("player and fixed stress origins are mutually exclusive")
+        coords = '"player"'
     origin = (ANDROID / "scene_origin.lua").read_text()
     return scene["spawn"].replace(old, f"""
 local wx,wy,wz = (function(...)

@@ -1,10 +1,6 @@
 local phases, span, warmup = SOAK_PHASES, SOAK_SPAN, SOAK_WARMUP_TICKS
 local world = assert(TheWorld)
-if SOAK_PROTECT then
-    local health = assert(ThePlayer.components.health)
-    health:SetInvincible(true)
-    print("SOAK_INVINCIBLE", health:IsInvincible())
-end
+local player = assert(ThePlayer)
 local start_tick, begin, finish
 local initial = {}
 for i, e in ipairs(assert(rawget(_G, "_ds_perf_s1504"))) do
@@ -13,7 +9,11 @@ end
 assert(#initial == 1504)
 local function verify_world()
     assert(TheWorld == world, "world changed during soak")
-    assert(ThePlayer, "missing local player")
+    assert(ThePlayer == player, "player changed during soak")
+    if SOAK_PROTECT then
+        local health = player.components.health
+        assert(health:IsInvincible() and not health:IsDead(), "lost player protection")
+    end
 end
 local function check(i)
     SOAK_SCENE_CHECK

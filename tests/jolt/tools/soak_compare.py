@@ -48,6 +48,8 @@ def compare(candidate, baseline):
     assert j.get("frame_probe", False) == b.get("frame_probe", False)
     assert j.get("life_probe", False) == b.get("life_probe", False)
     assert j.get("awake_rocks", False) == b.get("awake_rocks", False)
+    assert j.get("scene_center") == b.get("scene_center")
+    assert j.get("protect_player") == b.get("protect_player")
     if j.get("life_probe") or j.get("awake_rocks") or j.get("frame_probe"):
         assert j["soak_script_sha256"] == b["soak_script_sha256"]
     if j.get("frame_probe"):
