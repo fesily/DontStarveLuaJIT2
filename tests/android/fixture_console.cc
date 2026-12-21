@@ -8,10 +8,8 @@
  *   their shared stream state corrupts stdin lines. Suppressing every reader
  *   except Client0 (GameIndex 0) makes the engine console usable from stdin.
  *
- * The loader binds SDK data imports before NativeModuleInitialize. The reference
- * header still supplies the object fields used to identify Client0.
+ * The loader binds SDK data imports before NativeModuleInitialize.
  */
-#include "../../3rd/dst/game_decompiler/types_android_2.3.1.hpp"
 #include "AndroidLoader.hpp"
 #include "NativeModule.hpp"
 #include "DstSdk.hpp"
@@ -31,17 +29,11 @@ static constexpr unsigned long long kWorldSeedCallerReturnVa = 0x78c4d8;
 #endif
 static constexpr unsigned int kFixtureWorldSeed = FIXTURE_WORLD_SEED;
 
-// Pin the fields the hook actually dereferences to the 2.3.1 binary layout;
-// catches a regenerated/retargeted header silently changing these fields.
-static_assert(offsetof(cStreamInput, pNetworkManager) == 0x118, "manager backref offset");
-static_assert(offsetof(cGameBase, nGameIndex) == 0x70, "game index offset");
-static_assert(offsetof(cNetworkManager, pGame) == 0x2a8, "cGame* offset");
-
-static_assert(offsetof(dst::cConsoleInputVTable, Main) == 0x20, "stream main offset");
+static_assert(offsetof(dst::cConsoleInputVTable, Main) == 0x10, "stream main offset from address point");
 using StreamMainFn = decltype(dst::cConsoleInput::vtable.Main);
 static StreamMainFn g_orig_stream_main = nullptr;
 
-using ConsoleEnabledFn = bool (*)();
+using ConsoleEnabledFn = bool (*)(dst::cSimulation *);
 static ConsoleEnabledFn g_orig_console_enabled = nullptr;
 
 using Get64BitRandomFn = unsigned long long (*)();
@@ -63,19 +55,18 @@ static unsigned long long fixture_get64_random(unsigned long long time_value)
     return g_orig_get64_random ? g_orig_get64_random() : 0;
 }
 
-static bool fixture_console_enabled()
+static bool fixture_console_enabled(dst::cSimulation *self)
 {
     static const char msg[] =
         "[android-fixture] PLT hook hit: GetConsoleEnabledConfiguration\n";
     write(2, msg, sizeof(msg) - 1);
-    return g_orig_console_enabled ? g_orig_console_enabled() : true;
+    return g_orig_console_enabled ? g_orig_console_enabled(self) : true;
 }
 
 static void fixture_stream_main(dst::cConsoleInput *self)
 {
-    auto *input = reinterpret_cast<::cConsoleInput *>(self);
-    cNetworkManager *manager = input->base.pNetworkManager;
-    cGame *game = manager ? manager->pGame : nullptr;
+    auto *manager = self->pNetworkManager;
+    auto *game = manager ? manager->pGame : nullptr;
 
     if (game != nullptr && static_cast<int>(game->nGameIndex) > 0) {
         static const char msg[] = "[android-fixture] suppressed non-Client0 StreamInput\n";

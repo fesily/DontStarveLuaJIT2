@@ -3,10 +3,31 @@
 // 3rd/dst/game_decompiler/types_android_2.3.1.hpp. Return types marked from
 // header `auto` declarations are public contract declarations.
 
-class cConsoleInput {}
+class cStreamInput {
+    cNetworkManager* pNetworkManager;
+}
+
+class cConsoleInput : cStreamInput {
+}
+
+class cNetworkManager {
+    cGame* pGame;
+}
+
+class cGameBase {
+    uint32_t nGameIndex;
+}
+
+// SDK spelling of the cEventListener<cGameEvent> subobject.
+class cGameEventListener {
+    NdkTreeHead listeners;
+}
+
+class cGame : cGameBase, cGameEventListener {
+}
 
 vtable cConsoleInput {
-    [4] void Main();
+    [2] void Main();
 }
 
 global unsigned char g_bLuaIoOpenWriteSandboxed;

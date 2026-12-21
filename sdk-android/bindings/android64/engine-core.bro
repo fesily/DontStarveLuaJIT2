@@ -1,7 +1,14 @@
 // Android 64-bit (arm64, Itanium C++ ABI) engine-core locators.
 // Symbol names are from 3rd/dst/game_decompiler/types_android_2.3.1.hpp.
 
-// 2.3.1: table starts at ELF VA 0xec99d8, including the two ABI prefix words.
+layout cStreamInput { pNetworkManager = 0x118; }
+layout cNetworkManager { pGame = 0x2a8; }
+layout cGameBase { nGameIndex = 0x70; }
+layout NdkTreeHead { beginNode = 0; root = 8; count = 0x10; }
+layout cGameEventListener { listeners = 8; }
+layout cGame { base(cGameEventListener) = 0xb8; }
+
+// 2.3.1: _ZTV at 0xec99d8; address point +0x10, Main at +0x20 from _ZTV.
 bind cConsoleInput::vtable = symbol("_ZTV13cConsoleInput");
 // Internal byte at ELF VA 0xf47b80, not a named dynamic export.
 bind g_bLuaIoOpenWriteSandboxed = symbol("_ZTV13cConsoleInput").offset(0x7e1a8);

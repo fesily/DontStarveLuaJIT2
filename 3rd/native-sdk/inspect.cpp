@@ -27,10 +27,18 @@ namespace {
         const auto &sig = symbol.signature;
         if (sig.kind == Kind::Record) std::cout << "class ";
         if (sig.kind == Kind::Global) std::cout << "global ";
+        if (sig.dynamic_field) std::cout << "dynamic ";
         if (sig.is_static) std::cout << "static ";
         if (sig.is_virtual) std::cout << "virtual ";
         if (sig.kind != Kind::Record && !sig.type.empty()) std::cout << sig.type << ' ';
         std::cout << key;
+        bool first = true;
+        for (const auto &base: symbol.sources.front().bases) {
+            std::cout << (first ? " : " : ", ");
+            for (const auto &platform: base.platforms) std::cout << platform << ' ';
+            std::cout << base.name;
+            first = false;
+        }
         if (sig.array_count) std::cout << '[' << sig.array_count << ']';
         if (sig.kind != Kind::Record && sig.kind != Kind::Field && (symbol.rules.empty() || !symbol.bindings.empty()))
             print_bindings(symbol.bindings);
@@ -52,6 +60,7 @@ int main(int argc, char **argv) try {
                            "[--bind PLATFORM RULES.bro]... FILE.bro ...";
     std::vector<Declaration> input;
     std::vector<BindingRule> rules;
+    std::set<std::string> platforms;
     bool declarations = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
@@ -67,6 +76,7 @@ int main(int argc, char **argv) try {
             triple = argv[++i];
             if (triple.empty() || triple.starts_with('-')) throw std::runtime_error(usage);
         } else if (arg == "--bind" && i + 2 < argc) {
+            platforms.insert(argv[i + 1]);
             auto batch = import_bindings(argv[i + 2], argv[i + 1]);
             std::move(batch.begin(), batch.end(), std::back_inserter(rules));
             i += 2;
@@ -97,10 +107,11 @@ int main(int argc, char **argv) try {
         }
     }
     if (!output.empty()) {
+        const auto tables = triple.empty() && platforms.size() == 1 ? vtable_backend(*platforms.begin()) : VTableBackend{};
 #ifdef DST_SDK_CLANG
         const TargetBackend target{triple, clang_link_names};
         const auto headers = [&] {
-            if (extension.empty()) return generate_cpp(model, triple.empty() ? nullptr : &target, product);
+            if (extension.empty()) return generate_cpp(model, triple.empty() ? nullptr : &target, product, tables);
             std::ifstream input(extension_header, std::ios::binary);
             if (!input) throw std::runtime_error("cannot read " + extension_header.string());
             const std::string source{std::istreambuf_iterator<char>(input), {}};
@@ -108,7 +119,7 @@ int main(int argc, char **argv) try {
         }();
 #else
         if (!triple.empty()) throw std::runtime_error("--target requires DST_SDK_CLANG_ROOT");
-        const auto headers = generate_cpp(model, nullptr, product);
+        const auto headers = generate_cpp(model, nullptr, product, tables);
 #endif
         std::filesystem::create_directories(output);
         const auto prefix = extension.empty() ? "Dst" : extension;
@@ -142,9 +153,32 @@ int main(int argc, char **argv) try {
         }
         return 0;
     }
-    const auto *selected = query.empty() ? nullptr : &model.lookup(query);
-    for (const auto &[key, symbol]: model.symbols)
-        if (!selected || selected == &symbol) print_symbol(key, symbol);
+    const auto *selected = query.empty() || model.vtables.contains(query) ? nullptr : &model.lookup(query);
+    for (const auto &[key, symbol]: model.symbols) {
+        if (!query.empty() && key != query && selected != &symbol) continue;
+        print_symbol(key, symbol);
+        if (auto it = model.base_offsets.find(key); it != model.base_offsets.end())
+            for (const auto &[platform, rules]: it->second)
+                for (const auto &[base, rule]: rules)
+                    std::cout << "  " << platform << " " << describe(rule) << "  " << rule.source << ':' << rule.line << '\n';
+    }
+    for (const auto &[key, view]: model.vtables) {
+        if (!query.empty() && query != key) continue;
+        std::cout << "vtable " << view.owner;
+        if (view.subobject != view.owner) std::cout << " as " << view.subobject;
+        if (!view.parent.empty()) std::cout << " : " << view.parent;
+        std::cout << '\n';
+        for (const auto &[index, slot]: view.slots) {
+            if (slot.is_destructor) {
+                std::cout << "  [" << index << "] ~" << view.owner << "()\n";
+                continue;
+            }
+            std::cout << "  [" << index << "] " << slot.type << ' ' << slot.name << '(';
+            for (std::size_t i = 0; i < slot.parameters.size(); ++i)
+                std::cout << (i ? ", " : "") << slot.parameters[i];
+            std::cout << (slot.is_const ? ") const" : ")") << '\n';
+        }
+    }
     return model.conflicts.empty() ? 0 : 1;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

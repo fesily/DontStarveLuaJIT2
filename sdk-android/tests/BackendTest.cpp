@@ -166,6 +166,20 @@ int main(int argc, char **argv) {
         if (runtime.plan().initial().contains(id) != (variant == 0) ||
             runtime.excluded().contains(id) != (variant == 1) ||
             runtime.rejected().contains(argv[1]) != (variant == 2)) return 3;
+        if (variant == 0) {
+            // Both imports share the _ZTV anchor; only the table gets ABI normalization.
+            const auto &imports = runtime.plan().links().modules.at(0).imports;
+            auto matches = [&](const char *key, std::size_t relative) {
+                return std::any_of(imports.begin(), imports.end(), [&](const auto &item) {
+                    const auto &edge = item.second;
+                    const auto *address = std::get_if<native_sdk::NativeTarget>(&edge.target);
+                    return edge.key == key && edge.kind == native_sdk::Kind::Global && address &&
+                           address->image_offset == 128 + relative;
+                });
+            };
+            if (imports.size() != 2 || !matches("cConsoleInput::vtable", 0x10) ||
+                !matches("g_bLuaIoOpenWriteSandboxed", 0x7e1a8)) return 17;
+        }
         if (!runtime.start() || !runtime.shutdown() || mapped != 1) return 4;
     }
 }

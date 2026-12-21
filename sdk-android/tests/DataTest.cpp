@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     elf::ModuleImage image{};
     image.bytes.assign(std::istreambuf_iterator<char>(file), {});
     elf::inspect(image, config.catalog.symbols);
-    if (image.slots.size() != (mixed ? 3 : 2)) return 2;
+    if (image.slots.size() != (mixed ? 4 : 3)) return 2;
     auto slot = [&](const char *key) {
         return image.slots.at(table.at(key).link_name).at(0);
     };
@@ -79,6 +79,10 @@ int main(int argc, char **argv) {
     auto truncated = runtime();
     if (!truncated.excluded().contains(id) || !truncated.start() || mapped || !truncated.shutdown()) return 5;
     config.backend.native.readable.front().end = 200;
+    auto invalid = config.catalog;
+    invalid.table.at("Simulation::count").rules.at("android64").implementation = Offset{3};
+    ModuleRuntime unaligned(invalid, config.options, config.backend);
+    if (!unaligned.excluded().contains(id) || !unaligned.start() || mapped || !unaligned.shutdown()) return 12;
     owner.relro = {{current, current + 8}};
     auto protected_data = runtime();
     if (protected_data.start() || !protected_data.failures().at(id).detail.starts_with("invalid or protected") ||
@@ -90,7 +94,7 @@ int main(int argc, char **argv) {
         !changed.shutdown()) return 7;
     consumer[rela->address] ^= 1;
     auto accepted = runtime();
-    if (!accepted.start() || !accepted.shutdown() || mapped != 3) return 8;
+    if (!accepted.start() || mapped != 3) return 8;
     auto value = [](std::size_t offset) {
         void *address{};
         std::memcpy(&address, consumer + offset, sizeof(address));
@@ -98,4 +102,8 @@ int main(int argc, char **argv) {
     };
     if (value(current) != game + 128 || value(vtable) != game + 176 ||
         (mixed && value(slot("Tick()")) != game + 32)) return 9;
+    const auto &links = accepted.plan().links().modules.at(0);
+    const auto &edge = links.imports.at(table.at("Simulation::count").link_name);
+    const auto &field = std::get<FieldTarget>(edge.target);
+    if (value(slot("Simulation::count")) != &field.offset || field.offset != 0x240 || !accepted.shutdown()) return 13;
 }

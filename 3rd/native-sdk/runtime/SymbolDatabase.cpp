@@ -36,7 +36,7 @@ namespace native_sdk {
             }
             if (requested && !requested->contains(key)) continue;
             const auto entry = table.find(key);
-            if (entry == table.end() || !entry->second.signature.importable() ||
+            if (entry == table.end() || !entry->second.signature.importable() || entry->second.signature.dynamic_field ||
                 entry->second.bindings.contains(platform) || entry->second.rules.contains(platform))
                 continue;
             auto &state = result[key];

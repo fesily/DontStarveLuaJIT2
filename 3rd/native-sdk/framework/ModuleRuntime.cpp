@@ -20,6 +20,12 @@ namespace native_sdk::host {
             const auto target = state.target();
             if (!target) return ProviderCheck::Incompatible;
             const auto &signature = entry.signature;
+            if (signature.dynamic_field) {
+                if (!entry.data_size || !entry.data_alignment || *target > INT32_MAX ||
+                    entry.data_size > INT32_MAX - *target || *target % entry.data_alignment)
+                    return ProviderCheck::Incompatible;
+                return ProviderCheck::Verified;
+            }
             if (signature.kind == Kind::Global) {
                 if (!entry.data_size || !entry.data_alignment || *target >= image.bytes.size() ||
                     reinterpret_cast<std::uintptr_t>(image.bytes.data() + *target) % entry.data_alignment)
@@ -94,11 +100,12 @@ namespace native_sdk::host {
         for (const auto &module: this->plan().links().modules) {
             state.links.emplace(module.consumer, &module);
             for (const auto &[name, edge]: module.imports) {
-                const auto required = std::holds_alternative<NativeTarget>(edge.target) ? BindingCapability::Native
+                const auto required = std::holds_alternative<FieldTarget>(edge.target) ? BindingCapability::FieldOffset
+                                    : std::holds_alternative<NativeTarget>(edge.target) ? BindingCapability::Native
                                     : std::holds_alternative<ExportTarget>(edge.target) ? BindingCapability::Provider
                                                                                        : BindingCapability::Host;
                 if (!state.backend.bindings.contains(required) ||
-                    (edge.kind == Kind::Global && !state.backend.bindings.contains(BindingCapability::Data)))
+                    (edge.kind != Kind::Function && !state.backend.bindings.contains(BindingCapability::Data)))
                     throw std::invalid_argument("unsupported backend binding: " + module.consumer + ": " + name);
             }
         }

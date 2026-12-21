@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -15,7 +16,21 @@ namespace native_sdk {
         std::string name, type;
         std::vector<std::string> parameters;
         bool is_const = false;
+        bool is_destructor = false;
         bool operator==(const VTableSlot &) const = default;
+    };
+
+    struct VTableLayout {
+        std::string owner, type, subobject, parent;
+        std::map<std::size_t, VTableSlot> slots;
+        bool operator==(const VTableLayout &) const = default;
+    };
+
+    struct DirectBase {
+        std::string name;
+        std::set<std::string> platforms;
+        bool applies(const std::string &platform) const { return platforms.empty() || platforms.contains(platform); }
+        bool operator==(const DirectBase &) const = default;
     };
 
     // Frontends contribute observations. Never discard the original spelling or source.
@@ -31,7 +46,9 @@ namespace native_sdk {
         std::string body;
         bool is_callback = false;
         std::vector<std::string> parameter_names;
-        std::map<std::size_t, VTableSlot> slots;
+        std::optional<VTableLayout> vtable;
+        bool dynamic_field = false;
+        std::vector<DirectBase> bases;
     };
 
     std::vector<Declaration> import_broma(const std::filesystem::path &path);
@@ -71,6 +88,10 @@ namespace native_sdk {
         std::map<std::string, Symbol> symbols;
         std::map<std::string, std::vector<Declaration>> conflicts;
         std::map<std::string, std::set<std::string>> overloads;
+        // Flattened logical views; each also declares an independently bindable global.
+        std::map<std::string, VTableLayout> vtables;
+        // Record -> platform -> direct base. These are ABI facts, not imports.
+        std::map<std::string, std::map<std::string, std::map<std::string, BindingRule>>> base_offsets;
 
         const Symbol &lookup(const std::string &key_or_name) const;
     };

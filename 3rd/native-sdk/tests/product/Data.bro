@@ -7,3 +7,9 @@ vtable Simulation {
 }
 vtable Opaque;
 void Tick();
+
+class FieldView {
+    int serial;
+    int samples[2];
+    dynamic Simulation* owner;
+}

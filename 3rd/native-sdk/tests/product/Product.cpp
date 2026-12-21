@@ -8,9 +8,29 @@
 int main() {
     using namespace native_sdk::generated;
     static_assert(contract_id == "AtlasSDK");
+    static_assert(std::is_convertible_v<atlas::Composite *, atlas::Root *>);
+    static_assert(std::is_convertible_v<const atlas::Composite *, const atlas::Secondary *>);
+    static_assert(std::is_same_v<decltype(std::declval<atlas::Composite &>().state()), int &>);
+    static_assert(sizeof(atlas::Composite) == 0x18);
     static_assert(std::is_same_v<decltype(&atlas::Controller::GetSimulation),
                                  atlas::Simulation *(atlas::Controller::*)()>);
     const auto &table = symbols();
+    static_assert(offsetof(atlas::CompositeVTable, Reset) == 3 * sizeof(void *));
+    static_assert(offsetof(atlas::CompositeVTable, Tick) == 5 * sizeof(void *));
+    static_assert(std::is_same_v<decltype(atlas::PrimaryVTable::Read), int (*)(const atlas::Primary *)>);
+    static_assert(std::is_same_v<decltype(atlas::Composite::vtable.Reset), void (*)(atlas::Composite *)>);
+    static_assert(std::is_same_v<decltype(atlas::Composite::vtable_as_Secondary.Ready), bool (*)(const atlas::Secondary *)>);
+    if (!table.at("Root::vtable").rules.empty() || !table.at("Primary::vtable").rules.empty() ||
+        !table.at("Secondary::vtable").rules.empty() ||
+        table.at("Composite::vtable_as_Secondary").data_size != 2 * sizeof(void *) ||
+        table.at("Composite::vtable").data_size != 6 * sizeof(void *)) return 13;
+    static_assert(offsetof(atlas::FieldView, serial) == 0);
+    static_assert(offsetof(atlas::FieldView, samples) == 0x10);
+    static_assert(sizeof(atlas::FieldView) == 0x18);
+    static_assert(std::is_same_v<decltype(std::declval<atlas::FieldView&>().owner()), atlas::Simulation*&>);
+    static_assert(std::is_same_v<decltype(std::declval<const atlas::FieldView&>().owner()), atlas::Simulation* const&>);
+    if (table.at("FieldView::serial").signature.importable() || !table.at("FieldView::owner").signature.dynamic_field)
+        return 11;
     static_assert(std::is_same_v<decltype(atlas::current), atlas::Simulation *>);
     static_assert(std::is_same_v<decltype(atlas::scales), float[3]>);
     static_assert(offsetof(atlas::SimulationVTable, Enabled) == 2 * sizeof(void *));
@@ -27,6 +47,7 @@ int main() {
         return std::vector<native_sdk::Position>{symbol == "table" ? 16u : 0u};
     };
     native_sdk::BindingRuntime runtime(table, "win", image, callbacks);
+    if (runtime.find("FieldView::owner")->target() != 0x20) return 12;
     if (runtime.find("current")->target() != 0 || runtime.find("Simulation::vtable")->target() != 32 ||
         runtime.callable("current")) return 10;
     if (!table.at("Controller::HasSimulation() const").rules.contains("win")) return 1;

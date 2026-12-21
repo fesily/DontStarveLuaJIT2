@@ -18,16 +18,22 @@ namespace native_sdk::elf {
         if (!consumer.base || slots.size() != links.imports.size())
             throw std::runtime_error("resident SDK import set mismatch");
         for (const auto &[name, edge]: links.imports) {
-            const auto *native = std::get_if<NativeTarget>(&edge.target);
             auto it = slots.find(name);
-            if (!native || !game.base || native->image_offset >= game.size || it == slots.end() || it->second.empty())
+            if (it == slots.end() || it->second.empty())
                 throw std::runtime_error("missing native SDK binding: " + name);
-            // The framework already checked the full data layout against this image.
-            const bool valid = edge.kind == Kind::Global ? contains(game.readable, native->image_offset, 1)
-                : edge.kind == Kind::Function && native_sdk::host::executable_target(
-                    arch, {game.base, game.size}, game.executable, native->image_offset);
-            if (!valid) throw std::runtime_error("invalid native SDK target: " + name);
-            const auto target = reinterpret_cast<std::uintptr_t>(game.base + native->image_offset);
+            std::uintptr_t target{};
+            if (auto field = std::get_if<FieldTarget>(&edge.target); field && edge.kind == Kind::Field) {
+                target = reinterpret_cast<std::uintptr_t>(&field->offset);
+            } else {
+                const auto *native = std::get_if<NativeTarget>(&edge.target);
+                if (!native || !game.base || native->image_offset >= game.size)
+                    throw std::runtime_error("missing native SDK binding: " + name);
+                const bool valid = edge.kind == Kind::Global ? contains(game.readable, native->image_offset, 1)
+                    : edge.kind == Kind::Function && native_sdk::host::executable_target(
+                        arch, {game.base, game.size}, game.executable, native->image_offset);
+                if (!valid) throw std::runtime_error("invalid native SDK target: " + name);
+                target = reinterpret_cast<std::uintptr_t>(game.base + native->image_offset);
+            }
             for (auto offset: it->second) {
                 if (offset % width || offset >= consumer.size || width > consumer.size - offset ||
                     !contains(consumer.writable, offset, width) ||

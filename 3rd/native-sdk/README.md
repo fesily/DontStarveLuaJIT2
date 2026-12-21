@@ -106,7 +106,56 @@ bind Simulation::Inspect(const Entity*) = sig("E8 ?? ?? ?? ??").map(FindEntry);
 
 `[unbound]` 表示没有任何显式偏移、inline 标记或实现规则。存在规则不等于已找到函数。命令行默认检查语法、目标声明及冲突，不链接或执行回调，也不读取游戏进程。
 
-`BindingRule::implementation` 区分 `Locator`（包含 `origin` 和 `steps`）与 `CustomImplementation`。升级旧版运行时后需重新生成 `DstBindings.hpp`。原有 `sig` 和 `resolve` 语法不变。
+`BindingRule::implementation` 区分 `Locator`（包含 `origin` 和 `steps`）、`CustomImplementation`、静态布局 `StaticFieldOffset` 和动态字段的常量规则 `Offset`。升级旧版运行时后需重新生成 `DstBindings.hpp`。
+
+### 对象字段
+
+在直接传给 SDK 编译器的 `.bro` 中声明字段类型：
+
+```cpp
+class Entity {
+    unsigned int id;
+    float position[3];
+    dynamic Simulation* owner;
+}
+```
+
+在平台绑定文件中提供对象起点到成员的字节偏移：
+
+```cpp
+layout Entity {
+    id = 0x08;
+    position = 0x10;
+}
+bind Entity::owner = offset(0x28);
+```
+
+`entity->id` 和 `entity->position[0]` 是真实 C++ 成员，不产生导入。普通字段没有 `layout` 时只保留元数据，不按声明顺序推断位置。每次生成只接受一个静态布局平台。生成器支持自然对齐的标量、指针、定长数组和有布局的嵌套记录，自动补空洞，并用 `offsetof`、`sizeof`、`alignof` 校验。重叠、错位、按值循环依赖会报错。生成类的大小只是已声明部分按对齐取整后的大小，不能用于分配游戏对象或推断完整对象数组的步长。按值嵌套数组必须提供完整元素布局。
+
+`entity->owner()` 返回 `Simulation*&`，常量对象返回 `Simulation* const&`。`dynamic` 字段没有实例存储，只在使用时导入一个只读 `unsigned int` 偏移值。静态偏移和访问器签名进入契约摘要；动态偏移值或定位规则改变不改变摘要。未绑定的动态字段不会从镜像 RVA 数据库补全。
+
+### 非虚继承
+
+```cpp
+// 声明文件
+class Object { int id; }
+class Entity : Object {}
+class Listener { dynamic int count; }
+class Player : Entity, Listener { int level; }
+```
+
+```cpp
+// 平台绑定文件
+layout Object { id = 0x08; }
+layout Player { base(Listener) = 0x20; level = 0x30; }
+bind Listener::count = offset(0x08);
+```
+
+生成 C++ 公有非虚继承。`player->id`、`player->level` 直接访问成员，`Listener* listener = player;` 由编译器调整指针。`player->count()` 的偏移相对声明它的 `Listener` 子对象，所以上例访问 `Player + 0x28`。继承不会复制基类导入。
+
+单继承和多继承的首个基类固定在零偏移。其他直接基类按声明顺序逐个指定 `base(名称)`，相对派生对象起点计字节，不能从基类已知前缀猜测。生成器用私有填充基类补齐间隙，并在编译期验证实际指针转换、字段位置及大小。基类顺序与偏移属于静态 ABI。带平台限定的基类按本次静态布局平台筛选。暂不支持虚继承、基类尾填充复用或运行时改变基类位置；虚表仍需独立声明。
+
+除 `offset(n)` 外，可以使用 `resolve(FindOffset)` 或 `sig("...").map(ExtractOffset)`（特征码须为有效字节串）。独立解析器或最后一次 `map` 返回对象偏移，中间步骤仍受镜像边界约束。偏移允许为零，须非负、满足字段对齐且字段范围不超过 `INT32_MAX`；对象实际大小由契约发布者确认。原生后端需支持 `Data` 和 `FieldOffset`，将数据槽绑定到链接计划中 `FieldTarget::offset` 的地址，有效期到运行时关闭。参见 [ARM64 消费者](../../sdk-android/tests/DataConsumer.cpp)。
 
 ### 数据符号与虚表
 
@@ -127,15 +176,66 @@ vtable Opaque;
 ```cpp
 bind current = symbol("current_object");
 bind scales = resolve(FindScales);
-bind Simulation::vtable = symbol("table").offset(16);
+bind Simulation::vtable = symbol("_ZTV10Simulation");
 bind Opaque::vtable = sig("AB CD").map(FindTable);
 ```
 
-槽位从定位结果起按指针宽度从零编号；示例的 `16` 是产品提供的字节偏移，不是 ABI 默认值。`&Simulation::vtable` 的类型是 `SimulationVTable*`，`Enabled` 的类型是 `bool (*)(Simulation const*)`。槽名必须唯一，`unknown_` 前缀留给空洞。只生成到最后一个已声明槽位，不能据此推断整张表的长度。`vtable Opaque;` 只提供不完整表类型和地址。两种写法都不要求先声明类，不改变类实例布局，也不生成动态分派。
+槽位从虚表地址点（对象 vptr 保存的地址）起从零编号。`&Simulation::vtable` 的类型是 `SimulationVTable*`，`Enabled` 的类型是 `bool (*)(Simulation const*)`。槽名必须唯一，`unknown_` 前缀留给空洞，`sdk_destructor` 留给析构入口。只生成到最后一个已声明槽位，不能据此推断整张表的长度。`vtable Opaque;` 只提供不完整表类型和地址。两种写法都不要求先声明类，不改变类实例布局，也不生成动态分派。
+
+### 虚表布局与子对象
+
+```cpp
+vtable Input {
+    [2] void Start();
+}
+vtable Listener {
+    [1] bool Ready() const;
+}
+vtable Console : Input {
+    [4] void Main();
+}
+vtable Console as Listener : Listener;
+```
+
+每个 `vtable` 同时声明表类型和可独立绑定的全局数据符号。仅引用类型或复用布局不会产生消费者导入。`:` 显式复用指定主表的槽位布局，不继承其地址；允许跨文件、逆序声明和多层复用。同槽重述必须保持名称、返回值、参数和 `const` 一致。不存在的父表、不透明父表、循环引用及合并后重名都会报错。`--lookup Console::vtable` 可查看合并后的逻辑槽位。
+
+`as` 指定入口接收的子对象类型。`ConsoleVTable::Start` 接收 `Console*`，`ConsoleVTable_as_Listener::Ready` 接收 `Listener const*`。`as` 不会自动复用布局、查找 `vptr` 或调整 `this`。只知道部分槽位时可独立写 `vtable Console as Listener { [17] void Notify(); }`，无需提供其他基类或表。子对象身份由发布者指定，不从 C++ 继承顺序推断。主表与次表分别定位，仍使用普通数据规则：
+
+```cpp
+bind Console::vtable = resolve(ConsoleTable);
+bind Console::vtable_as_Listener = resolve(ConsoleListenerTable);
+```
+
+### 析构槽与 ABI
+
+```cpp
+vtable Input {
+    [0] void Before();
+    [1] ~Input();
+    [2] void After();
+}
+```
+
+`[n]` 是逻辑序号，空洞按单个指针计。只有显式的 `~Input()` 才触发 ABI 展开。先合并继承布局，再由 [VTableBackend](compiler/VTableBackend.cpp) 把析构槽展开为不可直接调用的 `void* sdk_destructor[N]`：Itanium 使用两个入口（complete、deleting），MSVC 使用一个 deleting 入口。上例 `After` 的物理序号分别为 3 和 2。派生表可省略继承的析构槽或在原位重述 `~Derived()`。不标析构时保持原始物理编号，不从 `class` 或未知空洞猜测。其他 ABI 差异（例如重载重排、协变返回产生的额外槽）仍需按目标核对。
+
+有析构声明时须提供可识别的 `--target`，或在无目标三元组时使用单一 `--bind` 平台（`win` 默认 MSVC）。
+
+### 虚表地址点
+
+`vtable` 的裸 `symbol()` 表示 ABI 符号地址。常规 Itanium 主表跳过 offset-to-top 和 RTTI 两个指针宽度的前缀，32 位加 8、64 位加 16。MSVC 的虚表符号已指向地址点，不加偏移。生成的 `DstBindings.hpp` 只含普通定位步骤，运行时不读取 RTTI。普通 `global` 和函数即使用同名符号也不转换。
+
+```cpp
+bind Console::vtable = symbol("_ZTV7Console");                       // 常规主表
+bind Input::vtable = symbol("exported_address_point").as_address_point();
+bind Listener::vtable = sig("AB CD").map(FindSymbol).address_point();
+bind Console::vtable_as_Listener = resolve(FindListenerAddressPoint);
+```
+
+`sig()`、`resolve()`、含 `.map()` 或 `.offset()` 的结果默认已是地址点，已有手写偏移不会重复调整。`.where()` 只筛选候选，在自动转换之前执行。末尾 `.address_point()` 请求从 ABI 符号转换，`.as_address_point()` 声明无需调整；二者只用于虚表。Itanium 次表不能从主表符号推算，须给出具体偏移、映射或地址点。虚继承等额外前缀无法靠符号名识别，发布者必须明确提供实际偏移或解析器，不能使用常规主表默认值。
 
 `NativeImage::readable` 必须覆盖整个已声明的数据范围，地址要满足对齐要求；不透明表只检查地址可读且按指针对齐。可读不保证可写。平台必须额外声明 `BindingCapability::Data` 才能链接数据导入，ELF 后端通过 `GLOB_DAT` 绑定原生数据地址。Windows 消费者使用 `dllimport` 和 `.def` 的 `DATA` 条目，提供数据定义的翻译单元在包含头文件前定义 `NATIVE_SDK_DEFINE_DATA`。
 
-`build_model` 接受多个前端提交的 `Declaration`，保留原始来源，并以规范拼写索引类型。首版只处理 Broma 的常用类型子集，模板内容不做语义解析，未解析类型名不推断布局。暂不处理别名、继承、平台字段范围、padding、属性或独立内联代码块。查询键不依赖声明顺序，但不等于能跨重命名的持久 ID。
+`build_model` 接受多个前端提交的 `Declaration`，保留原始来源，并以规范拼写索引类型。首版只处理 Broma 的常用类型子集，模板内容不做语义解析，未解析类型名不推断布局。暂不处理别名、虚继承、平台字段范围、属性或独立内联代码块。查询键不依赖声明顺序，但不等于能跨重命名的持久 ID。
 
 ## 生成 C++20 头文件
 
@@ -160,7 +260,7 @@ auto locate_update(native_sdk::Image bytes, const native_sdk::Callbacks& callbac
 }
 ```
 
-这里只生成声明，不提供可链接的方法定义或转发桩。类是不可构造、复制或销毁的接口视图；不能用 `sizeof` 推断实际布局。字段、构造与析构原型及虚函数标记仅保存在元数据中，不生成对象存储、继承关系或 inline 函数体。只有独立的 `vtable` 声明才生成表类型。参见 [编译与运行测试](tests/GeneratedConsumer.cpp)。
+类是不可构造、复制或销毁的接口视图。显式布局生成成员，动态字段生成内联访问器；其余字段、构造与析构原型及虚函数标记仅保存在元数据中。不生成游戏方法转发桩。只有独立的 `vtable` 声明才生成表类型。参见 [编译与运行测试](tests/GeneratedConsumer.cpp)。
 
 ## 实验性直接导入
 

@@ -24,6 +24,10 @@ namespace native_sdk {
                 const auto offset = row.state.target();
                 if (source.provider_id != "native" || row.state.status != BindingStatus::Located || !offset)
                     throw std::invalid_argument("invalid native target: " + key);
+                if (row.kind == Kind::Field) {
+                    if (*offset > INT32_MAX) throw std::invalid_argument("invalid field offset: " + key);
+                    return FieldTarget{static_cast<unsigned int>(*offset)};
+                }
                 return NativeTarget{*offset};
             }
             if (!available.contains(source.provider_id))

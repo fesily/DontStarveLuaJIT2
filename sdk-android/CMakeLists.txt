@@ -106,8 +106,7 @@ if(TARGET native_sdk_clang)
             "${android_images}/fixture_console.o"
         DEPENDS "${module_header}" "${out}/DstSdk.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/loader/AndroidLoader.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/android/fixture_console.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../3rd/dst/game_decompiler/types_android_2.3.1.hpp" VERBATIM)
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/android/fixture_console.cc" VERBATIM)
     add_custom_target(android-fixture-console ALL DEPENDS "${android_images}/libfixture_console.so")
 endif()
 
@@ -126,7 +125,8 @@ if(DST_SDK_ANDROID_TESTS)
         add_test(NAME sdk-android-types COMMAND dst-knowledge --types --clang-android64 "${reference}" ${declarations})
         find_program(android_clang NAMES clang++ HINTS "${DST_SDK_CLANG_ROOT}/bin" NO_DEFAULT_PATH REQUIRED)
         add_test(NAME sdk-android-object COMMAND "${android_clang}" --target=aarch64-linux-android21
-            -std=c++20 -ffreestanding -I "${out}" -c "${CMAKE_CURRENT_SOURCE_DIR}/tests/Consumer.cpp"
+            -std=c++20 -ffreestanding -nostdinc -isystem "${android_resource}/include"
+            -I "${out}" -c "${CMAKE_CURRENT_SOURCE_DIR}/tests/Consumer.cpp"
             -o "${out}/Consumer.o")
     endif()
     set(binding_args)

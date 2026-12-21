@@ -4,12 +4,24 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <type_traits>
 
 #ifdef CHECK_ANDROID_TYPES
 #include "ClangImport.hpp"
 #endif
 
 using namespace native_sdk;
+
+static_assert(std::is_convertible_v<dst::cConsoleInput *, dst::cStreamInput *>);
+static_assert(offsetof(dst::cConsoleInput, pNetworkManager) == 0x118);
+static_assert(offsetof(dst::cStreamInput, pNetworkManager) == 0x118);
+static_assert(offsetof(dst::cNetworkManager, pGame) == 0x2a8);
+static_assert(std::is_convertible_v<dst::cGame *, dst::cGameBase *>);
+static_assert(std::is_convertible_v<dst::cGame *, dst::cGameEventListener *>);
+static_assert(offsetof(dst::cGameBase, nGameIndex) == 0x70);
+static_assert(offsetof(dst::cGameEventListener, listeners) == 8);
+static_assert(sizeof(dst::cGame) == 0xd8);
+static_assert(offsetof(dst::cConsoleInputVTable, Main) == 0x10);
 
 using Symbols = std::map<std::string, std::string>;
 
@@ -55,6 +67,11 @@ static void verify(const Symbols &bindings, const Symbols &expected) {
 int main(int argc, char **argv) try {
     if (argc != 2) throw std::runtime_error("expected reference header");
     const auto &table = generated::symbols();
+    const auto &console = table.at("cConsoleInput::vtable").rules.at("android64");
+    const auto &locator = std::get<Locator>(console.implementation);
+    if (std::get<SymbolName>(locator.origin).name != "_ZTV13cConsoleInput" || locator.steps.size() != 1 ||
+        std::get<Offset>(locator.steps.front()).value + offsetof(dst::cConsoleInputVTable, Main) != 0x20)
+        throw std::runtime_error("incorrect Main slot relative to _ZTV");
     Symbols bindings;
     for (const auto &[key, entry]: table) {
         if (entry.signature.kind != Kind::Function || entry.host_only) continue;

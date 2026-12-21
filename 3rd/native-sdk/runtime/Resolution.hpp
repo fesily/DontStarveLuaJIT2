@@ -52,5 +52,7 @@ namespace native_sdk {
 
     // All positions are relative to image, including callback inputs and outputs.
     Resolution resolve(const BindingRule &rule, Image image, const Callbacks &callbacks = {});
+    // Only the final transform (or standalone resolver) produces an object-relative offset.
+    Resolution resolve_field(const BindingRule &rule, Image image, const Callbacks &callbacks = {});
 
 }// namespace native_sdk

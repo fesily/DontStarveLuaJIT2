@@ -105,6 +105,7 @@ namespace native_sdk {
         Signature signature(Model &model, const Declaration &d) {
             auto type = intern_type(model, d.kind == Kind::Record ? qualified_name(d) : d.type);
             Signature sig{d.kind, type, {}, d.is_const, d.variadic, d.is_static, d.is_virtual, d.is_callback, d.array_count};
+            sig.dynamic_field = d.dynamic_field;
             for (const auto &param: d.parameters) sig.parameters.push_back(intern_type(model, param, true));
             return sig;
         }
@@ -120,15 +121,25 @@ namespace native_sdk {
         Model model;
         std::set<std::string> conflicts;
         for (auto &d: declarations) {
-            for (auto &[index, slot]: d.slots) {
-                slot.type = intern_type(model, slot.type);
-                for (auto &param: slot.parameters) param = intern_type(model, param, true);
+            if (d.dynamic_field && (d.kind != Kind::Field || d.owner.empty() || !d.binds.empty()))
+                throw std::runtime_error("invalid dynamic field declaration: " + qualified_name(d));
+            if (d.vtable) {
+                for (auto &[index, slot]: d.vtable->slots) {
+                    if (slot.is_destructor) continue;
+                    slot.type = intern_type(model, slot.type);
+                    for (auto &param: slot.parameters) param = intern_type(model, param, true);
+                }
+                auto key = qualified_name(d);
+                auto [it, inserted] = model.vtables.try_emplace(key, *d.vtable);
+                if (!inserted && it->second != *d.vtable)
+                    throw std::runtime_error("conflicting vtable declarations: " + key);
             }
             auto sig = signature(model, d);
             auto key = symbol_key(d, sig);
             model.overloads[qualified_name(d)].insert(key);
             auto [it, inserted] = model.symbols.try_emplace(key, Symbol{sig, {}, {}, {}});
-            if (!inserted && (it->second.signature != sig || it->second.sources.front().slots != d.slots))
+            if (!inserted && (it->second.signature != sig || it->second.sources.front().vtable != d.vtable ||
+                              it->second.sources.front().bases != d.bases))
                 conflicts.insert(key);
             it->second.sources.push_back(std::move(d));
         }
@@ -153,6 +164,32 @@ namespace native_sdk {
             auto node = model.symbols.extract(key);
             model.conflicts.emplace(key, std::move(node.mapped().sources));
         }
+        std::set<std::string> visiting, complete;
+        auto flatten = [&](auto &self, const std::string &key) -> void {
+            if (complete.contains(key)) return;
+            if (!visiting.insert(key).second) throw std::runtime_error("cyclic vtable layout: " + key);
+            auto &view = model.vtables.at(key);
+            if (!view.parent.empty()) {
+                const auto parent = view.parent + "::vtable";
+                if (!model.vtables.contains(parent)) throw std::runtime_error("missing vtable layout: " + parent);
+                self(self, parent);
+                const auto &slots = model.vtables.at(parent).slots;
+                if (slots.empty()) throw std::runtime_error("opaque vtable has no layout: " + parent);
+                for (const auto &[index, slot]: slots) {
+                    auto [it, inserted] = view.slots.try_emplace(index, slot);
+                    if (!inserted && it->second != slot)
+                        throw std::runtime_error("incompatible vtable override: " + key + "[" + std::to_string(index) + "]");
+                }
+            }
+            std::set<std::string> names;
+            for (const auto &[index, slot]: view.slots)
+                if (!names.insert(slot.name).second || slot.name.starts_with("unknown_") ||
+                    (!slot.is_destructor && slot.name == "sdk_destructor"))
+                    throw std::runtime_error("duplicate or reserved slot name: " + slot.name);
+            visiting.erase(key);
+            complete.insert(key);
+        };
+        for (const auto &[key, view]: model.vtables) flatten(flatten, key);
         for (auto &rule: rules) {
             const auto location = rule.source + ":" + std::to_string(rule.line) + ": ";
             auto it = model.symbols.find(rule.target);
@@ -162,7 +199,32 @@ namespace native_sdk {
                 throw std::runtime_error(location + reason + rule.target);
             }
             auto &symbol = it->second;
-            if (rule.target.find('(') == std::string::npos && symbol.signature.kind != Kind::Global)
+            if (rule.vtable_address != VTableAddress::Automatic &&
+                (!model.vtables.contains(rule.target) || !std::holds_alternative<Locator>(rule.implementation)))
+                throw std::runtime_error(location + "address point requires a vtable locator: " + rule.target);
+            if (auto base = std::get_if<BaseOffset>(&rule.implementation)) {
+                const auto &bases = symbol.sources.front().bases;
+                const auto name = base->name;
+                if (symbol.signature.kind != Kind::Record || std::none_of(bases.begin(), bases.end(), [&](const auto &entry) {
+                        return entry.name == name && entry.applies(rule.platform);
+                    }))
+                    throw std::runtime_error(location + "not a direct base: " + rule.target + ": " + name);
+                if (!model.base_offsets[rule.target][rule.platform].try_emplace(name, std::move(rule)).second)
+                    throw std::runtime_error(location + "duplicate base offset: " + name);
+                continue;
+            }
+            if (std::holds_alternative<StaticFieldOffset>(rule.implementation)) {
+                if (symbol.signature.kind != Kind::Field || symbol.signature.dynamic_field)
+                    throw std::runtime_error(location + "layout requires a static field: " + rule.target);
+            } else if (symbol.signature.dynamic_field) {
+                if (auto plan = std::get_if<Locator>(&rule.implementation)) {
+                    if (!(plan->steps.empty() && std::holds_alternative<Resolver>(plan->origin)) &&
+                        (plan->steps.empty() || !std::holds_alternative<Transform>(plan->steps.back())))
+                        throw std::runtime_error(location + "field offset requires resolve() or final map(): " + rule.target);
+                }
+            } else if (std::holds_alternative<Offset>(rule.implementation))
+                throw std::runtime_error(location + "offset() requires a dynamic field: " + rule.target);
+            else if (rule.target.find('(') == std::string::npos && symbol.signature.kind != Kind::Global)
                 throw std::runtime_error(location + "not a data symbol: " + rule.target);
             if (std::holds_alternative<CustomImplementation>(rule.implementation) && !symbol.signature.supports_adapter())
                 throw std::runtime_error(location + "custom() requires a typed adapter: " + rule.target);

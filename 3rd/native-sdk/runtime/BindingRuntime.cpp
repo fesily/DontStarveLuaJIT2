@@ -15,7 +15,8 @@ namespace native_sdk {
                     throw std::invalid_argument("inconsistent binding metadata: " + key);
                 if (std::holds_alternative<CustomImplementation>(rule->second.implementation))
                     return {entry.signature.supports_adapter() ? BindingStatus::AwaitingCustom : BindingStatus::Unsupported, {}};
-                auto result = resolve(rule->second, image, callbacks);
+                auto result = entry.signature.dynamic_field ? resolve_field(rule->second, image, callbacks)
+                                                            : resolve(rule->second, image, callbacks);
                 const auto status = result.target() ? BindingStatus::Located : BindingStatus::Failed;
                 return {status, std::move(result)};
             }

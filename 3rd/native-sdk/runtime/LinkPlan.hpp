@@ -16,6 +16,10 @@ namespace native_sdk {
         std::size_t image_offset;// Relative to the verified image, never a function pointer.
     };
 
+    struct FieldTarget {
+        unsigned int offset; // The immutable plan owns the storage imported by the consumer.
+    };
+
     struct ExportTarget {
         std::string module_id;// Export name equals the consumer's import name.
     };
@@ -24,7 +28,7 @@ namespace native_sdk {
 
     struct LinkEdge {
         std::string key;
-        std::variant<NativeTarget, ExportTarget, HostTarget> target;
+        std::variant<NativeTarget, ExportTarget, HostTarget, FieldTarget> target;
         Kind kind = Kind::Function;
     };
 

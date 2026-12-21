@@ -52,16 +52,24 @@ namespace native_sdk {
         }
     }// namespace
 
-    Resolution resolve(const BindingRule &rule, Image image, const Callbacks &callbacks) {
+    static Resolution evaluate(const BindingRule &rule, Image image, const Callbacks &callbacks, bool field) {
         std::size_t raw_hits = 0;
         auto fail = [&](ResolutionStatus status, const std::string &reason) {
             return Resolution{status, raw_hits, {}, rule.source + ":" + std::to_string(rule.line) + ": " + rule.target + " [" + rule.platform + "]: " + reason};
         };
 
+        if (field) {
+            if (auto offset = std::get_if<Offset>(&rule.implementation)) {
+                if (offset->value < 0) return fail(ResolutionStatus::OutOfRange, "negative field offset");
+                return {ResolutionStatus::Resolved, 1, {static_cast<Position>(offset->value)}, {}};
+            }
+        }
         const auto *plan = std::get_if<Locator>(&rule.implementation);
-        if (!plan) return fail(ResolutionStatus::NoLocator, "custom implementation has no locator");
+        if (!plan) return fail(ResolutionStatus::NoLocator, "binding has no locator");
         // Check even unreachable callbacks before invoking a potentially expensive source.
         const auto *resolver = std::get_if<Resolver>(&plan->origin);
+        if (field && (plan->steps.empty() ? !resolver : !std::holds_alternative<Transform>(plan->steps.back())))
+            return fail(ResolutionStatus::NoLocator, "expected field offset resolver or final map");
         const auto *symbol = std::get_if<SymbolName>(&plan->origin);
         if (resolver && !registered(callbacks.resolvers, resolver->callback))
             return fail(ResolutionStatus::MissingCallback, "resolve: " + resolver->callback);
@@ -96,7 +104,8 @@ namespace native_sdk {
             raw_hits = hits.size();
             if (hits.empty()) return fail(ResolutionStatus::Missing, "no candidates");
             for (const auto raw: hits) {
-                if (raw >= image.size()) return fail(ResolutionStatus::OutOfRange, "invalid source position: " + std::to_string(raw));
+                if (field && plan->steps.empty() ? raw > INT32_MAX : raw >= image.size())
+                    return fail(ResolutionStatus::OutOfRange, "invalid source position: " + std::to_string(raw));
                 Candidate candidate{raw, raw};
                 bool keep = true;
                 for (const auto &step: plan->steps) {
@@ -111,7 +120,8 @@ namespace native_sdk {
                             keep = false;
                             break;
                         }
-                        if (*next >= image.size()) return fail(ResolutionStatus::OutOfRange, active + " returned " + std::to_string(*next));
+                        if (field && &step == &plan->steps.back() ? *next > INT32_MAX : *next >= image.size())
+                            return fail(ResolutionStatus::OutOfRange, active + " returned " + std::to_string(*next));
                         candidate.current = *next;
                     } else {
                         active = std::get<Filter>(step).callback;
@@ -134,5 +144,13 @@ namespace native_sdk {
         if (targets.size() > 1) result = fail(ResolutionStatus::Ambiguous, "multiple distinct targets");
         result.targets.assign(targets.begin(), targets.end());
         return result;
+    }
+
+    Resolution resolve(const BindingRule &rule, Image image, const Callbacks &callbacks) {
+        return evaluate(rule, image, callbacks, false);
+    }
+
+    Resolution resolve_field(const BindingRule &rule, Image image, const Callbacks &callbacks) {
+        return evaluate(rule, image, callbacks, true);
     }
 }// namespace native_sdk
