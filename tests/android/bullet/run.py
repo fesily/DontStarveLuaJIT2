@@ -538,7 +538,6 @@ def run_arm(args, label: str, round_idx: int) -> dict:
             raise RuntimeError(
                 f"Android SDK loader not found: {enter_game.DEFAULT_LOADER}")
         light_module = module is not None and label == "bullet282" and not args.full
-        preloads = [enter_game.DEFAULT_LOADER]
         sdk_modules = [fixture]
         if module is not None:
             sdk_modules.append(str(module))
@@ -574,14 +573,7 @@ def run_arm(args, label: str, round_idx: int) -> dict:
             names[key] = name
             enter_game.stage_lua(root, name, content)
 
-        env = dict(os.environ)
-        for key in ("MACAPK_PRELOAD_SO", "MACAPK_PRELOAD_AFTER"):
-            env.pop(key, None)
-        env["MACAPK_PRELOAD_SO"] = ":".join(preloads)
-        env["DST_SDK_ANDROID_MODULES"] = ":".join(sdk_modules)
-        env["MACAPK_PRELOAD_AFTER"] = "libDontStarve.so"
-        env["MACAPK_MOUSE_POINTER"] = "0"
-        env["MACAPK_PAUSE_WHEN_HIDDEN"] = "0"
+        env = enter_game.sdk_runtime_env(enter_game.DEFAULT_LOADER, sdk_modules)
 
         if not args.no_wake:
             caffeinate = subprocess.Popen(

@@ -42,6 +42,20 @@ FIXTURE_MOUNT_SUBPATH = os.path.join(
 )
 
 
+def sdk_runtime_env(loader, modules):
+    # Mac.apk's Android environment hides the loader's module list. Host mode
+    # exposes the entire child environment to the guest, so never copy environ.
+    paths = [os.fspath(path) for path in modules]
+    if not paths or any(not path or ":" in path for path in paths):
+        raise ValueError("expected nonempty SDK module paths without ':'")
+    env = {key: os.environ[key] for key in ("HOME", "USER", "PATH", "LANG", "ORCA_BACKGROUND_LAUNCH")
+           if key in os.environ}
+    env.update(MACAPK_ANDROID_ENVIRON="0", MACAPK_PRELOAD_SO=os.fspath(loader),
+               MACAPK_PRELOAD_AFTER="libDontStarve.so", MACAPK_MOUSE_POINTER="0",
+               MACAPK_PAUSE_WHEN_HIDDEN="0", DST_SDK_ANDROID_MODULES=":".join(paths))
+    return env
+
+
 def find_lld():
     candidates = [
         shutil.which("ld.lld"),
@@ -226,14 +240,7 @@ def main():
     except OSError:
         pass
 
-    env = dict(os.environ)
-    for key in ("MACAPK_PRELOAD_SO", "MACAPK_PRELOAD_AFTER"):
-        env.pop(key, None)
-    env["MACAPK_PRELOAD_SO"] = args.sdk_loader
-    env["DST_SDK_ANDROID_MODULES"] = args.sdk_plugin
-    env["MACAPK_PRELOAD_AFTER"] = "libDontStarve.so"
-    env["MACAPK_MOUSE_POINTER"] = "0"
-    env["MACAPK_PAUSE_WHEN_HIDDEN"] = "0"
+    env = sdk_runtime_env(args.sdk_loader, [args.sdk_plugin])
 
     caffeinate = None
     if not args.no_wake:

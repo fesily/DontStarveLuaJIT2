@@ -467,15 +467,12 @@ def main():
         result["awake_rocks"] = args.awake_rocks
         if args.work_clock:
             result["work_clock_sha256"] = sha(args.work_clock)
-        fixture = game.build_fixture_plugin(args.output, world_seed=args.seed)
+        fixture_plugin = game.build_fixture_plugin(args.output, world_seed=args.seed)
         if not Path(game.DEFAULT_LOADER).is_file():
             raise RuntimeError(f"Android SDK loader not found: {game.DEFAULT_LOADER}")
-        result["fixture_preload_sha256"] = sha(Path(fixture))
-        env = dict(os.environ, ORCA_BACKGROUND_LAUNCH="1", MACAPK_MOUSE_POINTER="0",
-                   MACAPK_PAUSE_WHEN_HIDDEN="0", MACAPK_PRELOAD_AFTER="libDontStarve.so",
-                   DST_SDK_ANDROID_MODULES=f"{fixture}:{module}",
-                   MACAPK_PRELOAD_SO=str(game.DEFAULT_LOADER))
-        env.pop("DJ_FLIGHT_PREFIX", None)
+        result["fixture_preload_sha256"] = sha(Path(fixture_plugin))
+        env = game.sdk_runtime_env(game.DEFAULT_LOADER, [fixture_plugin, module])
+        env["ORCA_BACKGROUND_LAUNCH"] = "1"
         if args.flight_host:
             env["DJ_FLIGHT_PREFIX"] = str(args.output / "flight")
         if not args.no_wake:

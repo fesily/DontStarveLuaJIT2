@@ -76,6 +76,8 @@ python3 tests/android/enter_game.py --log /tmp/dst231_enter_game.log
 
 脚本只预加载 `builds/sdk-android-guest/libdst_sdk_android_loader.so`，通过 `DST_SDK_ANDROID_MODULES` 指定候选文件（冒号分隔），默认是 `builds/sdk-android/android-fixture/libfixture_console.so`。可用 `--sdk-loader` 和 `--sdk-plugin` 修改路径。Guest 内的框架读取描述符并按启动策略执行，不把文件列表当成强制启动列表。只使用运行期间不会被替换的可信文件；映射前比对文件内容不能防止并发替换。脚本强制结束进程，不验证析构。
 
+Mac.apk 默认隔离 Android 环境，Guest 的 `getenv` 读不到宿主设置的模块列表。`enter_game.py`、Bullet 和 Jolt 测试仅对运行时子进程设置 `MACAPK_ANDROID_ENVIRON=0`，并从白名单构造子进程环境。此模式下 Guest 可见整个子进程环境，请勿在终端全局导出该开关或传入完整的 `os.environ`。
+
 `sdk-android-contracts` 按规范签名找到 Clang 声明，再核对同一行的完整符号。类型库使用扁平化类型，例如 `BitStream` 对应 `RakNet::BitStream`，`btRigidBodyConstructionInfo` 对应 `btRigidBody::btRigidBodyConstructionInfo`。此检查不证明投影后的布局、静态成员身份或调用 ABI。当前 128 条参考声明的返回类型均为 `auto` 或 `__ret`，契约中的返回类型仍需独立验证。以下报告的 `conflicts=0` 只表示已知类型没有冲突：
 
 ```sh

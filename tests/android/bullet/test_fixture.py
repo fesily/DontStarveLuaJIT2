@@ -59,6 +59,25 @@ def motion_sample(profile):
 
 
 class FixtureTest(unittest.TestCase):
+    def test_sdk_runtime_env_is_scoped_to_child(self):
+        parent = {"HOME": "/home/test", "MACAPK_ANDROID_ENVIRON": "1",
+                  "DST_SDK_ANDROID_MODULES": "stale.so", "DJ_FLIGHT_PREFIX": "stale",
+                  "SECRET_TOKEN": "private"}
+        with patch.dict(os.environ, parent, clear=True):
+            env = runner.enter_game.sdk_runtime_env("loader.so", [Path("fixture.so"), "game.so"])
+            self.assertEqual(dict(os.environ), parent)
+        self.assertEqual(env["HOME"], parent["HOME"])
+        self.assertEqual(env["MACAPK_ANDROID_ENVIRON"], "0")
+        self.assertEqual(env["MACAPK_PRELOAD_SO"], "loader.so")
+        self.assertEqual(env["DST_SDK_ANDROID_MODULES"], "fixture.so:game.so")
+        self.assertNotIn("DJ_FLIGHT_PREFIX", env)
+        self.assertNotIn("SECRET_TOKEN", env)
+
+    def test_sdk_runtime_env_rejects_ambiguous_modules(self):
+        for modules in ([], [""], ["one.so:two.so"]):
+            with self.subTest(modules=modules), self.assertRaises(ValueError):
+                runner.enter_game.sdk_runtime_env("loader.so", modules)
+
     def test_legacy_imports_share_overlay_hooks(self):
         import build_bullet282_full
         import stress_ab
