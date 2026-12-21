@@ -23,8 +23,9 @@ namespace native_sdk {
         bool is_const, variadic;
         bool is_static, is_virtual, is_callback;
         std::size_t array_count;
+        bool dynamic_field = false;
         bool operator==(const Signature &) const = default;
-        bool importable() const { return kind == Kind::Function || kind == Kind::Global; }
+        bool importable() const { return kind == Kind::Function || kind == Kind::Global || (kind == Kind::Field && dynamic_field); }
         bool supports_adapter() const { return kind == Kind::Function && !variadic && !is_callback; }
     };
 
@@ -52,10 +53,21 @@ namespace native_sdk {
         std::vector<std::variant<Offset, Transform, Filter>> steps;
     };
     struct CustomImplementation {};
+    struct StaticFieldOffset {
+        std::int32_t value;
+    };
+    struct BaseOffset {
+        std::string name;
+        std::int32_t value;
+    };
+
+    // Source annotation consumed by the compiler; generated locators use ordinary offsets.
+    enum class VTableAddress { Automatic, AbiSymbol, AddressPoint };
 
     struct BindingRule {
         std::string target, platform, source;
         std::size_t line = 0;
-        std::variant<Locator, CustomImplementation> implementation;
+        std::variant<Locator, CustomImplementation, StaticFieldOffset, Offset, BaseOffset> implementation;
+        VTableAddress vtable_address = VTableAddress::Automatic;
     };
 }// namespace native_sdk

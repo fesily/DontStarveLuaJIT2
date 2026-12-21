@@ -28,6 +28,7 @@ namespace native_sdk::elf {
             backend.native.readable = game.readable;
             backend.bindings.insert(BindingCapability::Native);
             backend.bindings.insert(BindingCapability::Data);
+            backend.bindings.insert(BindingCapability::FieldOffset);
             if (lookup) backend.native.callbacks.lookup_symbol = [lookup, game](Image image, std::string_view name) {
                 std::vector<Position> result;
                 if (image.data() != game.base || image.size() != game.size || name.find('\0') != name.npos) return result;

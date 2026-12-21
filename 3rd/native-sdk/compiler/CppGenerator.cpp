@@ -37,6 +37,21 @@ namespace native_sdk {
             const auto &sig = contract.signature;
             identifier(d.name);
             if (!d.owner.empty()) out << "    ";
+            if (sig.dynamic_field) {
+                const auto alias = "sdk_type_" + d.name;
+                out << "using " << alias << " = " << sig.type;
+                if (sig.array_count) out << "[" << sig.array_count << "]";
+                out << ";\n    static NATIVE_SDK_DATA const unsigned int ";
+                if (offsets) offsets->emplace(contract.key, static_cast<unsigned>(out.tellp()));
+                out << "sdk_offset_" << d.name;
+                if (!offsets) out << " DST_SDK_LINK(\"" << contract.link_name << "\")";
+                out << ";\n";
+                for (auto cv: {"", " const"})
+                    out << "    " << alias << cv << "& " << d.name << "()" << cv << " noexcept {\n"
+                        << "        return *reinterpret_cast<" << alias << cv << "*>(reinterpret_cast<unsigned char"
+                        << cv << "*>(this) + sdk_offset_" << d.name << ");\n    }\n";
+                return;
+            }
             if (sig.kind == Kind::Global) {
                 out << (d.owner.empty() ? "extern " : "static ") << "NATIVE_SDK_DATA " << sig.type << ' ';
                 if (offsets) offsets->emplace(contract.key, static_cast<unsigned>(out.tellp()));
@@ -82,6 +97,14 @@ namespace native_sdk {
                 out << "CustomImplementation{}}},\n";
                 return;
             }
+            if (auto field = std::get_if<StaticFieldOffset>(&rule.implementation)) {
+                out << "StaticFieldOffset{" << field->value << "}}},\n";
+                return;
+            }
+            if (auto field = std::get_if<Offset>(&rule.implementation)) {
+                out << "Offset{" << field->value << "}}},\n";
+                return;
+            }
             const auto &plan = std::get<Locator>(rule.implementation);
             out << "Locator{";
             if (auto pattern = std::get_if<Pattern>(&plan.origin)) out << "Pattern{" << literal(pattern->bytes) << "}";
@@ -123,7 +146,7 @@ namespace native_sdk {
 
         std::string metadata(const Model &model, const std::set<std::string> &forward,
                              const std::vector<ImportContract> &contracts, const std::string &id,
-                             const std::string &product_namespace = {}) {
+                             const std::string &product_namespace = {}, VTableBackend tables = {}) {
             std::ostringstream out;
             out << banner;
             if (id.empty()) out << "#include \"DstSdk.hpp\"\n";
@@ -167,16 +190,26 @@ inline const BindingTable& symbols() {
                 out << "    {" << literal(key) << ", Entry{Signature{Kind::" << kind << ", " << literal(s.type) << ", {";
                 for (const auto &p: s.parameters) out << literal(p) << ", ";
                 out << "}, " << s.is_const << ", " << s.variadic << ", " << s.is_static << ", " << s.is_virtual
-                    << ", " << s.is_callback << ", " << s.array_count << "}, {";
+                    << ", " << s.is_callback << ", " << s.array_count << (s.dynamic_field ? ", true" : "") << "}, {";
                 for (const auto &[platform, value]: symbol.bindings) out << "{" << literal(platform) << ", " << value << "}, ";
                 out << "}, {\n";
-                for (const auto &[platform, rule]: symbol.rules) write_rule(out, rule);
+                for (const auto &[platform, rule]: symbol.rules) {
+                    if (auto view = model.vtables.find(key); view != model.vtables.end()) {
+                        const auto backend = tables.lower ? tables : vtable_backend(platform);
+                        write_rule(out, backend.lower_address(view->second, rule));
+                    } else write_rule(out, rule);
+                }
                 out << "    }";
                 if (s.importable()) {
                     out << ", " << literal(contract->link_name);
+                    if (s.dynamic_field) {
+                        const auto &d = symbol.sources.front();
+                        const auto alias = "::" + product_namespace + "::" + d.owner + "::sdk_type_" + d.name;
+                        out << ", {}, false, sizeof(" << alias << "), alignof(" << alias << ")";
+                    }
                     if (s.kind == Kind::Global) {
                         const auto &d = symbol.sources.front();
-                        if (!d.owner.empty() && d.slots.empty()) {
+                        if (d.vtable && model.vtables.at(key).slots.empty()) {
                             out << ", {}, false, 1, alignof(void*)";
                         } else {
                             const auto data = "::" + product_namespace + "::" + key;
@@ -207,7 +240,7 @@ inline const BindingTable& symbols() {
         for (const auto &[key, symbol]: model.symbols) {
             const auto &sig = symbol.signature;
             if (!sig.importable()) continue;
-            const auto form = sig.kind == Kind::Global ? CallForm::Data :
+            const auto form = sig.kind == Kind::Global || sig.dynamic_field ? CallForm::Data :
                               symbol.sources.front().owner.empty() ? CallForm::Free :
                               sig.is_static ? CallForm::Static : CallForm::Member;
             contracts.push_back({key, form, sig, {}});
@@ -283,7 +316,7 @@ inline const BindingTable& symbols() {
         return headers;
     }
 
-    CppHeaders generate_cpp(const Model &model, const TargetBackend *target, const Product &product) {
+    CppHeaders generate_cpp(const Model &model, const TargetBackend *target, const Product &product, VTableBackend tables) {
         identifier(product.name);
         identifier(product.ns);
         if (product.name.size() > 63 || product.name.front() == '_' || product.ns == "std" || product.ns == "native_sdk" ||
@@ -312,21 +345,76 @@ inline const BindingTable& symbols() {
                     includes.insert(size ? "stddef.h" : "stdint.h");
             }
         };
+        using Fields = std::map<std::size_t, const Symbol *>;
+        std::map<std::string, Fields> layouts;
+        std::string layout_platform;
+        auto select_platform = [&](const std::string &platform) {
+            if (layout_platform.empty()) layout_platform = platform;
+            if (layout_platform != platform) throw std::runtime_error("generate one layout platform at a time");
+        };
+        std::map<std::string, std::vector<std::pair<std::string, std::size_t>>> bases;
+        std::set<std::string> base_types, secondary_types;
+        for (const auto &[name, platforms]: model.base_offsets)
+            for (const auto &[platform, rules]: platforms) select_platform(platform);
+        for (const auto &[key, symbol]: model.symbols)
+            if (symbol.signature.kind == Kind::Field && !symbol.signature.dynamic_field)
+                for (const auto &[platform, rule]: symbol.rules) select_platform(platform);
+        for (const auto &[key, symbol]: model.symbols) {
+            if (symbol.signature.kind == Kind::Record) {
+                std::set<std::string> seen;
+                for (const auto &entry: symbol.sources.front().bases) {
+                    if (!entry.platforms.empty() && layout_platform.empty())
+                        throw std::runtime_error("platform-specific base requires a layout platform: " + key);
+                    if (!entry.applies(layout_platform)) continue;
+                    const auto &base = entry.name;
+                    if (!methods.contains(base)) throw std::runtime_error("unknown base: " + key + ": " + base);
+                    if (!seen.insert(base).second) throw std::runtime_error("duplicate base: " + key + ": " + base);
+                    const bool primary = bases[key].empty();
+                    std::size_t offset = 0;
+                    if (auto it = model.base_offsets.find(key); it != model.base_offsets.end() &&
+                        it->second.at(layout_platform).contains(base)) {
+                        offset = std::get<BaseOffset>(it->second.at(layout_platform).at(base).implementation).value;
+                    } else if (!primary) throw std::runtime_error("missing secondary base offset: " + key + ": " + base);
+                    if (primary != (offset == 0)) throw std::runtime_error("invalid base offset: " + key + ": " + base);
+                    bases[key].emplace_back(base, offset);
+                    base_types.insert(base);
+                    if (!primary) secondary_types.insert(base);
+                }
+            }
+            if (symbol.signature.kind != Kind::Field || symbol.signature.dynamic_field) continue;
+            const auto &d = symbol.sources.front();
+            for (const auto &[platform, rule]: symbol.rules) {
+                const auto offset = std::get<StaticFieldOffset>(rule.implementation).value;
+                if (!layouts[d.owner].emplace(offset, &symbol).second)
+                    throw std::runtime_error("overlapping field: " + key);
+                identifier(d.name);
+                const auto &type = model.types.at(symbol.signature.type);
+                if (type.layers.empty() && methods.contains(type.base)) continue;
+                check(symbol.signature.type);
+            }
+        }
+        if (!layouts.empty()) includes.insert("stddef.h");
+        std::set<std::string> table_types;
+        for (const auto &[key, view]: model.vtables) {
+            identifier(view.owner);
+            identifier(view.subobject);
+            forward.insert(view.owner);
+            forward.insert(view.subobject);
+            if (model.symbols.contains(view.type) || !table_types.insert(view.type).second)
+                throw std::runtime_error("vtable type collision: " + view.type);
+            for (const auto &[index, slot]: view.slots) {
+                if (slot.is_destructor) continue;
+                identifier(slot.name);
+                check(slot.type);
+                for (const auto &param: slot.parameters) check(param);
+            }
+        }
         for (const auto &contract: contracts) {
             const auto &d = model.symbols.at(contract.key).sources.front();
-            if (contract.form == CallForm::Data && !d.owner.empty()) {
-                identifier(d.owner);
-                forward.insert(d.owner);
-                if (model.symbols.contains(d.type)) throw std::runtime_error("vtable type collision: " + d.type);
-                std::set<std::string> names;
-                for (const auto &[index, slot]: d.slots) {
-                    identifier(slot.name);
-                    if (!names.insert(slot.name).second || slot.name.starts_with("unknown_"))
-                        throw std::runtime_error("duplicate or reserved slot name: " + slot.name);
-                    check(slot.type);
-                    for (const auto &param: slot.parameters) check(param);
-                }
-            } else {
+            if (contract.signature.dynamic_field) {
+                const auto &type = model.types.at(contract.signature.type);
+                if (!type.layers.empty() || !layouts.contains(type.base)) check(contract.signature.type);
+            } else if (!d.vtable) {
                 check(contract.signature.type);
             }
             for (const auto &p: contract.signature.parameters) check(p);
@@ -364,39 +452,138 @@ namespace )" << product.ns << " {\n";
             out << "#if defined(_WIN32) && !defined(NATIVE_SDK_DEFINE_DATA)\n"
                    "#define NATIVE_SDK_DATA __declspec(dllimport)\n#else\n#define NATIVE_SDK_DATA\n#endif\n";
         for (const auto &name: forward) out << "class " << name << ";\n";
-        for (const auto &contract: contracts) {
-            if (contract.form != CallForm::Data) continue;
-            const auto &d = model.symbols.at(contract.key).sources.front();
-            if (d.owner.empty()) continue;
-            out << "struct " << d.type;
-            if (!d.slots.empty()) {
+        if (!tables.lower && target) tables = vtable_backend(target->triple);
+        const auto layout_backend = tables.lower ? tables : vtable_backend(layout_platform);
+        for (const auto &[key, view]: model.vtables) {
+            out << "struct " << view.type;
+            if (!view.slots.empty()) {
                 out << " {\n";
                 std::size_t next = 0;
-                for (const auto &[index, slot]: d.slots) {
+                for (const auto &[index, width, slot]: layout_backend.lower(view)) {
+                    if (index < next || !width || (!slot.is_destructor && width != 1))
+                        throw std::runtime_error("invalid physical vtable layout: " + key);
                     if (index > next) out << "    void* unknown_" << next << '[' << index - next << "];\n";
-                    out << "    " << slot.type << " (*" << slot.name << ")(" << d.owner << (slot.is_const ? " const*" : "*");
+                    next = index + width;
+                    if (slot.is_destructor) {
+                        out << "    void* sdk_destructor[" << width << "];\n";
+                        continue;
+                    }
+                    out << "    " << slot.type << " (*" << slot.name << ")(" << view.subobject << (slot.is_const ? " const*" : "*");
                     for (const auto &param: slot.parameters) out << ", " << param;
                     out << ");\n";
-                    next = index + 1;
                 }
                 out << '}';
             }
             out << ";\n";
         }
-        for (const auto &[name, functions]: methods) {
+        // Compute padding only for known target ABI types; the generated assertions verify it.
+        struct Extent { std::size_t size, alignment; };
+        std::map<std::string, Extent> extents;
+        std::set<std::string> active;
+        const std::size_t word = layout_platform == "android32" ? 4 : 8;
+        const std::size_t long_size = layout_platform == "win" ? 4 : word;
+        const std::map<std::string, std::size_t> widths{
+            {"bool", 1}, {"char", 1}, {"unsigned char", 1}, {"int8_t", 1}, {"uint8_t", 1},
+            {"short", 2}, {"unsigned short", 2}, {"int16_t", 2}, {"uint16_t", 2},
+            {"int", 4}, {"unsigned", 4}, {"unsigned int", 4}, {"float", 4}, {"int32_t", 4}, {"uint32_t", 4},
+            {"double", 8}, {"long long", 8}, {"unsigned long long", 8}, {"int64_t", 8}, {"uint64_t", 8},
+            {"long", long_size}, {"unsigned long", long_size}, {"size_t", word}, {"ptrdiff_t", word},
+            {"intptr_t", word}, {"uintptr_t", word}};
+        auto emit_record = [&](auto &self, const std::string &name) -> void {
+            if (extents.contains(name)) return;
+            if (!active.insert(name).second) throw std::runtime_error("recursive by-value layout: " + name);
+            const auto &functions = methods.at(name);
+            const auto &fields = layouts[name];
+            const auto probe = "sdk_probe_" + name;
+            std::ostringstream members, checks, inheritance;
+            std::size_t end = 0, alignment = 1;
+            for (const auto &[base, offset]: bases[name]) {
+                self(self, base);
+                const auto extent = extents.at(base);
+                if (offset < end) throw std::runtime_error("overlapping base: " + name + ": " + base);
+                if (offset % extent.alignment) throw std::runtime_error("misaligned base: " + name + ": " + base);
+                if (extent.size > INT32_MAX - offset) throw std::runtime_error("oversized base: " + name);
+                inheritance << (offset ? ", " : " : ");
+                if (offset > end) {
+                    const auto gap = "sdk_gap_" + name + "_" + std::to_string(offset);
+                    out << "struct " << gap << " { unsigned char bytes[" << offset - end << "]; };\n";
+                    inheritance << "private " << gap << ", ";
+                }
+                inheritance << "public " << base;
+                end = offset + extent.size;
+                alignment = std::max(alignment, extent.alignment);
+            }
+            // Empty base optimization must not collapse a secondary subobject to offset zero.
+            if (!end && fields.empty() && secondary_types.contains(name)) {
+                members << "    unsigned char sdk_base_anchor;\n";
+                end = 1;
+            }
+            for (const auto &[offset, field]: fields) {
+                const auto &sig = field->signature;
+                const auto &d = field->sources.front();
+                const auto &type = model.types.at(sig.type);
+                const auto key = name + "::" + d.name;
+                if (offset < end) throw std::runtime_error("overlapping field: " + key);
+                Extent extent{word, word};
+                if (type.layers.empty() && methods.contains(type.base)) {
+                    self(self, type.base);
+                    extent = extents.at(type.base);
+                    if (!extent.size || (layouts[type.base].empty() && bases[type.base].empty()))
+                        throw std::runtime_error("missing nested layout: " + key);
+                } else if (type.layers.empty()) {
+                    const auto base = type.base.starts_with("std::") ? type.base.substr(5) : type.base;
+                    if (!widths.contains(base)) throw std::runtime_error("unsupported field layout: " + key);
+                    extent = {widths.at(base), widths.at(base)};
+                } else if (type.layers.back() != TypeLayer::Pointer && type.layers.back() != TypeLayer::ConstPointer)
+                    throw std::runtime_error("reference field: " + key);
+                if (offset % extent.alignment) throw std::runtime_error("misaligned field: " + key);
+                if (offset > end) members << "    unsigned char sdk_pad_" << end << "[" << offset - end << "];\n";
+                members << "    " << sig.type << ' ' << d.name;
+                if (sig.array_count) members << '[' << sig.array_count << ']';
+                members << ";\n";
+                if (bases[name].empty())
+                    checks << "static_assert(offsetof(" << name << ", " << d.name << ") == " << offset << ");\n";
+                else
+                    checks << "static_assert(static_cast<const void*>(&" << probe << ".object." << d.name
+                           << ") == static_cast<const void*>(&" << probe << ".bytes[" << offset << "]));\n";
+                alignment = std::max(alignment, extent.alignment);
+                const auto count = sig.array_count ? sig.array_count : 1;
+                if (count > (INT32_MAX - offset) / extent.size) throw std::runtime_error("oversized field: " + key);
+                checks << "static_assert(sizeof(" << key << ") == " << count * extent.size
+                       << " && alignof(decltype(" << key << ")) == " << extent.alignment << ");\n";
+                end = offset + count * extent.size;
+            }
+            active.erase(name);
+            const auto size = (end + alignment - 1) / alignment * alignment;
+            if (size > end && base_types.contains(name))
+                members << "    unsigned char sdk_tail[" << size - end << "];\n";
+            extents.emplace(name, Extent{size, alignment});
             out << '\n';
             if (name.empty()) {
                 for (auto fn: functions) emit(fn);
-                continue;
+                return;
             }
             identifier(name);
-            // These are non-owning API views. Do not guess object storage or virtual slots.
-            out << "class " << name << " final {\n    " << name << "() = delete;\n    "
+            // These are non-owning API views, even when a field prefix is known.
+            out << "class " << name << (base_types.contains(name) ? "" : " final") << inheritance.str()
+                << " {\n    " << name << "() = delete;\n    "
                 << name << "(const " << name << "&) = delete;\n    " << name << "& operator=(const "
                 << name << "&) = delete;\n    ~" << name << "() = delete;\npublic:\n";
+            out << members.str();
             for (auto fn: functions) emit(fn);
             out << "};\n";
-        }
+            if (size) out << "static_assert(sizeof(" << name << ") == " << size << " && alignof(" << name << ") == " << alignment << ");\n";
+            if (!bases[name].empty()) {
+                // Compare addresses only. The probe is never defined, constructed or imported.
+                out << "extern union " << probe << "_type { " << name << " object; unsigned char bytes[sizeof("
+                    << name << ")]; } " << probe << ";\n";
+                for (const auto &[base, offset]: bases[name])
+                    out << "static_assert(static_cast<const void*>(static_cast<" << base << "*>(&" << probe
+                        << ".object)) == static_cast<const void*>(&" << probe << ".bytes[" << offset << "]));\n";
+            }
+            out << checks.str();
+        };
+        for (const auto &[name, functions]: methods) emit_record(emit_record, name);
         if (has_data) out << "#undef NATIVE_SDK_DATA\n";
         if (target) {
             // A Loader export is part of the native contract, not a game observation.
@@ -419,7 +606,7 @@ namespace )" << product.ns << " {\n";
             }
         } else
             out << "} // namespace " << product.ns << "\n#undef DST_SDK_LINK\n";
-        CppHeaders headers{out.str(), metadata(model, forward, contracts, {}, product.ns), {}, {}};
+        CppHeaders headers{out.str(), metadata(model, forward, contracts, {}, product.ns, tables), {}, {}};
         emit_imports(headers, contracts, target ? target->triple : "", {}, product.name);
         return headers;
     }

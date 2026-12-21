@@ -24,5 +24,16 @@ extern "C" void probe(dst::Controller &controller, dst::Simulation &sim) {
 }
 
 #ifdef TEST_DATA_IMPORTS
+#ifdef _MSC_VER
+inline constexpr int destructor_width = 1;
+#else
+inline constexpr int destructor_width = 2;
+#endif
+static_assert(__builtin_offsetof(dst::BaseViewVTable, Before) == 0);
+static_assert(__builtin_offsetof(dst::BaseViewVTable, sdk_destructor) == sizeof(void *));
+static_assert(__builtin_offsetof(dst::DerivedViewVTable, After) == (1 + destructor_width) * sizeof(void *));
+static_assert(__builtin_offsetof(dst::DerivedViewVTable, Last) == (3 + destructor_width) * sizeof(void *));
+static_assert(sizeof(dst::DerivedViewVTable_as_Side) == (2 + destructor_width) * sizeof(void *));
 extern "C" void *opaque_table() { return &dst::Opaque::vtable; }
+extern "C" dst::Simulation *owner(dst::FieldView *view) { return view->owner(); }
 #endif

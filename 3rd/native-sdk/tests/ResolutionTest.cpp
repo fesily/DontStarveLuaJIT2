@@ -39,6 +39,16 @@ static void from_files(const std::filesystem::path &fixtures) {
     check(run("Simulation::Update(float)").target() == 0, "negative offset and verifier");
     check(run("Simulation::IsPaused").target() == bytes.size() - 1, "resolver without signature");
     check(run("Simulation::Inspect").target() == 67, "match ending at image boundary");
+    callbacks.resolvers["Field"] = [](Image) { return std::vector<Position>{0x240}; };
+    callbacks.transforms["Extract"] = [](Image, Candidate) { return 0x240; };
+    check(resolve_field(rule("offset(0)"), {}).target() == 0, "zero field offset");
+    check(resolve_field(rule("resolve(Field)"), bytes, callbacks).target() == 0x240, "field outside image");
+    auto mapped = rule("sig(\"48 89\").map(Extract)");
+    check(resolve_field(mapped, bytes, callbacks).target() == 0x240, "final transform produces a field offset");
+    expect_error(resolve(mapped, bytes, callbacks), Status::OutOfRange, "Extract");
+    expect_error(resolve_field(rule("resolve(Field).map(Extract)"), bytes, callbacks), Status::OutOfRange, "source");
+    callbacks.transforms["Extract"] = [](Image, Candidate) { return Position{INT32_MAX} + 1; };
+    expect_error(resolve_field(mapped, bytes, callbacks), Status::OutOfRange, "Extract");
     bytes[62] = 0;
     expect_error(run("Simulation::Update(float)"), Status::Missing, "Simulation.win.bro:2");
 }

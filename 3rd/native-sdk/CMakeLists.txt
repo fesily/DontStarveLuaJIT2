@@ -63,7 +63,8 @@ endif()
 
 set(BROMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Broma" CACHE PATH "Broma source tree")
 add_subdirectory("${BROMA_DIR}" broma EXCLUDE_FROM_ALL)
-add_library(native_sdk_ir compiler/SdkIR.cpp compiler/BromaImport.cpp compiler/Bindings.cpp compiler/CppGenerator.cpp)
+add_library(native_sdk_ir compiler/SdkIR.cpp compiler/BromaImport.cpp compiler/Bindings.cpp compiler/CppGenerator.cpp
+    compiler/VTableBackend.cpp)
 target_include_directories(native_sdk_ir PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/compiler")
 target_link_libraries(native_sdk_ir PUBLIC native_sdk_types PRIVATE Broma)
 

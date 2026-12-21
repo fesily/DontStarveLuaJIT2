@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SdkIR.hpp"
+#include "VTableBackend.hpp"
 
 namespace native_sdk {
     enum class CallForm { Free,
@@ -39,7 +40,8 @@ namespace native_sdk {
         LinkNames (*mangle)(const std::string &, const std::string &, const NameOffsets &);
     };
 
-    CppHeaders generate_cpp(const Model &model, const TargetBackend *target = nullptr, const Product &product = {});
+    CppHeaders generate_cpp(const Model &model, const TargetBackend *target = nullptr, const Product &product = {},
+                            VTableBackend tables = {});
     CppHeaders generate_extension(const std::string &id, const std::string &triple, const std::string &header,
                                   const std::vector<ImportContract> &contracts);
 }// namespace native_sdk

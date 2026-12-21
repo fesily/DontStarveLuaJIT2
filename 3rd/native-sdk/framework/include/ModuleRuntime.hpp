@@ -15,7 +15,8 @@ namespace native_sdk::host {
         std::string detail;
     };
 
-    // Borrowed only for the duration of a backend call.
+    // The wrapper is borrowed for the call. FieldTarget storage in the immutable
+    // plan remains valid through shutdown; consumers must not outlive the runtime.
     class ApprovedModule final {
     public:
         ApprovedModule(const ApprovedModule &) = delete;
@@ -35,7 +36,7 @@ namespace native_sdk::host {
         std::function<void()> shutdown;
     };
 
-    enum class BindingCapability { Native, Provider, Host, Data };
+    enum class BindingCapability { Native, Provider, Host, Data, FieldOffset };
 
     struct ImageRange {
         std::size_t begin, end; // Half-open, relative to the image base.

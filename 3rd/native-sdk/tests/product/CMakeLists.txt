@@ -4,7 +4,7 @@ if(TARGET native_sdk_clang)
     set(options TRIPLE x86_64-pc-windows-msvc)
 endif()
 native_sdk_bindings(AtlasSDK PLATFORM win ${options}
-    DECLARATIONS ../Codegen.bro Data.bro BINDINGS ../Codegen.win.bro Data.win.bro)
+    DECLARATIONS ../Codegen.bro Data.bro Inheritance.bro BINDINGS ../Codegen.win.bro Data.win.bro Inheritance.win.bro)
 add_executable(sdk-product-test Product.cpp)
 target_link_libraries(sdk-product-test PRIVATE AtlasSDK native_sdk_runtime)
 if(TARGET native_sdk_clang)

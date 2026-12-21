@@ -93,6 +93,7 @@ builds/sdk-android/knowledge/dst-knowledge --types --clang-android64 \
 | --- | --- | --- |
 | 函数 | `.rela.plt` 的 `R_AARCH64_JUMP_SLOT` | `.got.plt` |
 | `global` / `vtable` | `.rela.dyn` 的 `R_AARCH64_GLOB_DAT` | `.got` |
+| `dynamic` 字段 | `.rela.dyn` 的 `R_AARCH64_GLOB_DAT` | `.got`，指向偏移值而非游戏对象 |
 
 两者都要求零加数，槽可写且不在 RELRO 页内；后端不修改页面权限。`global T* p` 绑定 `&p`，不读取指针值。虚表按声明指定的起点绑定，偏移由普通定位规则表达。允许纯数据模块没有 PLT。函数地址引用和 `-fno-plt` 产生的函数 `GLOB_DAT` 不受支持。
 
@@ -100,4 +101,4 @@ builds/sdk-android/knowledge/dst-knowledge --types --clang-android64 \
 
 `sdk-android-native-provider` 使用[真实 ARM64 测试模块](tests/NativeConsumer.cpp)和模拟驻留镜像，同时验证 `btRigidBody::setDamping` 与 `cCameraInfo::SetMaxDist` 的解析、计划、槽写入及拒绝路径。它不执行 ARM64 代码，也不代替游戏内调用验证。
 
-`fixture_console` 通过 SDK 导入 `cConsoleInput::vtable` 与 `g_bLuaIoOpenWriteSandboxed`。后者是 Android 2.3.1 的内部字节，使用相对虚表符号的版本专用偏移，升级游戏时须重新核对。更新契约后需同步重建 Guest Loader 和插件。
+`fixture_console` 使用 `engine-core.bro` 中的静态布局访问 `self->pNetworkManager`、`manager->pGame` 和 `game->nGameIndex`，不再包含反编译类型头。`cConsoleInput` 单继承 `cStreamInput`；`cGame` 从主基类 `cGameBase` 继承索引，次基类 `cGameEventListener` 对应 `cEventListener<cGameEvent>`，位于 `0xb8`。插件通过 SDK 导入 `cConsoleInput::vtable` 与 `g_bLuaIoOpenWriteSandboxed`。后者是 Android 2.3.1 的内部字节，使用相对虚表符号的版本专用偏移，升级游戏时须重新核对。更新静态布局后需同步重建 Guest Loader 和插件。独立的 `DataSDK` 夹具通过 `sim->count()` 验证动态偏移导入。

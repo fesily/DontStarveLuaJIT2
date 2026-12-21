@@ -69,10 +69,103 @@ int main(int argc, char **argv) try {
     extra.back().platform = "linux";
     check(build_model(input, extra).lookup(rule.target).rules.size() == 2, "independent platforms");
     auto parse = [](std::string_view s) { return parse_bindings(s, "test.bro", "win"); };
+    auto virtuals = import_broma(fixtures / "VTable.bro");
+    const auto logical = build_model(virtuals);
+    const auto &view = logical.vtables.at("DerivedView::vtable");
+    auto point = [&](std::string_view target, const std::string &expression, const std::string &key = "DerivedView::vtable") {
+        const auto source = parse("bind " + key + " = " + expression + ";").front();
+        check(describe(source) == expression, "vtable address annotation round trip");
+        return describe(vtable_backend(target).lower_address(logical.vtables.at(key), source));
+    };
+    const std::string raw = "symbol(\"table\")";
+    check(point("arm64-apple-macos11", raw) == raw + ".offset(16)" &&
+          point("android32", raw) == raw + ".offset(8)" &&
+          point("x86_64-pc-windows-msvc", raw) == raw, "ABI symbol to address point");
+    check(point("android64", raw + ".as_address_point()") == raw &&
+          point("android64", raw + ".offset(16)") == raw + ".offset(16)" &&
+          point("android64", raw + ".map(Read)") == raw + ".map(Read)" &&
+          point("android64", raw + ".where(Check)") == raw + ".where(Check).offset(16)" &&
+          point("linux", "resolve(Table)") == "resolve(Table)" &&
+          point("linux", "sig(\"AB CD\").map(Find).address_point()") == "sig(\"AB CD\").map(Find).offset(16)",
+          "only normalize ABI symbol results");
+    const std::string secondary = "DerivedView::vtable_as_Side";
+    rejects([&] { point("android64", raw, secondary); }, "secondary vtable");
+    rejects([&] { point("unknown", raw); }, "unknown vtable address ABI");
+    check(point("android64", raw + ".as_address_point()", secondary) == raw &&
+          point("android64", raw + ".offset(72)", secondary) == raw + ".offset(72)", "explicit secondary address");
+    rejects([&] { parse("bind F() = resolve(Table).address_point().offset(8);"); }, "test.bro:1");
+    check(view.slots.at(1).is_destructor && view.slots.at(2).name == "After", "logical destructor slot");
+    rejects([&] { generate_cpp(logical); }, "known target ABI");
+    const auto apple = vtable_backend("arm64-apple-macos11").lower(view);
+    const auto msvc = vtable_backend("x86_64-pc-windows-msvc").lower(view);
+    check(apple.at(1).width == 2 && apple.at(3).index == 5 && msvc.at(1).width == 1 && msvc.at(3).index == 4,
+          "destructor expansion preserves sparse logical slots");
+    for (auto &d: virtuals)
+        if (d.owner == "DerivedView" && d.name == "vtable") d.vtable->slots.emplace(3, view.slots.at(1));
+    rejects([&] { build_model(virtuals); }, "duplicate");
+    auto hierarchy = import_broma(fixtures / "product/Inheritance.bro");
+    const auto views = build_model(hierarchy);
+    check(views.vtables.at("Composite::vtable").slots.at(3).name == "Reset" &&
+          views.vtables.at("Composite::vtable_as_Secondary").subobject == "Secondary" &&
+          views.lookup("Root::vtable").signature.importable(), "flattened vtable views");
+    check(build_model(hierarchy, parse("bind Root::vtable = resolve(Table);")).lookup("Root::vtable").rules.contains("win"),
+          "inherited layout can also bind independently");
+    auto change_view = [&](const std::string &key, auto edit) {
+        auto copy = hierarchy;
+        for (auto &d: copy)
+            if (d.vtable && symbol_key(d) == key) edit(*d.vtable);
+        return build_model(copy);
+    };
+    rejects([&] { change_view("Primary::vtable", [](auto &v) { v.parent = "Absent"; }); }, "missing vtable");
+    rejects([&] { change_view("Root::vtable", [](auto &v) { v.parent = "Composite"; }); }, "cyclic vtable");
+    rejects([&] { change_view("Root::vtable", [](auto &v) { v.slots.clear(); }); }, "opaque vtable");
+    rejects([&] { change_view("Composite::vtable", [](auto &v) { v.slots.at(2).is_const = false; }); }, "incompatible");
+    rejects([&] { change_view("Composite::vtable", [](auto &v) { v.slots.at(5).name = "Reset"; }); }, "duplicate");
+    const auto sparse = change_view("Composite::vtable_as_Secondary", [](auto &v) {
+        v.parent.clear();
+        v.slots.emplace(17, VTableSlot{"Sparse", "void", {}, false});
+    });
+    check(sparse.vtables.at("Composite::vtable_as_Secondary").slots.size() == 1, "independent secondary layout");
+    auto derive = [&](std::string_view rules) { return generate_cpp(build_model(hierarchy, parse(rules))); };
+    rejects([&] { derive(""); }, "missing secondary base");
+    rejects([&] { derive("layout Composite { base(Root) = 8; }"); }, "not a direct base");
+    rejects([&] { derive("layout Composite { base(Primary) = 4; }"); }, "invalid base offset");
+    rejects([&] { derive("layout Composite { base(Secondary) = 4; base(Secondary) = 8; }"); }, "duplicate base");
+    rejects([&] { derive("layout Secondary { index = 0; } layout Composite { base(Secondary) = 5; }"); }, "misaligned base");
+    rejects([&] { derive("layout Root { id = 8; } layout Composite { base(Secondary) = 4; }"); }, "overlapping base");
+    rejects([&] { derive("layout Composite { base(Secondary) = 8; value = 8; }"); }, "overlapping field");
+    check(derive("layout Composite { base(Secondary) = 8; }").declarations !=
+          derive("layout Composite { base(Secondary) = 16; }").declarations, "secondary offset is part of ABI");
+    for (auto &d: hierarchy)
+        if (d.kind == Kind::Record && d.name == "Root") d.bases = {{"Primary", {}}};
+    rejects([&] { derive("layout Composite { base(Secondary) = 8; }"); }, "recursive");
     auto globals = import_broma(fixtures / "product/Data.bro");
+    rejects([&] { build_model(globals, parse("bind current = resolve(Table).address_point();")); }, "vtable locator");
+    auto generated_rule = [&](const std::string &suffix) {
+        return generate_cpp(build_model(globals, parse_bindings(
+            "bind Simulation::vtable = symbol(\"table\")" + suffix + "; bind current = symbol(\"table\");",
+            "test.bro", "android64")));
+    };
+    const auto automatic = generated_rule("");
+    const auto explicit_point = generated_rule(".as_address_point()");
+    check(automatic.bindings == generated_rule(".offset(16)").bindings &&
+          automatic.bindings != explicit_point.bindings && explicit_point.bindings.find("Offset{") == std::string::npos &&
+          automatic.declarations == explicit_point.declarations && automatic.imports == explicit_point.imports,
+          "normalize only vtable rules without changing the contract");
     auto data = build_model(globals, import_bindings(fixtures / "product/Data.win.bro", "win"));
     check(data.lookup("Tick()").sources.front().line == 9, "mixed declaration line numbers");
     check(data.lookup("current").signature.type == "Simulation*", "global pointer");
+    check(data.lookup("FieldView::owner").signature.dynamic_field, "dynamic member");
+    rejects([&] { build_model(globals, parse("layout FieldView { owner = 4; }")); }, "static field");
+    rejects([&] { build_model(globals, parse("bind FieldView::owner = symbol(\"owner\");")); }, "final map");
+    rejects([&] { build_model(globals, parse("bind current = offset(8);")); }, "dynamic field");
+    rejects([&] { parse("layout FieldView { serial = -1; }"); }, "negative field");
+    rejects([&] { generate_cpp(build_model(globals, parse("layout FieldView { serial = 2; }"))); }, "misaligned");
+    rejects([&] { generate_cpp(build_model(globals, parse("layout FieldView { samples = 0; serial = 4; }"))); }, "overlapping");
+    const auto fixed = generate_cpp(build_model(globals, parse("bind FieldView::owner = offset(8);")));
+    const auto resolved = generate_cpp(build_model(globals, parse("bind FieldView::owner = resolve(Owner);")));
+    check(fixed.declarations == resolved.declarations && fixed.imports == resolved.imports &&
+          fixed.bindings != resolved.bindings, "dynamic binding knowledge is outside the ABI");
     check(describe(data.lookup("Simulation::vtable").rules.at("win")) == "symbol(\"table\").offset(16)", "data locator");
     rejects([&] { build_model(globals, parse("bind current = custom();")); }, "typed adapter");
     rejects([&] { build_model(input, parse("bind Simulation::mCount = resolve(F);")); }, "not a data symbol");
@@ -150,6 +243,9 @@ int main(int argc, char **argv) try {
     b.binds["win"] = 9;
     check(build_model({a, b}).conflicts.size() == 1, "binding conflict alone");
     const auto classes = build_model(import_broma(upstream / "class.bro"));
+    const auto &bases = classes.lookup("Derive").sources.front().bases;
+    check(bases.size() == 2 && bases.front().name == "Test" && bases.front().applies("win") &&
+          !bases.front().applies("android64") && bases.back().applies("android64"), "platform-specific bases");
     const auto &binds = classes.lookup("Test::bound_implicit_inline").bindings;
     check(!binds.contains("m1") && !binds.contains("imac") && binds.at("win") == -2 && binds.at("ios") == 0x5467,
           "default vs inline");

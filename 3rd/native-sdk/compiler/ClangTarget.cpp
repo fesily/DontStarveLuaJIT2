@@ -21,9 +21,11 @@ namespace native_sdk {
         std::unique_ptr<void, decltype(&clang_disposeIndex)> index(clang_createIndex(0, 0), clang_disposeIndex);
         if (!index) throw std::runtime_error("cannot initialize libclang");
         CXUnsavedFile source{filename, header.data(), static_cast<unsigned long>(header.size())};
-        const char *args[]{"-x", "c++-header", "-std=c++20", "-target", triple.c_str(), "-resource-dir", DST_CLANG_RESOURCES};
+        std::vector<const char *> args{"-x", "c++-header", "-std=c++20", "-target", triple.c_str(), "-resource-dir", DST_CLANG_RESOURCES};
+        if (triple.find("android") != std::string::npos)
+            args.insert(args.end(), {"-ffreestanding", "-nostdinc++"});
         std::unique_ptr<CXTranslationUnitImpl, decltype(&clang_disposeTranslationUnit)> unit(
-                clang_parseTranslationUnit(index.get(), source.Filename, args, std::size(args), &source, 1, 0),
+                clang_parseTranslationUnit(index.get(), source.Filename, args.data(), args.size(), &source, 1, 0),
                 clang_disposeTranslationUnit);
         if (!unit) throw std::runtime_error("cannot parse SDK for target " + triple);
         for (unsigned i = 0; i < clang_getNumDiagnostics(unit.get()); ++i) {
