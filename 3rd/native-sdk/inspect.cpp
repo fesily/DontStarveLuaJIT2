@@ -25,13 +25,21 @@ namespace {
 
     void print_symbol(const std::string &key, const Symbol &symbol) {
         const auto &sig = symbol.signature;
+        if (sig.kind == Kind::Alias) std::cout << "using ";
         if (sig.kind == Kind::Record) std::cout << "class ";
-        if (sig.kind == Kind::Global) std::cout << "global ";
+        if (sig.kind == Kind::Value) std::cout << "value ";
+        if (sig.kind == Kind::Enum) std::cout << "enum class ";
+        if (sig.address_only) std::cout << (sig.kind == Kind::Function ? "address function " : "address data ");
+        else if (sig.kind == Kind::Global && !sig.is_static) std::cout << "global ";
         if (sig.dynamic_field) std::cout << "dynamic ";
         if (sig.is_static) std::cout << "static ";
         if (sig.is_virtual) std::cout << "virtual ";
-        if (sig.kind != Kind::Record && !sig.type.empty()) std::cout << sig.type << ' ';
+        if (sig.kind != Kind::Record && sig.kind != Kind::Alias && sig.kind != Kind::Value &&
+            sig.kind != Kind::Enum && !sig.type.empty()) std::cout << sig.type << ' ';
         std::cout << key;
+        if (sig.kind == Kind::Enum) std::cout << " : " << sig.type;
+        if (sig.kind == Kind::Alias) std::cout << " = " << alias_spelling(sig);
+        if (sig.address_only) std::cout << " as " << symbol.sources.front().address_alias;
         bool first = true;
         for (const auto &base: symbol.sources.front().bases) {
             std::cout << (first ? " : " : ", ");
@@ -40,10 +48,14 @@ namespace {
             first = false;
         }
         if (sig.array_count) std::cout << '[' << sig.array_count << ']';
-        if (sig.kind != Kind::Record && sig.kind != Kind::Field && (symbol.rules.empty() || !symbol.bindings.empty()))
+        if (symbol.abi_entries.empty() && sig.kind != Kind::Alias && sig.kind != Kind::Record && sig.kind != Kind::Field &&
+            sig.kind != Kind::Value && sig.kind != Kind::Enum &&
+            (symbol.rules.empty() || !symbol.bindings.empty()))
             print_bindings(symbol.bindings);
         std::cout << '\n';
         for (const auto &d: symbol.sources) std::cout << "  " << d.source << ':' << d.line << '\n';
+        for (const auto &[name, number]: symbol.sources.front().enumerators) std::cout << "  " << name << " = " << number << '\n';
+        for (const auto &[variant, entry]: symbol.abi_entries) std::cout << "  entry " << entry << '\n';
         for (const auto &[platform, rule]: symbol.rules)
             std::cout << "  " << platform << " = " << describe(rule) << "  " << rule.source << ':' << rule.line << '\n';
     }
@@ -157,6 +169,15 @@ int main(int argc, char **argv) try {
     for (const auto &[key, symbol]: model.symbols) {
         if (!query.empty() && key != query && selected != &symbol) continue;
         print_symbol(key, symbol);
+        if (auto it = model.value_constraints.find(key); it != model.value_constraints.end())
+            for (const auto &[platform, rules]: it->second)
+                for (const auto &[name, rule]: rules)
+                    std::cout << "  " << platform << " " << name << " = " << std::get<StaticFieldOffset>(rule.implementation).value << '\n';
+        if (!query.empty() && symbol.signature.kind == Kind::Value)
+            for (const auto &name: symbol.sources.front().members) {
+                const auto field = key + "::" + name;
+                print_symbol(field, model.lookup(field));
+            }
         if (auto it = model.base_offsets.find(key); it != model.base_offsets.end())
             for (const auto &[platform, rules]: it->second)
                 for (const auto &[base, rule]: rules)

@@ -5,6 +5,35 @@
 extern "C" int _fltused = 0;
 #endif
 
+#ifdef TEST_DATA_IMPORTS
+int scoped(dst::RakNet::RakString &s, dst::QueryPred &query, dst::ShaderConstantSet &set,
+           dst::ShaderConstantSet::DataVecInfo &info) {
+    auto &other = *dst::RakNet::GetString();
+    s = other;
+    set.SetData(info);
+    query.Inspect(info);
+    dst::ReadInfo(info);
+    return s[0] + (s == other) + query(nullptr) + query(1) + int(set.GetColour().r);
+}
+
+void values(dst::ColourPair &pair, dst::UnknownMode mode) {
+    pair.colours[0] = dst::Tint({1, 0, 0, 1}, dst::Mode::Loop);
+    pair = dst::Blend(pair, mode);
+}
+
+extern "C" const void *raw_address(bool code) {
+    return code ? dst::address_of(dst::symbols::OtherThunk) : dst::address_of(dst::symbols::className);
+}
+extern "C" const char *instances(dst::cLuaNetworkVariableType<int> *var, dst::lua_State *state,
+                                 dst::PairView<dst::cSpatialHash<dst::cEntity>, int> *view) {
+    var->set(state);
+    dst::lua_pushcclosure(state, &dst::Lunar<dst::AnimStateLuaProxy>::thunk, 0);
+    view->index() = dst::Lunar<dst::AnimStateLuaProxy>::thunk(state);
+    view->current->RemoveItem(nullptr);
+    return dst::AnimStateLuaProxy::className;
+}
+#endif
+
 extern "C" void probe(dst::Controller &controller, dst::Simulation &sim) {
 #ifdef TEST_DATA_IMPORTS
     dst::Tick();

@@ -1,0 +1,19 @@
+#pragma once
+
+#include <tao/pegtl.hpp>
+
+namespace broma {
+    using namespace tao::pegtl;
+    struct operator_name : seq<TAO_PEGTL_STRING("operator"),
+        sor<TAO_PEGTL_STRING("()"), TAO_PEGTL_STRING("[]"), TAO_PEGTL_STRING("<=>"),
+            TAO_PEGTL_STRING("<<="), TAO_PEGTL_STRING(">>="), TAO_PEGTL_STRING("->*"),
+            seq<one<'=', '!', '<', '>', '+', '-', '*', '/', '%', '^', '&', '|'>, one<'='>>,
+            TAO_PEGTL_STRING("++"), TAO_PEGTL_STRING("--"), TAO_PEGTL_STRING("->"),
+            TAO_PEGTL_STRING("<<"), TAO_PEGTL_STRING(">>"), TAO_PEGTL_STRING("&&"), TAO_PEGTL_STRING("||"),
+            one<'=', '!', '<', '>', '+', '-', '*', '/', '%', '^', '&', '|', '~', ','>>> {};
+    struct member_name : sor<operator_name, ascii::identifier> {};
+    struct namespace_name : list<ascii::identifier, TAO_PEGTL_STRING("::")> {};
+    template<class Item, class Space>
+    struct namespace_block : if_must<TAO_PEGTL_KEYWORD("namespace"), Space, namespace_name, Space,
+                                     one<'{'>, Space, until<one<'}'>, Item, Space>> {};
+}

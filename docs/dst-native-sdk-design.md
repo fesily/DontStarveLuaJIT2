@@ -202,7 +202,7 @@ Broma 只需识别声明、绑定目标、操作名、字面量、符号引用�
 
 | 现有依据 | 约束与设计影响 |
 | --- | --- |
-| [Broma AST](../3rd/Broma/include/ast.hpp#L162)、[绑定语法](../3rd/Broma/src/bind.hpp#L14)、[函数归一化](../3rd/Broma/src/function.hpp#L48) | `PlatformNumber` 也用于 padding；`field_id` 按顺序分配。函数表达式应独立扩展，不能直接替换所有数字或持久化解析序号。 |
+| [Broma AST](../3rd/native-sdk/compiler/broma/include/ast.hpp#L162)、[绑定语法](../3rd/native-sdk/compiler/broma/src/bind.hpp#L14)、[函数归一化](../3rd/native-sdk/compiler/broma/src/function.hpp#L48) | `PlatformNumber` 也用于 padding；`field_id` 按顺序分配。函数表达式应独立扩展，不能直接替换所有数字或持久化解析序号。 |
 | [ProviderDesc](../src/SignatureProvider/ProviderDesc.hpp#L89)、[扫描入口](../src/SignatureProvider/SignatureScan.cpp#L523) | 当前适用性检查要求存在首个 pattern。无模式 `resolve(F)` 需要独立适配路径，不能用空模式冒充普通条目。 |
 | [命中策略](../src/DontStarveInjector/core/SignatureProvider.hpp#L82)、[扫描选择](../src/SignatureProvider/SignatureScan.cpp#L340)、[Hook 消费端](../src/DontStarveInjector/core/SignatureResolveApi.hpp#L44) | `Unique` 检查原始命中，`FilteredLowest` 取首个通过者，Hook 还要求原始命中为一。最终目标唯一是新契约，需单独验证扫描、报告、缓存和消费端，不能静默改变旧策略。 |
 | [缓存记录](../src/DontStarveInjector/core/SignatureProvider.hpp#L148)、[离线检查](../src/SignatureProvider/SignatureRunner.cpp#L54) | 现有缓存围绕模式和目标 RVA。动态调用策略及字段布局不能直接套用该格式。 |

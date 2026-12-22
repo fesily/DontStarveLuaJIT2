@@ -64,7 +64,7 @@ if(NOT DST_SDK_BUILD_TOOLS)
     return()
 endif()
 
-set(BROMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Broma" CACHE PATH "Broma source tree")
+set(BROMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/compiler/broma")
 add_subdirectory("${BROMA_DIR}" broma EXCLUDE_FROM_ALL)
 add_library(native_sdk_ir compiler/SdkIR.cpp compiler/BromaImport.cpp compiler/Bindings.cpp compiler/CppGenerator.cpp
     compiler/VTableBackend.cpp)
