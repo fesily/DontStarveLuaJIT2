@@ -301,7 +301,7 @@ namespace native_sdk {
             }
             if (it == model.symbols.end()) {
                 const auto reason = model.conflicts.contains(rule.target) ? "conflicting declarations: " :
-                                    rule.target.find('(') != std::string::npos ? "unknown function: " : "unknown data symbol: ";
+                                    rule.target.ends_with(')') || rule.target.ends_with(") const") ? "unknown function: " : "unknown data symbol: ";
                 throw std::runtime_error(location + reason + rule.target);
             }
             auto &logical = it->second;
@@ -363,7 +363,7 @@ namespace native_sdk {
                 }
             } else if (std::holds_alternative<Offset>(rule.implementation))
                 throw std::runtime_error(location + "offset() requires a dynamic field: " + rule.target);
-            else if (rule.target.find('(') == std::string::npos && symbol.signature.kind != Kind::Global && !symbol.signature.address_only)
+            else if (kind != Kind::Function && kind != Kind::Global && !symbol.signature.address_only)
                 throw std::runtime_error(location + "not a data symbol: " + rule.target);
             if (std::holds_alternative<CustomImplementation>(rule.implementation) && !symbol.signature.supports_adapter())
                 throw std::runtime_error(location + "custom() requires a typed adapter: " + rule.target);

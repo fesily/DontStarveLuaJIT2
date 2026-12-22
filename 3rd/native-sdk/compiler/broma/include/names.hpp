@@ -4,6 +4,14 @@
 
 namespace broma {
     using namespace tao::pegtl;
+    struct instance;
+    // Balance delimiters without interpreting casts, calls or non-type arguments.
+    struct group;
+    struct atom : sor<instance, group, ascii::alnum, ascii::space, one<'_', ':', '*', '&', '-', '+', '/', '%', '|', '^', '~', '!', '.', '?'>> {};
+    struct group : seq<one<'('>, star<sor<atom, one<','>>>, one<')'>> {};
+    struct argument : plus<atom> {};
+    struct instance : seq<one<'<'>, list<argument, one<','>>, one<'>'>> {};
+    struct record_name : seq<ascii::identifier, opt<instance>> {};
     struct operator_name : seq<TAO_PEGTL_STRING("operator"),
         sor<TAO_PEGTL_STRING("()"), TAO_PEGTL_STRING("[]"), TAO_PEGTL_STRING("<=>"),
             TAO_PEGTL_STRING("<<="), TAO_PEGTL_STRING(">>="), TAO_PEGTL_STRING("->*"),

@@ -27,27 +27,6 @@ namespace native_sdk {
             return known.contains(base) || (base.starts_with("std::") && base.ends_with("_t") && known.contains(base.substr(5)));
         }
 
-        // Split only the outer template-id. Each argument is itself a Broma type.
-        std::vector<Type> template_arguments(const std::string &name) {
-            auto start = name.find('<');
-            if (start == name.npos) return {};
-            int depth = 0;
-            std::vector<Type> args;
-            ++start;
-            for (auto i = start; i < name.size(); ++i) {
-                if (name[i] == '<') ++depth;
-                if (depth == 0 && (name[i] == ',' || name[i] == '>')) {
-                    auto arg = parse_type(std::string_view(name).substr(start, i - start));
-                    if (arg.base.empty() || (name[i] == '>' && i + 1 != name.size())) break;
-                    args.push_back(std::move(arg));
-                    if (name[i] == '>') return args;
-                    start = i + 1;
-                }
-                if (name[i] == '>') --depth;
-            }
-            throw std::runtime_error("invalid template instance: " + name);
-        }
-
         void prototype(std::ostream &out, const Declaration &d, const ImportContract &contract, NameOffsets *offsets) {
             const auto &sig = contract.signature;
             if (d.name.starts_with("operator") && sig.kind == Kind::Function) {
@@ -142,27 +121,14 @@ namespace native_sdk {
             out << "}}}},\n";
         }
 
-        // Game class names may also exist in native_sdk (e.g. Image).
-        std::string qualified_type(Type type, const std::string &ns) {
-            auto args = template_arguments(type.base);
-            if (!args.empty()) {
-                type.base.resize(type.base.find('<'));
-                type.base += '<';
-                for (const auto &arg: args) type.base += qualified_type(arg, ns) + ",";
-                type.base.back() = '>';
-            }
-            if (!known_type(type.base)) type.base = "::" + ns + "::" + type.base;
-            return type.spelling();
-        }
-
-        void adapter(std::ostream &out, const Model &model, const std::string &key, const Symbol &symbol, const std::string &ns) {
+        void adapter(std::ostream &out, const Model &model, const std::string &key, const Symbol &symbol, const auto &qualified_type) {
             const auto &sig = symbol.signature;
             if (!sig.supports_adapter()) return;
             const auto &owner = symbol.sources.front().owner;
-            auto qualify = [&](const std::string &type) { return qualified_type(model.types.at(type), ns); };
+            auto qualify = [&](const std::string &type) { return qualified_type(model.types.at(type)); };
             out << "template<> struct Adapter<" << literal(key) << "> { using Pointer = " << qualify(sig.type) << " (*)(";
             bool comma = !owner.empty() && !sig.is_static;
-            if (comma) out << qualified_type(parse_type(owner), ns) << (sig.is_const ? " const*" : "*");
+            if (comma) out << qualified_type(parse_type(owner)) << (sig.is_const ? " const*" : "*");
             for (const auto &param: sig.parameters) {
                 if (comma) out << ", ";
                 out << qualify(param);
@@ -174,13 +140,24 @@ namespace native_sdk {
         std::string metadata(const Model &model,
                              const std::vector<ImportContract> &contracts, const std::string &id,
                              const std::string &product_namespace = {}, VTableBackend tables = {}) {
-            std::ostringstream out;
-            out << banner;
-            if (id.empty()) out << "#include \"DstSdk.hpp\"\n";
-            out << "#include \"BindingRuntime.hpp\"\n\n";
+            std::ostringstream preamble, out;
+            preamble << banner;
+            if (id.empty()) preamble << "#include \"DstSdk.hpp\"\n";
+            preamble << "#include \"BindingRuntime.hpp\"\n\n";
+            // Resolve the entire template-id in the SDK namespace, including any expressions.
+            std::map<std::string, std::string> instances;
+            auto qualified_type = [&](Type type) {
+                if (type.base.find('<') != type.base.npos) {
+                    auto [it, added] = instances.try_emplace(type.base, "sdk_instance_" + std::to_string(instances.size()));
+                    if (added) preamble << "namespace " << product_namespace << " { using " << it->second << " = " << type.base << "; }\n";
+                    type.base = it->second;
+                }
+                if (!known_type(type.base)) type.base = "::" + product_namespace + "::" + type.base;
+                return type.spelling();
+            };
             if (id.empty()) {
                 out << "namespace native_sdk {\n";
-                for (const auto &[key, symbol]: model.symbols) adapter(out, model, key, symbol, product_namespace);
+                for (const auto &[key, symbol]: model.symbols) adapter(out, model, key, symbol, qualified_type);
                 out << "} // namespace native_sdk\n\n";
             }
             const auto ns = id.empty() ? "native_sdk::generated" : "native_sdk::generated::" + id;
@@ -241,7 +218,7 @@ inline const BindingTable& symbols() {
                     out << ", " << literal(contract->link_name);
                     if (s.dynamic_field) {
                         const auto &d = symbol.sources.front();
-                        const auto alias = qualified_type(parse_type(d.owner), product_namespace) + "::sdk_type_" + d.name;
+                        const auto alias = qualified_type(parse_type(d.owner)) + "::sdk_type_" + d.name;
                         out << ", {}, false, sizeof(" << alias << "), alignof(" << alias << ")";
                     }
                     if (s.kind == Kind::Global) {
@@ -252,7 +229,7 @@ inline const BindingTable& symbols() {
                             out << ", {}, false, 1, alignof(void*)";
                         } else {
                             const auto data = d.owner.empty() ? "::" + product_namespace + "::" + key
-                                : qualified_type(parse_type(d.owner), product_namespace) + "::" + d.name;
+                                : qualified_type(parse_type(d.owner)) + "::" + d.name;
                             out << ", {}, false, sizeof(" << data << "), alignof(decltype(" << data << "))";
                         }
                     }
@@ -270,7 +247,7 @@ inline const BindingTable& symbols() {
                 out << "}}, {}, {}, " << literal(contract->link_name) << ", {}, true}},\n";
             }
             out << "    };\n    return table;\n}\n} // namespace " << ns << "\n";
-            return out.str();
+            return preamble.str() + out.str();
         }
     }// namespace
 
@@ -356,7 +333,8 @@ inline const BindingTable& symbols() {
         return headers;
     }
 
-    CppHeaders generate_cpp(const Model &model, const TargetBackend *target, const Product &product, VTableBackend tables) {
+    CppHeaders generate_cpp(const Model &model, const TargetBackend *target, const Product &product, VTableBackend tables,
+                            const CppDeclarations &manual) {
         identifier(product.name);
         identifier(product.ns);
         if (product.name.size() > 63 || product.name.front() == '_' || product.ns == "std" || product.ns == "native_sdk" ||
@@ -458,20 +436,38 @@ inline const BindingTable& symbols() {
                 return;
             }
             const auto id = base.substr(0, base.find('<'));
-            identifier(local(id));
-            if (id != base) {
-                tao::pegtl::memory_input input(base, "template instance");
-                if (!tao::pegtl::parse<tao::pegtl::seq<names::qualified_record, tao::pegtl::eof>>(input))
-                    throw std::runtime_error("invalid template instance: " + base);
+            if (manual.index) {
+                const bool is_template = id != base;
+                if ((is_template ? manual.index->templates : manual.index->types).contains(id)) return;
+                if ((is_template ? manual.index->types : manual.index->templates).contains(id))
+                    throw std::runtime_error("conflicting manual declaration: " + id);
             }
-            auto args = template_arguments(base);
-            if (args.empty()) {
+            identifier(local(id));
+            if (id == base) {
                 forward.insert(id);
                 return;
             }
-            auto [it, added] = templates.emplace(id, args.size());
-            if (!added && it->second != args.size()) throw std::runtime_error("inconsistent template arity: " + id);
-            for (const auto &arg: args) self(self, arg.base);
+            tao::pegtl::memory_input input(base, "template instance");
+            if (!tao::pegtl::parse<tao::pegtl::seq<names::qualified_record, tao::pegtl::eof>>(input))
+                throw std::runtime_error("invalid template instance: " + base);
+            if (!manual.source.empty() && !manual.index) return;
+            // The default C++ convenience path assumes only type parameters.
+            std::size_t arity = 0, start = id.size() + 1;
+            int depth = 0;
+            for (auto i = start; i < base.size(); ++i) {
+                if (base[i] == '<') ++depth;
+                if (!depth && (base[i] == ',' || base[i] == '>')) {
+                    auto arg = std::string_view(base).substr(start, i - start);
+                    if (arg.empty() || arg == "true" || arg == "false" || (!std::isalpha(static_cast<unsigned char>(arg.front())) && arg.front() != '_'))
+                        throw std::runtime_error("provide --cpp-declarations for " + base);
+                    self(self, parse_type(arg).base);
+                    ++arity;
+                    start = i + 1;
+                }
+                if (base[i] == '>') --depth;
+            }
+            auto [it, added] = templates.emplace(id, arity);
+            if (!added && it->second != arity) throw std::runtime_error("inconsistent template arity: " + id);
         };
         for (const auto &[name, alias]: aliases) declare(declare, name);
         std::ostringstream enum_defs;
@@ -620,10 +616,9 @@ inline const BindingTable& symbols() {
         for (const auto &[name, decl]: values) emit_value(emit_value, name);
         std::set<std::string> table_types;
         for (const auto &[key, view]: model.vtables) {
-            identifier(view.owner);
-            identifier(view.subobject);
-            forward.insert(view.owner);
-            forward.insert(view.subobject);
+            declare(declare, view.owner);
+            declare(declare, view.subobject);
+            if (view.type.find('<') != view.type.npos) declare(declare, view.type);
             if (model.symbols.contains(view.type) || !table_types.insert(view.type).second)
                 throw std::runtime_error("vtable type collision: " + view.type);
             for (const auto &[index, slot]: view.slots) {
@@ -720,6 +715,7 @@ namespace )" << product.ns << " {\n";
             out << "> class " << id << ";\n";
             close_namespace(out, name, id);
         }
+        if (!manual.source.empty()) out << manual.source << '\n';
         out << alias_declarations.str();
         for (const auto &[name, functions]: methods)
             if (name.find('<') != name.npos) {
@@ -731,9 +727,11 @@ namespace )" << product.ns << " {\n";
         if (!tables.lower && target) tables = vtable_backend(target->triple);
         const auto layout_backend = tables.lower ? tables : vtable_backend(layout_platform);
         for (const auto &[key, view]: model.vtables) {
-            out << "struct " << view.type;
+            const bool specialized = view.type.find('<') != view.type.npos;
+            out << (specialized ? "template<> class " : "struct ") << view.type;
             if (!view.slots.empty()) {
                 out << " {\n";
+                if (specialized) out << "public:\n";
                 std::size_t next = 0;
                 for (const auto &[index, width, slot]: layout_backend.lower(view)) {
                     if (index < next || !width || (!slot.is_destructor && width != 1))

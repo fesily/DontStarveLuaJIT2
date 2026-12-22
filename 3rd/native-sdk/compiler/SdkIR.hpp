@@ -77,7 +77,7 @@ namespace native_sdk {
                            LValueReference,
                            RValueReference };
 
-    // Inner to outer. Template arguments remain opaque in v1.
+    // Inner to outer.
     struct Type {
         std::string base;
         bool base_const = false;

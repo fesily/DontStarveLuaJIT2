@@ -19,3 +19,23 @@ vtable Simulation {
 void Tick();
 address function Lunar<Proxy>::thunk;
 address data Proxy::className;
+
+class Partial<(unsigned char)3> {
+    static const char* className;
+    ~Partial();
+}
+class Partial<(unsigned char)6> {
+    static const char* className;
+    ~Partial();
+}
+class Lunar<Partial<(unsigned char)3>> { static int thunk(lua_State*); }
+class Lunar<Partial<(unsigned char)6>> { static int thunk(lua_State*); }
+vtable Partial<(unsigned char)3>;
+vtable Variable<bool> {
+    [7] int set_local(lua_State*);
+    [8] int set(lua_State*);
+}
+vtable Variable<int>;
+class Map<RakNet::Replica3*, int, &DataStructures::compare<RakNet::Replica3*>> {
+    int count() const;
+}

@@ -5,6 +5,26 @@ NATIVE_SDK_DESCRIBE("example.android.data", "1.0.0", AUTOMATIC);
 static_assert(__builtin_offsetof(fixture::SimulationVTable, Update) == 2 * sizeof(void *));
 
 #ifdef FIXTURE_mixed
+using Key = fixture::RakNet::Replica3 *;
+using ReplicaMap = fixture::Map<Key, int, &fixture::DataStructures::compare<Key>>;
+extern "C" int map_count(const ReplicaMap *map) { return map->count(); }
+
+using BoolTable = fixture::VariableVTable<bool>;
+static_assert(__builtin_offsetof(BoolTable, set_local) == 0x38);
+static_assert(__builtin_offsetof(BoolTable, set) == 0x40);
+extern "C" int set_local(fixture::Variable<bool> *self, fixture::lua_State *state) {
+    return fixture::Variable<bool>::vtable.set_local(self, state);
+}
+extern "C" const void *int_table() { return &fixture::Variable<int>::vtable; }
+extern "C" const void *partial_table() { return &fixture::Partial<3>::vtable; }
+extern "C" const char *name3() { return fixture::Partial<3>::className; }
+extern "C" const char *name6() { return fixture::Partial<6>::className; }
+extern "C" const void *delete3() { return fixture::address_of(fixture::symbols::Partial3_D0); }
+extern "C" const void *delete6() { return fixture::address_of(fixture::symbols::Partial6_D0); }
+extern "C" int thunks(fixture::lua_State *state) {
+    return fixture::Lunar<fixture::Partial<3>>::thunk(state) + fixture::Lunar<fixture::Partial<6>>::thunk(state);
+}
+
 extern "C" void tint(fixture::Simulation *sim, fixture::Colour *out) {
     *out = sim->Tint({1.f, 0.f, 0.f, 1.f}, fixture::Mode::Highlight);
 }

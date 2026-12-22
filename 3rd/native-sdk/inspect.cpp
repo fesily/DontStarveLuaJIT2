@@ -65,10 +65,10 @@ int main(int argc, char **argv) try {
     std::string query, triple, extension;
     Product product;
     bool has_product = false;
-    std::filesystem::path extension_header;
+    std::filesystem::path extension_header, declaration_header;
     std::filesystem::path output;
     constexpr auto usage = "Usage: native-sdk --extension NAMESPACE FILE.hpp --target TRIPLE --emit-cpp DIR | "
-                           "native-sdk [--lookup NAME_OR_KEY | --emit-cpp DIR [--target TRIPLE] [--product NAME NS ABI]] "
+                           "native-sdk [--lookup NAME_OR_KEY | --emit-cpp DIR [--target TRIPLE] [--product NAME NS ABI] [--cpp-declarations FILE.hpp]] "
                            "[--bind PLATFORM RULES.bro]... FILE.bro ...";
     std::vector<Declaration> input;
     std::vector<BindingRule> rules;
@@ -80,6 +80,9 @@ int main(int argc, char **argv) try {
             extension = argv[++i];
             extension_header = argv[++i];
             if (extension.empty() || extension_header.empty()) throw std::runtime_error(usage);
+        } else if (arg == "--cpp-declarations" && i + 1 < argc && declaration_header.empty()) {
+            declaration_header = argv[++i];
+            if (declaration_header.empty()) throw std::runtime_error(usage);
         } else if (arg == "--product" && i + 3 < argc && !has_product) {
             product = {argv[i + 1], argv[i + 2], argv[i + 3]};
             has_product = true;
@@ -105,7 +108,7 @@ int main(int argc, char **argv) try {
         }
     }
     if (!triple.empty() && output.empty()) throw std::runtime_error(usage);
-    if (has_product && (output.empty() || !extension.empty())) throw std::runtime_error(usage);
+    if ((has_product || !declaration_header.empty()) && (output.empty() || !extension.empty())) throw std::runtime_error(usage);
     if (!extension.empty() && (triple.empty() || declarations || !rules.empty() || !query.empty()))
         throw std::runtime_error(usage);
     if (extension.empty() && !declarations) throw std::runtime_error(usage);
@@ -119,11 +122,19 @@ int main(int argc, char **argv) try {
         }
     }
     if (!output.empty()) {
+        CppDeclarations manual;
+        if (!declaration_header.empty()) {
+            std::ifstream file(declaration_header, std::ios::binary);
+            if (!file) throw std::runtime_error("cannot read " + declaration_header.string());
+            manual.source.assign(std::istreambuf_iterator<char>(file), {});
+            if (manual.source.empty()) throw std::runtime_error("empty declaration header: " + declaration_header.string());
+        }
         const auto tables = triple.empty() && platforms.size() == 1 ? vtable_backend(*platforms.begin()) : VTableBackend{};
 #ifdef DST_SDK_CLANG
         const TargetBackend target{triple, clang_link_names};
         const auto headers = [&] {
-            if (extension.empty()) return generate_cpp(model, triple.empty() ? nullptr : &target, product, tables);
+            if (!manual.source.empty() && !triple.empty()) manual.index = clang_declaration_index(triple, product, manual.source);
+            if (extension.empty()) return generate_cpp(model, triple.empty() ? nullptr : &target, product, tables, manual);
             std::ifstream input(extension_header, std::ios::binary);
             if (!input) throw std::runtime_error("cannot read " + extension_header.string());
             const std::string source{std::istreambuf_iterator<char>(input), {}};
@@ -131,7 +142,7 @@ int main(int argc, char **argv) try {
         }();
 #else
         if (!triple.empty()) throw std::runtime_error("--target requires DST_SDK_CLANG_ROOT");
-        const auto headers = generate_cpp(model, nullptr, product, tables);
+        const auto headers = generate_cpp(model, nullptr, product, tables, manual);
 #endif
         std::filesystem::create_directories(output);
         const auto prefix = extension.empty() ? "Dst" : extension;
