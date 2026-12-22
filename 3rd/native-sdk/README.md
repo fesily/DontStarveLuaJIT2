@@ -15,7 +15,7 @@ v5 与 v6 不兼容。请在空目录重新生成开发包，同步重编 Loader
 | `native_sdk_runtime` | [runtime](runtime/) | 解析规则、读取符号库、注册和调用宿主适配器 |
 | `native_sdk_framework` | [framework](framework/) | 模块准入、依赖规划、服务查询和生命周期调度 |
 | `native_sdk_ir` | [compiler](compiler/) | 解析声明与规则，生成 C++ 头文件；不链接运行时和知识库 |
-| 可选 `native_sdk_clang` | [ClangTarget](compiler/ClangTarget.cpp) | 生成目标 ABI 的链接名和扩展契约 |
+| 可选 `native_sdk_clang` | [ClangAnalysis](compiler/ClangAnalysis.hpp)、[ClangTarget](compiler/ClangTarget.cpp) | 分析手写声明、生成目标 ABI 的链接名和扩展契约 |
 
 `native-sdk` 仅负责声明查询、绑定和生成。原有 `--types`、`--layout`、`--knowledge`、`--archive` 已迁至独立的 [dst-knowledge](../../tools/dst_knowledge/README.md)，参数不变。编译器不再构建或链接知识工具。
 
@@ -248,7 +248,35 @@ bind Lunar<AnimStateLuaProxy>::thunk(lua_State*) = symbol("thunk_export");
 bind AnimStateLuaProxy::className = symbol("name_export");
 ```
 
-生成器在 SDK 命名空间内声明主模板并生成显式特化。支持固定数量的类型参数和嵌套实例；同名模板的参数数量必须一致。不推导模板，不支持非类型参数或偏特化。指针、引用不要求完整类型；未知的按值类型仍会报错。`static` 数据成员按类作用域的全局变量导入，使用 `dst::AnimStateLuaProxy::className` 访问，不参与实例布局。
+DSL 将模板实参作为名字的一部分。声明和绑定使用同一套分隔符规则，IR 不推导参数类型、不求值，也不合并 `3` 和 `(unsigned char)3`。`static` 数据成员按类作用域的全局变量导入，不参与实例布局。
+
+C++ 后端默认按固定数量的类型参数生成主模板。遇到非类型参数或复杂依赖时，用 `--cpp-declarations Declarations.hpp`（CMake：`native_sdk_bindings(... CPP_DECLARATIONS Declarations.hpp ...)`）补充 C++ 声明。片段插入 SDK 命名空间内，位于自动前置声明和枚举之后、DSL 别名及具体特化之前，不要重复包裹 SDK 命名空间。
+
+指定 `--target` 时，Clang 按限定名索引片段中有效的类型和模板声明。已提供的名字不再推断前置声明，其余名字照常生成。手写主模板的实参视为不透明，需自行声明仅在其中出现的依赖。最终完整头文件必须通过严格编译；手写类型不能代替 `.bro` 的按值 ABI 信息。未指定 `--target` 时不建立索引，提供片段就需要手写全部主模板，普通类前置声明仍自动生成。仅查询或绑定 IR 不需要该文件。
+
+例如指定目标时，`Declarations.hpp` 只需声明非类型参数的主模板，`Variable` 和 `VariableVTable` 由后端生成：
+
+```cpp
+template<unsigned char> class Partial;
+template<unsigned char> class PartialVTable;
+```
+
+对应 `.bro`：
+
+```cpp
+class Partial<(unsigned char)3> {
+    static const char* className;
+    ~Partial();
+}
+vtable Partial<(unsigned char)3>;
+vtable Variable<bool> {
+    [7] int set_local(lua_State*);
+    [8] int set(lua_State*);
+}
+```
+
+绑定沿用同一个模板实例名，例如 `bind Partial<(unsigned char)3>::~Partial() [D0] as Partial3_D0 = symbol("delete3");`。
+`Variable<bool>::vtable` 的类型是 `VariableVTable<bool>`。槽号相对地址点计算；Android arm64 上直接绑定主表 `symbol()` 时，后端已跳过 16 字节表头，第 7 槽距地址点 `0x38`，距原始符号 `0x48`。
 
 ### 类型别名与函数指针
 
@@ -452,6 +480,8 @@ native-sdk --emit-cpp out/mac --target x86_64-apple-darwin 3rd/native-sdk/tests/
 `--target` 不选择定位规则，仍通过 `--bind` 指定。生成头使用 `namespace dst { inline namespace sdk_v1 { ... } }`，不需要汇编标签或导入宏。提供库定义自由函数时用 `int dst::Add(...)` 等限定名，避免在外层 `namespace dst` 中声明另一个函数。`sdk_v1` 表示 SDK ABI 版本，不随游戏版本变动；破坏兼容性的声明变更需要显式升级版本。
 
 [ClangTarget](compiler/ClangTarget.cpp) 按生成头中函数名的字节位置查询 libclang 的声明和修饰名。`DstImports.hpp` 记录 `target_triple` 和规范键映射，`DstBindings.hpp` 使用同一组名字。依赖标准库的声明需要 libclang 能找到目标头文件，无法解析时停止生成。相同名字不能证明调用约定、标准库 ABI 或对象布局兼容；目标三元组是生成记录，不是运行时兼容性检查。
+
+`analyze_cpp(triple, header, filename)` 是独立的容错分析接口。`header` 为内存中的 C++ 源码，`filename` 默认为 `DstSdk.hpp`。返回值按限定名索引主文件中的具名声明，保留前置声明、定义和重载的各次出现。诊断包含位置、范围、附注和 FixIt；偏移按字节计，范围左闭右开。源码错误通过 `has_errors()` 检查，无法创建翻译单元时抛出异常。恢复结果可能不完整，`invalid == false` 也不代表 ABI 已验证。分析器不修改 IR、不应用修复、不替代正式生成时的严格检查。见[分析测试](tests/ClangAnalysisTest.cpp)。
 
 LLVM 安装包含 `llvm-nm` 时，`sdk-native-*` 将 [NativeProbe](tests/NativeProbe.cpp) 交叉编译为 Windows COFF 和 Linux ELF 目标文件，比对九个游戏契约符号与一个 Loader 查询符号。该测试不运行 Windows/Linux 插件，也不代表已用 `cl.exe` 验证。
 

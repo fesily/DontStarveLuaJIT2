@@ -10,7 +10,7 @@ using namespace native_sdk;
 using namespace native_sdk::host;
 
 namespace {
-    alignas(8) std::uint8_t game[256]{};
+    alignas(8) std::uint8_t game[384]{};
     alignas(8) std::uint8_t consumer[1024 * 1024]{};
     elf::ResidentImage owner{consumer, sizeof(consumer), {}, {{0, sizeof(consumer)}}, {}, {{0, sizeof(consumer)}}};
 
@@ -25,6 +25,16 @@ namespace {
         if (name == "label") return game + 199;
         if (name == "current_object") return game + 128;
         if (name == "table") return game + 160;
+        if (name == "name3") return game + 136;
+        if (name == "name6") return game + 144;
+        if (name == "delete3") return game + 56;
+        if (name == "delete6") return game + 60;
+        if (name == "thunk3") return game + 64;
+        if (name == "thunk6") return game + 68;
+        if (name == "map_count") return game + 72;
+        if (name == "bool_table") return game + 208;
+        if (name == "int_table") return game + 304;
+        if (name == "partial_table") return game + 336;
         return nullptr;
     }
 }
@@ -37,14 +47,14 @@ int main(int argc, char **argv) {
     config.catalog.add("DataSDK", DATA_DIGEST, table);
     config.options.platform = "android64";
     config.options.files = {argv[1]};
-    elf::configure(config, {game, sizeof(game), {{32, 64}}, {}, {}, {{128, 200}}},
+    elf::configure(config, {game, sizeof(game), {{32, 76}}, {}, {}, {{128, 200}, {208, 384}}},
                    [](const std::filesystem::path &) { return owner; }, lookup);
 
     std::ifstream file(argv[1], std::ios::binary);
     elf::ModuleImage image{};
     image.bytes.assign(std::istreambuf_iterator<char>(file), {});
     elf::inspect(image, config.catalog.symbols);
-    if (image.slots.size() != (mixed ? 11 : 3)) return 2;
+    if (image.slots.size() != (mixed ? 21 : 3)) return 2;
     if (image.slots.contains(table.at("Simulation::Simulation(int)[C2]").link_name)) return 16;
     auto slot = [&](const char *key) {
         return image.slots.at(table.at(key).link_name).at(0);
@@ -91,7 +101,7 @@ int main(int argc, char **argv) {
         if (!ModuleRuntime(missing, config.options, config.backend).excluded().contains(id)) return 17;
         config.backend.native.executable.front().end = 40;
         if (!runtime().excluded().contains(id)) return 14;
-        config.backend.native.executable.front().end = 64;
+        config.backend.native.executable.front().end = 76;
         config.backend.native.supports_call = [](const Signature &s) { return !s.address_only; };
     }
     config.backend.native.readable.front().end = 199; // Last byte of the table is missing.
@@ -122,6 +132,17 @@ int main(int argc, char **argv) {
     if (value(current) != game + 128 || value(vtable) != game + 176 ||
         (mixed && value(slot("Tick()")) != game + 32)) return 9;
     if (mixed && value(slot("Simulation::Tint(Colour,Mode)")) != game + 36) return 19;
+    if (mixed && value(slot("Map<RakNet::Replica3*,int,&DataStructures::compare<RakNet::Replica3*>>::count() const")) != game + 72)
+        return 21;
+    if (mixed && (value(slot("Variable<bool>::vtable")) != game + 208 + 16 ||
+                  value(slot("Variable<int>::vtable")) != game + 304 + 16 ||
+                  value(slot("Partial<(unsigned char)3>::vtable")) != game + 336 + 16 ||
+                  value(slot("Partial<(unsigned char)3>::className")) != game + 136 ||
+                  value(slot("Partial<(unsigned char)6>::className")) != game + 144 ||
+                  value(slot("Partial<(unsigned char)3>::~Partial()[D0]")) != game + 56 ||
+                  value(slot("Partial<(unsigned char)6>::~Partial()[D0]")) != game + 60 ||
+                  value(slot("Lunar<Partial<(unsigned char)3>>::thunk(lua_State*)")) != game + 64 ||
+                  value(slot("Lunar<Partial<(unsigned char)6>>::thunk(lua_State*)")) != game + 68)) return 20;
     if (mixed && (value(slot("Lunar<Proxy>::thunk")) != game + 40 || value(slot("Proxy::className")) != game + 199))
         return 15;
     if (mixed && (value(slot("Simulation::Simulation(int)[C1]")) != game + 44 ||

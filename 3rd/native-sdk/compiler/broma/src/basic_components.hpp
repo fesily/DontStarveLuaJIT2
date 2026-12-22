@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tao/pegtl.hpp>
+#include "names.hpp"
 using namespace tao::pegtl;
 
 namespace broma {
@@ -42,13 +43,6 @@ namespace broma {
 	/// This grammar accounts for any recursive scopes, for inline function bodies.
 	struct brace_start : seq<one<'{'>, brace_end> {};
 	struct brace_end : until<one<'}'>, sor<string_literal, brace_start, any>> {};
-
-	struct template_end;
-	/// @brief A C++ template expression.
-	///
-	/// This grammar accounts for any recursive templates.
-	struct template_start : seq<one<'<'>, template_end> {};
-	struct template_end : until<one<'>'>, sor<string_literal, template_start, any>> {};
 
 	/// @brief A convenience grammar for running AST actions.
 	///
@@ -101,7 +95,7 @@ namespace broma {
 	/// @brief A C++ qualified identifier.
 	///
 	/// See https://en.cppreference.com/w/cpp/language/identifiers#Qualified_identifiers.
-	struct qualified : list<seq<identifier, opt<template_start>>, ascii::string<':', ':'>>  {};
+	struct qualified : list<record_name, ascii::string<':', ':'>> {};
 
 	// point of no return: '0x'
 	/// @brief A hex literal.

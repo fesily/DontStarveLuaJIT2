@@ -1,40 +1,46 @@
 #include "ClangTarget.hpp"
 
-#include <clang-c/Index.h>
+#include "ClangParse.hpp"
+#include "ClangAnalysis.hpp"
 
 #include <algorithm>
 #include <cctype>
-#include <memory>
-#include <stdexcept>
 
 namespace native_sdk {
-    namespace {
-        std::string text(CXString value) {
-            const auto *raw = clang_getCString(value);
-            std::string result = raw ? raw : "";
-            clang_disposeString(value);
-            return result;
+    using clang_detail::text;
+    using clang_detail::children;
+
+    CppDeclarations::Index clang_declaration_index(const std::string &triple, const Product &product, const std::string &source) {
+        const auto version = "sdk_v" + product.abi;
+        const auto prefix = product.ns + "::" + version + "::";
+        const auto header = "namespace " + product.ns + " { inline namespace " + version + " {\n" + source + "\n}}";
+        // SDK dependencies may only become visible in the final header. Use names
+        // for declaration planning, then require a clean parse in clang_link_names.
+        const auto analysis = analyze_cpp(triple, header);
+        CppDeclarations::Index index;
+        using Kind = CppDeclaration::Kind;
+        for (const auto &[name, entries]: analysis.declarations) {
+            if (!name.starts_with(prefix)) continue;
+            for (const auto &entry: entries) {
+                if (entry.invalid) continue;
+                if (entry.kind == Kind::ClassTemplate || entry.kind == Kind::AliasTemplate)
+                    index.templates.insert(name.substr(prefix.size()));
+                else if (entry.kind == Kind::Record || entry.kind == Kind::Alias || entry.kind == Kind::Enum)
+                    index.types.insert(name.substr(prefix.size()));
+            }
         }
-    }// namespace
+        return index;
+    }
 
     static auto parse_header(const std::string &triple, const std::string &header, const char *filename, auto process) {
-        std::unique_ptr<void, decltype(&clang_disposeIndex)> index(clang_createIndex(0, 0), clang_disposeIndex);
-        if (!index) throw std::runtime_error("cannot initialize libclang");
-        CXUnsavedFile source{filename, header.data(), static_cast<unsigned long>(header.size())};
-        std::vector<const char *> args{"-x", "c++-header", "-std=c++20", "-target", triple.c_str(), "-resource-dir", DST_CLANG_RESOURCES};
-        if (triple.find("android") != std::string::npos)
-            args.insert(args.end(), {"-ffreestanding", "-nostdinc++"});
-        std::unique_ptr<CXTranslationUnitImpl, decltype(&clang_disposeTranslationUnit)> unit(
-                clang_parseTranslationUnit(index.get(), source.Filename, args.data(), args.size(), &source, 1, 0),
-                clang_disposeTranslationUnit);
-        if (!unit) throw std::runtime_error("cannot parse SDK for target " + triple);
-        for (unsigned i = 0; i < clang_getNumDiagnostics(unit.get()); ++i) {
-            std::unique_ptr<void, decltype(&clang_disposeDiagnostic)> diagnostic(
-                    clang_getDiagnostic(unit.get(), i), clang_disposeDiagnostic);
-            if (clang_getDiagnosticSeverity(diagnostic.get()) >= CXDiagnostic_Error)
-                throw std::runtime_error(triple + ": " + text(clang_formatDiagnostic(diagnostic.get(), clang_defaultDiagnosticDisplayOptions())));
-        }
-        return process(unit.get());
+        return clang_detail::parse(triple, header, filename, CXTranslationUnit_None, [&](CXTranslationUnit unit) {
+            for (unsigned i = 0; i < clang_getNumDiagnostics(unit); ++i) {
+                clang_detail::Diagnostic diagnostic(clang_getDiagnostic(unit, i), clang_disposeDiagnostic);
+                if (clang_getDiagnosticSeverity(diagnostic.get()) >= CXDiagnostic_Error)
+                    throw std::runtime_error(triple + ": " + text(clang_formatDiagnostic(diagnostic.get(), clang_defaultDiagnosticDisplayOptions())));
+            }
+            return process(unit);
+        });
     }
 
     static std::string mangling(CXCursor cursor) {
@@ -56,15 +62,6 @@ namespace native_sdk {
             }
             return result;
         });
-    }
-
-    static std::vector<CXCursor> children(CXCursor parent) {
-        std::vector<CXCursor> result;
-        clang_visitChildren(parent, [](CXCursor child, CXCursor, CXClientData data) {
-            static_cast<std::vector<CXCursor> *>(data)->push_back(child);
-            return CXChildVisit_Continue;
-        }, &result);
-        return result;
     }
 
     static void validate_record(CXCursor record, const std::string &name) {

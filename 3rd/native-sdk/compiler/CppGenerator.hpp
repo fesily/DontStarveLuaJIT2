@@ -3,6 +3,9 @@
 #include "SdkIR.hpp"
 #include "VTableBackend.hpp"
 
+#include <optional>
+#include <set>
+
 namespace native_sdk {
     enum class CallForm { Free,
                           Static,
@@ -40,8 +43,16 @@ namespace native_sdk {
         LinkNames (*mangle)(const std::string &, const std::string &, const NameOffsets &);
     };
 
+    struct CppDeclarations {
+        struct Index {
+            std::set<std::string> types, templates;
+        };
+        std::string source;
+        std::optional<Index> index;
+    };
+
     CppHeaders generate_cpp(const Model &model, const TargetBackend *target = nullptr, const Product &product = {},
-                            VTableBackend tables = {});
+                            VTableBackend tables = {}, const CppDeclarations &manual = {});
     CppHeaders generate_extension(const std::string &id, const std::string &triple, const std::string &header,
                                   const std::vector<ImportContract> &contracts);
 }// namespace native_sdk

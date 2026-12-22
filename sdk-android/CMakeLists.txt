@@ -160,6 +160,7 @@ if(DST_SDK_ANDROID_TESTS)
             native_sdk_define(NAME DataSDK NAMESPACE fixture ABI 1)
             native_sdk_bindings(DataSDK PLATFORM android64 TRIPLE aarch64-linux-android21
                 OUTPUT "${android_images}/contracts" DIGEST_HEADER DataDigest.hpp DIGEST_MACRO DATA_DIGEST
+                CPP_DECLARATIONS tests/DataDeclarations.hpp
                 DECLARATIONS tests/Data.bro BINDINGS tests/Data.android64.bro)
             foreach(mode IN ITEMS data mixed)
                 add_custom_command(OUTPUT "${android_images}/lib${mode}.so"

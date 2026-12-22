@@ -187,10 +187,26 @@ int main(int argc, char **argv) try {
     instances.pop_back();
     check(generated.declarations.find("template<> class Lunar<AnimStateLuaProxy> final") != std::string::npos &&
           generated.declarations.find("template<class, class> class PairView;") != std::string::npos &&
-          generated.bindings.find("::dst::cSpatialHash<::dst::cEntity>*") != std::string::npos, "template views and adapters");
+          generated.bindings.find(" = cSpatialHash<cEntity>;") != std::string::npos, "template views and adapters");
     rejects([&] { build_model(instances, parse("layout AnimStateLuaProxy { className = 0; }")); }, "static field");
     instances.push_back({Kind::Record, {}, "Lunar<int,int>"});
     rejects([&] { generate_cpp(build_model(instances)); }, "template arity");
+    Declaration bytes{Kind::Record, {}, "Partial<(unsigned char)3>"};
+    rejects([&] { generate_cpp(build_model({bytes})); }, "--cpp-declarations");
+    Declaration field{Kind::Field, bytes.name, "count", "int"};
+    rejects([&] { build_model({bytes, field}, parse("bind Partial<(unsigned char)3>::count = resolve(Bad);")); },
+            "not a data symbol");
+    Declaration map{Kind::Record, {}, "Map<Key, Value, &DataStructures::compare<Key>>"};
+    Declaration get{Kind::Function, map.name, "get", "void"};
+    auto opaque = build_model({map, get}, parse("bind Map<Key,Value,&DataStructures::compare<Key>>::get() = resolve(Get);"));
+    check(opaque.lookup("Map<Key,Value,&DataStructures::compare<Key>>::get()").rules.contains("win"),
+          "function address is part of the name");
+    auto manual = generate_cpp(opaque, nullptr, {}, {}, {"template<class, class, auto> class Map;", {}});
+    check(manual.declarations.find("template<class, class, auto> class Map;") != std::string::npos &&
+          manual.bindings.find(" = Map<Key,Value,&DataStructures::compare<Key>>;") != std::string::npos,
+          "manual primary template and opaque arguments");
+    check(parse("bind Read(Partial<(unsigned char) 3>*) = resolve(Read);").front().target ==
+          "Read(Partial<(unsigned char)3>*)", "cast inside parameter is not a parameter list");
     auto virtuals = import_broma(fixtures / "VTable.bro");
     const auto logical = build_model(virtuals);
     const auto &view = logical.vtables.at("DerivedView::vtable");

@@ -4,6 +4,7 @@
 #include <broma.hpp>
 #include <tao/pegtl.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <filesystem>
@@ -24,12 +25,12 @@ namespace native_sdk {
         struct quoted : seq<one<Q>, until<one<Q>, sor<seq<one<'\\'>, any>, any>>> {};
         struct block : seq<one<'{'>, until<one<'}'>, sor<comment, quoted<'"'>, quoted<'\''>, block, any>>> {};
         struct field : until<one<';'>, sor<comment, not_one<'{', '}', ';'>>> {};
-        struct owner : ascii::identifier {};
+        struct owner : names::record_name {};
         struct index_rule : plus<ascii::digit> {};
         struct slot : seq<one<'['>, space_rule, index_rule, space_rule, one<']'>, space_rule, field> {};
         struct global : if_must<TAO_PEGTL_KEYWORD("global"), plus<ascii::space>, field> {};
         struct subobject : ascii::identifier {};
-        struct parent : ascii::identifier {};
+        struct parent : names::record_name {};
         struct table : if_must<TAO_PEGTL_KEYWORD("vtable"), plus<ascii::space>, owner, space_rule,
                                opt<TAO_PEGTL_KEYWORD("as"), plus<ascii::space>, subobject, space_rule>,
                                opt<one<':'>, space_rule, parent, space_rule>,
@@ -65,7 +66,7 @@ namespace native_sdk {
         struct dynamic_member : if_must<TAO_PEGTL_KEYWORD("dynamic"), plus<ascii::space>, field> {};
         // Leave static methods and their bodies to Broma.
         struct static_data : seq<TAO_PEGTL_KEYWORD("static"), plus<ascii::space>,
-                                 at<until<one<';'>, sor<comment, not_one<'(', '{', '}', ';'>>>>, field> {};
+                                 at<until<one<';'>, sor<comment, names::instance, not_one<'(', '{', '}', ';'>>>>, field> {};
         struct member : until<sor<one<';'>, block, at<one<'}'>>>, sor<comment, quoted<'"'>, quoted<'\''>, any>> {};
         struct nested_name : ascii::identifier {};
         struct nested_forward : seq<TAO_PEGTL_KEYWORD("struct"), plus<ascii::space>, nested_name, space_rule, one<';'>> {};
@@ -119,12 +120,14 @@ namespace native_sdk {
         template<>
         struct action<owner> {
             static void apply(const auto &in, DataInput &state) {
-                state.current.owner = in.string();
+                const auto name = parse_type(in.string()).base;
+                state.current.owner = name;
                 state.current.name = "vtable";
-                state.current.type = in.string() + "VTable";
+                state.current.type = name;
+                state.current.type.insert(std::min(name.size(), name.find('<')), "VTable");
                 state.current.vtable.emplace();
-                state.current.vtable->owner = in.string();
-                state.current.vtable->subobject = in.string();
+                state.current.vtable->owner = name;
+                state.current.vtable->subobject = name;
                 state.current.vtable->type = state.current.type;
             }
         };
@@ -135,13 +138,13 @@ namespace native_sdk {
                 if (d.owner == in.string()) throw parse_error("secondary view requires a different subobject", in.position());
                 d.vtable->subobject = in.string();
                 d.name += "_as_" + in.string();
-                d.type += "_as_" + in.string();
+                d.type.insert(std::min(d.type.size(), d.type.find('<')), "_as_" + in.string());
                 d.vtable->type = d.type;
             }
         };
         template<>
         struct action<parent> {
-            static void apply(const auto &in, DataInput &state) { state.current.vtable->parent = in.string(); }
+            static void apply(const auto &in, DataInput &state) { state.current.vtable->parent = parse_type(in.string()).base; }
         };
         template<>
         struct action<index_rule> {
@@ -181,7 +184,7 @@ namespace native_sdk {
                 const auto &p = fn->prototype;
                 VTableSlot entry{p.name, p.ret.name, {}, p.is_const};
                 if (p.type == broma::FunctionType::Dtor) {
-                    if (!p.args.empty() || p.is_const || p.name != "~" + d.owner)
+                    if (!p.args.empty() || p.is_const || p.name != "~" + d.owner.substr(0, d.owner.find('<')))
                         throw parse_error("invalid vtable destructor", in.position());
                     entry = {"sdk_destructor", "", {}, false, true};
                 }
