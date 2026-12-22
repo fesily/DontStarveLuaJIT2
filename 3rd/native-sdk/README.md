@@ -136,7 +136,34 @@ bind Entity::owner = offset(0x28);
 
 ### 完整值类型与枚举
 
-`value` 表示作者已确认全部实例字段、声明顺序及平凡的值语义。普通 `class` 仍是非拥有视图，即使提供了字段偏移也不开放按值调用。
+普通 `class` 是非拥有视图，即使提供了字段偏移或手写 C++ 定义也不开放按值调用。`complete class` 表示作者确认类型具备完整的对象布局和原生调用语义，允许按值传参和返回。`value` 额外要求平凡聚合类型。
+
+```cpp
+// 声明文件
+complete class cHashedString {
+    unsigned int hash;
+}
+class TagSet {
+    bool ContainsTag(cHashedString) const;
+}
+
+// 平台绑定文件
+layout cHashedString { size = 4; align = 4; hash = 0; }
+bind TagSet::ContainsTag(cHashedString) const = symbol("_ZNK6TagSet11ContainsTagE13cHashedString");
+```
+
+`complete` 不强制间接传参。SDK 生成完整类时按声明顺序保留实例字段，不补填充、不删除隐式特殊成员；`layout` 仅生成断言。上述声明单独生成的是平凡类型。如果目标有非平凡拷贝语义，需要提供对应的 C++ 定义。例如 Android 测试夹具在 `CPP_DECLARATIONS` 中提供：
+
+```cpp
+struct cHashedString {
+    unsigned hash;
+    cHashedString(const cHashedString& other) : hash(other.hash) {}
+};
+```
+
+此例仅模拟非平凡拷贝，不证明游戏的真实生命周期。由目标编译器决定是否传递临时对象地址。`complete` 不保证某个构造函数可用，也不提供实现。生成的完整类保留 `.bro` 声明的构造、析构函数，可按下文绑定原生入口。本地实现或虚派发需要 `CPP_DECLARATIONS` 提供匹配的完整定义。
+
+平凡聚合类型示例：
 
 ```cpp
 value Colour {
@@ -183,12 +210,18 @@ class Player : Entity, Listener { int level; }
 
 ```cpp
 // 平台绑定文件
-layout Object { id = 0x08; }
+layout Object { size = 0x10; align = 8; id = 0x08; }
+layout Entity { size = 0x20; align = 8; }
+layout Listener { size = 0x10; align = 8; }
 layout Player { base(Listener) = 0x20; level = 0x30; }
 bind Listener::count = offset(0x08);
 ```
 
 生成 C++ 公有非虚继承。`player->id`、`player->level` 直接访问成员，`Listener* listener = player;` 由编译器调整指针。`player->count()` 的偏移相对声明它的 `Listener` 子对象，所以上例访问 `Player + 0x28`。继承不会复制基类导入。
+
+`size` 和 `align` 描述对象占用的空间，不授予构造、复制或按值调用权限。普通 `class` 可以只描述部分字段；若声明尺寸，两项必须同时提供，生成器按指定对齐补齐存储。即使没有已知字段，也可以像 `Listener` 一样只指定尺寸。尺寸必须覆盖全部已知字段和基类，且为对齐的整数倍。
+
+自动生成的普通视图要求每个直接基类（含单继承和首个基类）和按值嵌入的记录都有明确的 `size`、`align`。仅有字段偏移、下一基类的起点或一个 C++ 视图的 `sizeof` 都不能代替这些信息。上例中 `Player` 仍是局部视图，若继续派生或嵌入它，需先补齐其尺寸。指针和引用不需要目标类型的尺寸。`complete class` 只能继承同样声明为 `complete class` 的基类，由目标编译器布局，指定的尺寸和偏移只用作断言。
 
 单继承和多继承的首个基类固定在零偏移。其他直接基类按声明顺序逐个指定 `base(名称)`，相对派生对象起点计字节，不能从基类已知前缀猜测。生成器用私有填充基类补齐间隙，并在编译期验证实际指针转换、字段位置及大小。基类顺序与偏移属于静态 ABI。带平台限定的基类按本次静态布局平台筛选。暂不支持虚继承、基类尾填充复用或运行时改变基类位置；虚表仍需独立声明。
 
@@ -278,6 +311,99 @@ vtable Variable<bool> {
 绑定沿用同一个模板实例名，例如 `bind Partial<(unsigned char)3>::~Partial() [D0] as Partial3_D0 = symbol("delete3");`。
 `Variable<bool>::vtable` 的类型是 `VariableVTable<bool>`。槽号相对地址点计算；Android arm64 上直接绑定主表 `symbol()` 时，后端已跳过 16 字节表头，第 7 槽距地址点 `0x38`，距原始符号 `0x48`。
 
+### 函数模板实例
+
+`.bro` 只声明游戏已有的具体实例，不做模板推导。消费者可以复用手写的原生模板声明，也可使用普通函数别名。两种方式都直接导入，不生成转发函数。
+
+```cpp
+// 声明文件
+class cEntityManager {
+    RoadManagerComponent* GetComponent<RoadManagerComponent>();
+}
+class cSpatialHash<cEntity> {
+    void ApplyPred<QueryPred>(float, QueryPred&) const;
+}
+float operator*<float>(float, float);
+
+// 平台绑定文件
+bind cEntityManager::GetComponent<RoadManagerComponent>() = symbol("_ZN14cEntityManager12GetComponentI20RoadManagerComponentEEPT_v");
+bind cSpatialHash<cEntity>::ApplyPred<QueryPred>(float, QueryPred&) const = symbol("apply_float");
+bind operator*<float>(float, float) as Multiply = symbol("multiply");
+
+// 未提供主模板时的消费者
+auto* road = manager->GetComponent_RoadManagerComponent();
+hash->ApplyPred_QueryPred(fixture::Multiply(1.f, 2.f), pred);
+```
+
+指定 `--target` 时，如果只缺成员函数主模板，使用 `--cpp-members cEntityManager EntityManager.inc`，无需手写整个类：
+
+```cpp
+// EntityManager.inc，直接插入生成类的 public 区域
+template<class T> T* GetComponent();
+```
+
+```cmake
+native_sdk_bindings(GameSDK PLATFORM android64 TRIPLE aarch64-linux-android21
+    DECLARATIONS Game.bro BINDINGS Game.android64.bro
+    CPP_MEMBERS cEntityManager EntityManager.inc)
+```
+
+`CPP_MEMBERS` 接受多组「限定类名 文件」；命令行可重复传入 `--cpp-members`，每个类只能指定一次。片段写在生成类型的公开区域，不写类外壳。SDK 为同名且未指定 `as` 的具体实例生成显式特化声明，由目标编译器校验签名。消费者直接调用 `manager->GetComponent<RoadManagerComponent>()`。未匹配主模板的实例仍使用别名。
+
+片段还可提供静态成员、本地非虚函数和成员函数模板。不要添加实例字段或虚函数；只有 `complete class` 可以在片段中提供构造和析构。用于导入的成员模板在片段中只写声明，不提供同名模板的本地实现。
+
+例如，`.bro` 只描述 `value` 的实例布局：
+
+```cpp
+namespace KleiMath {
+    value Vector2<float> { float x; float y; }
+}
+```
+
+使用 `CPP_MEMBERS "KleiMath::Vector2<float>" Vector2.inc` 补充[本地常量与方法](../../sdk-android/tests/Vector2.inc)：
+
+```cpp
+static const Vector2<float> Zero = {0.f, 0.f};
+static constexpr int Dimensions = 2;
+constexpr float LengthSquared() const { return x * x + y * y; }
+```
+
+类内的自身类型尚不完整。对 `static const 自身类型 名称 = {...};`，生成器保留类内声明，将初始化器移到类型完整后的 `inline const` 定义。`Zero` 只写一次，不需要 `bind`，不产生 SDK 导入，也不保证与游戏中的同名对象地址相同。`Zero` 不是 `constexpr`；普通 `static constexpr` 标量仍原样保留。
+
+如果要自行控制整个类，可以在 `CPP_DECLARATIONS` 中提供完整类定义和显式特化。两种方式可以用于不同类，但同一个类只能由一方定义：
+
+```cpp
+class RoadManagerComponent;
+class cEntityManager {
+public:
+    template<class T> T* GetComponent();
+};
+template<> RoadManagerComponent* cEntityManager::GetComponent<RoadManagerComponent>();
+
+class cEntity;
+template<class Entity> class cSpatialHash {
+public:
+    template<class P> void ApplyPred(float, P&) const;
+};
+```
+
+此时消费者直接使用原生模板名：
+
+```cpp
+auto* road = manager->GetComponent<fixture::RoadManagerComponent>();
+hash->ApplyPred<fixture::QueryPred>(1.f, pred);
+```
+
+后端复用已有 `GetComponent` 特化，只为缺失的 `ApplyPred` 实例补出显式特化声明。自由函数模板也可按同样方式提供主模板。Clang 在临时翻译单元中用契约指定的指针类型选择重载，提取消费者修饰名；临时检查代码不写入发布头。
+
+只有前置声明时，SDK 仍会生成类定义。手写完整类或类模板定义后，所有需要导入的成员都必须在类内可见，不能有本地实现或依赖虚派发。缺失或类型冲突会停止生成，不自动改名。
+
+对手写类，`.bro` 的 `layout` 是局部约束。生成器不补字段或填充，而是由目标编译器校验已指定偏移的公开实例字段（包括类型、数组长度和偏移）及公开基类子对象的偏移。允许手写类包含额外成员。例如 `layout Manager { id = 4; }` 配合 `.bro` 中的 `int id;` 可以匹配 `struct Manager { int prefix, id, extra; };`。如果自动生成的普通视图需要以手写类作为基类或按值嵌入它，应提供 `size` 和 `align` 以计算填充，不必为此标记 `complete class`。手写类暂不支持 SDK 生成的动态字段和嵌套类型。
+
+未提供主模板且类由 SDK 生成时，简单实例默认用 `函数名_实参`，复杂实参和运算符使用 `sdk_fn_` 加规范化实例名的十六进制编码。可在 `=` 前用 `as 名字` 指定消费者名称；手写类必须自行声明这个别名成员。同一逻辑键在不同平台的显式别名必须一致。重载按参数和成员 `const` 区分，不能只靠返回值区分。绑定键及 `Adapter` 始终使用原始实例名，`symbol()` 指定游戏入口。
+
+模板实例不会绕过按值类型检查。例如 `ApplyPred<QueryPred>(KleiMath::Vector2<float>, float, QueryPred&) const` 可以解析并绑定，但缺少已验证的值类型或需要间接传参时，不能直接按普通值生成调用。见 [IR 用例](tests/FunctionInstances.bro) 和 [Android 消费者](../../sdk-android/tests/DataConsumer.cpp)。
+
 ### 类型别名与函数指针
 
 ```cpp
@@ -315,7 +441,25 @@ const void* storage = dst::address_of(dst::symbols::className);
 
 ### 构造与析构入口
 
-类只声明一次原型。在平台绑定文件中用 `[变体]` 指定需要导入的 ABI 入口：
+类只声明一次原型。在平台绑定文件中用 `[变体]` 指定需要导入的 ABI 入口。`complete class` 默认使用原生函数导入，需要 `--target`：
+
+```cpp
+complete class Hash {
+    unsigned int hash;
+    Hash(const char*);
+    Hash(const Hash&);
+    ~Hash();
+}
+
+// Android 绑定文件
+bind Hash::Hash(const char*) [C1] = symbol("hash_init");
+bind Hash::Hash(const Hash&) [C1] = symbol("hash_copy");
+bind Hash::~Hash() [D1] = symbol("hash_destroy");
+```
+
+生成器从目标 Clang 获取消费者修饰名，按完整参数类型区分重载。Loader 只绑定插件实际引用的函数，不负责构造、析构或变体选择。每个外部调用都需要对应入口；本地定义的特殊成员不应再绑定。MSVC 原生导入支持 `ctor` 和 `dtor`；Itanium 仅接受目标编译器为该声明提供的变体。
+
+普通 `class` 的入口仅用于取地址。`complete class` 显式写 `as` 也选择此模式，不满足同一入口的原生调用：
 
 ```cpp
 // 声明文件
@@ -343,9 +487,9 @@ const void* dtor = dst::address_of(dst::symbols::Simulation_D1);
 | Itanium | `C1`、`C2` | `D0`、`D1`、`D2` |
 | MSVC | `ctor` | `dtor`、`scalar_deleting`、`vector_deleting` |
 
-入口默认名为 `类名_变体`，重载冲突或类名含模板参数时使用 `as` 指定唯一标识符。`--lookup 'Simulation::~Simulation()'` 列出入口；`--lookup 'Simulation::~Simulation()[D1]'` 查询单个入口。每个入口使用独立定位器，允许多个入口指向同一地址。不接受 `custom()`，不根据虚表推断入口，不自动调用游戏构造或析构函数。
+地址入口默认名为 `类名_变体`，重载冲突或类名含模板参数时使用 `as` 指定唯一标识符。`--lookup 'Simulation::~Simulation()'` 列出入口；`--lookup 'Simulation::~Simulation()[D1]'` 查询单个入口。每个入口使用独立定位器，允许多个入口指向同一地址。不接受 `custom()`，不根据虚表推断入口。
 
-入口和别名属于 SDK 契约，单独更换定位规则不改变契约。消费者只依赖实际取址的入口，缺失必需入口时拒绝加载，不尝试其他变体。参见 [Android 绑定夹具](../../sdk-android/tests/Data.android64.bro)。
+入口和别名属于 SDK 契约，单独更换定位规则不改变契约。消费者只依赖实际引用的入口，缺失必需入口的定位规则时拒绝加载，不尝试其他变体。参见 [Android 绑定夹具](../../sdk-android/tests/Data.android64.bro)。
 
 Android ELF 后端要求地址导入使用 GOT `GLOB_DAT`。静态地址数组或编译器将 `switch` 优化成的地址表可能产生 `R_AARCH64_ABS64`，此类模块会被拒绝。参见[独立取址示例](../../sdk-android/tests/DataConsumer.cpp)。
 

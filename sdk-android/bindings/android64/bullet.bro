@@ -3,48 +3,56 @@
 // 3rd/dst/game_decompiler/types_android_2.3.1.hpp. The platform loader supplies
 // Callbacks::lookup_symbol from the loaded libDontStarve.so symbol table.
 
-layout btTransform { m_basis = 0; m_origin = 0x30; m_pad = 0x3c; }
+layout btTransform { size = 0x40; align = 4; m_basis = 0; m_origin = 0x30; m_pad = 0x3c; }
 layout btPersistentManifoldArray {
+    size = 0x20; align = 8;
     m_size = 4;
     m_capacity = 8;
     m_data = 0x10;
     m_ownsMemory = 0x18;
 }
 layout btRigidBodyArray {
+    size = 0x20; align = 8;
     m_size = 4;
     m_capacity = 8;
     m_data = 0x10;
     m_ownsMemory = 0x18;
 }
 layout btTypedConstraintArray {
+    size = 0x20; align = 8;
     m_size = 4;
     m_capacity = 8;
     m_data = 0x10;
     m_ownsMemory = 0x18;
 }
-layout btDispatcherInfo { m_useContinuous = 0x10; }
+layout btDispatcherInfo { size = 0x30; align = 8; m_useContinuous = 0x10; }
 layout btContactSolverInfo {
+    size = 0x54; align = 4;
     m_numIterations = 0x14;
     m_solverMode = 0x40;
     m_minimumSolverBatchSize = 0x48;
 }
 layout btCollisionWorld {
+    size = 0x78; align = 8;
     m_dispatcher1 = 0x28;
     m_dispatchInfo = 0x30;
 }
-layout btDynamicsWorld { m_solverInfo = 0x90; }
-layout btCollisionDispatcher { m_manifoldsPtr = 0x10; }
+layout btDynamicsWorld { size = 0xe8; align = 8; m_solverInfo = 0x90; }
+layout btCollisionDispatcher { size = 0x2900; align = 8; m_manifoldsPtr = 0x10; }
 layout btRigidBody {
+    size = 0x298; align = 8;
     m_interpolationWorldTransform = 0x48;
     m_collisionFlags = 0xe0;
     m_activationState1 = 0xec;
     m_ccdMotionThreshold = 0x118;
 }
 layout MyMotionState {
+    size = 0x50; align = 8;
     mTrans = 0x08;
     mGraphicsWorldTrans = 0x10;
 }
 layout btDiscreteDynamicsWorld {
+    size = 0x1c8; align = 8;
     m_constraints = 0x120;
     m_nonStaticRigidBodies = 0x140;
     m_applySpeculativeContactRestitution = 0x17b;
@@ -134,6 +142,7 @@ bind btSequentialImpulseConstraintSolver::solveGroupCacheFriendlySplitImpulseIte
 
 bind btDiscreteDynamicsWorld::vtable = symbol("_ZTV23btDiscreteDynamicsWorld");
 
+layout btMotionState { size = 8; align = 8; }
 bind MyMotionState::getWorldTransform(btTransform&) const = symbol("_ZNK13MyMotionState17getWorldTransformER11btTransform");
 bind MyMotionState::setWorldTransform(btTransform const&) = symbol("_ZN13MyMotionState17setWorldTransformERK11btTransform");
 

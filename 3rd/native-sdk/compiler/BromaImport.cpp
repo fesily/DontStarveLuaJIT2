@@ -50,7 +50,7 @@ namespace native_sdk {
                                      opt<one<'('>, space_rule, one<'*'>, space_rule, one<')'>, space_rule, alias_args>,
                                      space_rule, one<';'>> {};
         struct class_name : names::record_name {};
-        struct value_name : ascii::identifier {};
+        struct value_name : names::record_name {};
         struct value_member : seq<field> {};
         struct value_record : if_must<TAO_PEGTL_KEYWORD("value"), plus<ascii::space>, value_name, space_rule,
                                       one<'{'>, space_rule, plus<value_member, space_rule>, one<'}'>, opt<one<';'>>> {};
@@ -70,7 +70,7 @@ namespace native_sdk {
         struct member : until<sor<one<';'>, block, at<one<'}'>>>, sor<comment, quoted<'"'>, quoted<'\''>, any>> {};
         struct nested_name : ascii::identifier {};
         struct nested_forward : seq<TAO_PEGTL_KEYWORD("struct"), plus<ascii::space>, nested_name, space_rule, one<';'>> {};
-        struct record : seq<TAO_PEGTL_KEYWORD("class"), space_rule, class_name, space_rule,
+        struct record : seq<opt<TAO_PEGTL_KEYWORD("complete"), space_rule>, TAO_PEGTL_KEYWORD("class"), space_rule, class_name, space_rule,
                             opt<one<':'>, until<at<one<'{'>>, sor<comment, not_one<';', '}'>>>>, one<'{'>,
                             until<one<'}'>, sor<comment, ascii::space, nested_forward, value_record, dynamic_member, static_data, member>>> {};
         // Never interpret parameter names, members or function bodies as SDK keywords.
@@ -230,7 +230,7 @@ namespace native_sdk {
             static void apply(const auto &in, DataInput &state) {
                 state.value.kind = Kind::Value;
                 state.value.owner = state.record_name;
-                state.value.name = in.string();
+                state.value.name = parse_type(in.string()).base;
             }
         };
         template<>
@@ -424,6 +424,10 @@ namespace native_sdk {
             record.name = cls.name.substr(cls.namespace_prefix.size());
             record.source = cls.source;
             record.line = cls.line;
+            record.complete = cls.complete;
+            if (cls.complete)
+                for (const auto &field: cls.fields)
+                    if (const auto *member = field.get_as<broma::MemberField>()) record.members.push_back(member->name);
             for (const auto &base: cls.superclasses) {
                 DirectBase entry{parse_type(base.name).base, {}};
                 if (base.platform != broma::Platform::All) {

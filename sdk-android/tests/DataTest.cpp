@@ -32,6 +32,14 @@ namespace {
         if (name == "thunk3") return game + 64;
         if (name == "thunk6") return game + 68;
         if (name == "map_count") return game + 72;
+        if (name == "_ZN14cEntityManager12GetComponentI20RoadManagerComponentEEPT_v") return game + 76;
+        if (name == "apply_float") return game + 80;
+        if (name == "apply_int") return game + 84;
+        if (name == "multiply") return game + 88;
+        if (name == "_ZNK6TagSet11ContainsTagE13cHashedString") return game + 92;
+        if (name == "hash_init") return game + 96;
+        if (name == "hash_copy") return game + 100;
+        if (name == "hash_destroy") return game + 104;
         if (name == "bool_table") return game + 208;
         if (name == "int_table") return game + 304;
         if (name == "partial_table") return game + 336;
@@ -47,14 +55,15 @@ int main(int argc, char **argv) {
     config.catalog.add("DataSDK", DATA_DIGEST, table);
     config.options.platform = "android64";
     config.options.files = {argv[1]};
-    elf::configure(config, {game, sizeof(game), {{32, 76}}, {}, {}, {{128, 200}, {208, 384}}},
+    elf::configure(config, {game, sizeof(game), {{32, 108}}, {}, {}, {{128, 200}, {208, 384}}},
                    [](const std::filesystem::path &) { return owner; }, lookup);
 
     std::ifstream file(argv[1], std::ios::binary);
     elf::ModuleImage image{};
     image.bytes.assign(std::istreambuf_iterator<char>(file), {});
     elf::inspect(image, config.catalog.symbols);
-    if (image.slots.size() != (mixed ? 21 : 3)) return 2;
+    if (image.slots.size() != (mixed ? 29 : 3)) return 2;
+    if (image.slots.contains(table.at("cHashedString::cHashedString(cHashedString const&)[C2]").link_name)) return 24;
     if (image.slots.contains(table.at("Simulation::Simulation(int)[C2]").link_name)) return 16;
     auto slot = [&](const char *key) {
         return image.slots.at(table.at(key).link_name).at(0);
@@ -99,9 +108,12 @@ int main(int argc, char **argv) {
         auto missing = config.catalog;
         missing.table.at("Simulation::~Simulation()[D1]").rules.clear();
         if (!ModuleRuntime(missing, config.options, config.backend).excluded().contains(id)) return 17;
+        missing = config.catalog;
+        missing.table.at("cHashedString::~cHashedString()[D1]").rules.clear();
+        if (!ModuleRuntime(missing, config.options, config.backend).excluded().contains(id)) return 25;
         config.backend.native.executable.front().end = 40;
         if (!runtime().excluded().contains(id)) return 14;
-        config.backend.native.executable.front().end = 76;
+        config.backend.native.executable.front().end = 108;
         config.backend.native.supports_call = [](const Signature &s) { return !s.address_only; };
     }
     config.backend.native.readable.front().end = 199; // Last byte of the table is missing.
@@ -132,6 +144,14 @@ int main(int argc, char **argv) {
     if (value(current) != game + 128 || value(vtable) != game + 176 ||
         (mixed && value(slot("Tick()")) != game + 32)) return 9;
     if (mixed && value(slot("Simulation::Tint(Colour,Mode)")) != game + 36) return 19;
+    if (mixed && value(slot("TagSet::ContainsTag(cHashedString) const")) != game + 92) return 23;
+    if (mixed && (value(slot("cHashedString::cHashedString(char const*)[C1]")) != game + 96 ||
+                  value(slot("cHashedString::cHashedString(cHashedString const&)[C1]")) != game + 100 ||
+                  value(slot("cHashedString::~cHashedString()[D1]")) != game + 104)) return 26;
+    if (mixed && (value(slot("cEntityManager::GetComponent<RoadManagerComponent>()")) != game + 76 ||
+                  value(slot("cSpatialHash<cEntity>::ApplyPred<QueryPred>(float,QueryPred&) const")) != game + 80 ||
+                  value(slot("cSpatialHash<cEntity>::ApplyPred<QueryPred>(int,QueryPred&) const")) != game + 84 ||
+                  value(slot("operator*<float>(float,float)")) != game + 88)) return 22;
     if (mixed && value(slot("Map<RakNet::Replica3*,int,&DataStructures::compare<RakNet::Replica3*>>::count() const")) != game + 72)
         return 21;
     if (mixed && (value(slot("Variable<bool>::vtable")) != game + 208 + 16 ||

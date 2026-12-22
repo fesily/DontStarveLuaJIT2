@@ -36,7 +36,12 @@ namespace native_sdk {
     };
 
     // Byte offsets identify the exact overload in the generated translation unit.
-    using NameOffsets = std::map<std::string, unsigned>;
+    struct NameLocation {
+        unsigned offset;
+        std::string native_variant{};
+        NameLocation(unsigned offset, std::string variant = {}) : offset(offset), native_variant(std::move(variant)) {}
+    };
+    using NameOffsets = std::map<std::string, NameLocation>;
     using LinkNames = std::map<std::string, std::string>;
     struct TargetBackend {
         std::string triple;
@@ -44,8 +49,24 @@ namespace native_sdk {
     };
 
     struct CppDeclarations {
+        struct Reference {
+            const ImportContract *contract;
+            std::string owner, name;
+            bool specialize, specialize_owner;
+        };
+        struct Resolved {
+            LinkNames links;
+            std::string declarations;
+        };
+        struct Members {
+            std::string body, definitions;
+            std::set<std::string> local_templates;
+            bool lifetime = false;
+        };
         struct Index {
-            std::set<std::string> types, templates;
+            std::set<std::string> types, templates, definitions, template_definitions, functions, function_templates;
+            std::map<std::string, Members> members;
+            Resolved (*resolve)(const std::string &, const std::string &, const std::vector<Reference> &) = nullptr;
         };
         std::string source;
         std::optional<Index> index;

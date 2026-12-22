@@ -5,6 +5,22 @@ NATIVE_SDK_DESCRIBE("example.android.data", "1.0.0", AUTOMATIC);
 static_assert(__builtin_offsetof(fixture::SimulationVTable, Update) == 2 * sizeof(void *));
 
 #ifdef FIXTURE_mixed
+using Vec = fixture::KleiMath::Vector2<float>;
+static_assert(Vec::Dimensions == 2 && Vec{3, 4}.LengthSquared() == 25);
+extern "C" const Vec *unit_vector(bool zero) { return zero ? &Vec::Zero : &Vec::One; }
+
+extern "C" bool contains_tag(const fixture::TagSet *tags, const char *name) {
+    fixture::cHashedString tag(name);
+    return tags->ContainsTag(tag);
+}
+extern "C" fixture::RoadManagerComponent *road(fixture::cEntityManager *manager) {
+    return manager->GetComponent<fixture::RoadManagerComponent>();
+}
+extern "C" void apply(const fixture::cSpatialHash<fixture::cEntity> *hash, fixture::QueryPred &pred) {
+    hash->ApplyPred<fixture::QueryPred>(fixture::Multiply(1.f, 2.f), pred);
+    hash->ApplyPred<fixture::QueryPred>(1, pred);
+}
+
 using Key = fixture::RakNet::Replica3 *;
 using ReplicaMap = fixture::Map<Key, int, &fixture::DataStructures::compare<Key>>;
 extern "C" int map_count(const ReplicaMap *map) { return map->count(); }

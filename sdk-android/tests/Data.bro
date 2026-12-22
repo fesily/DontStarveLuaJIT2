@@ -1,3 +1,9 @@
+namespace KleiMath {
+    value Vector2<float> {
+        float x;
+        float y;
+    }
+}
 value Colour {
     float r;
     float g;
@@ -38,4 +44,22 @@ vtable Variable<bool> {
 vtable Variable<int>;
 class Map<RakNet::Replica3*, int, &DataStructures::compare<RakNet::Replica3*>> {
     int count() const;
+}
+class cEntityManager {
+    int count;
+    RoadManagerComponent* GetComponent<RoadManagerComponent>();
+}
+class cSpatialHash<cEntity> {
+    void ApplyPred<QueryPred>(float, QueryPred&) const;
+    void ApplyPred<QueryPred>(int, QueryPred&) const;
+}
+float operator*<float>(float, float);
+complete class cHashedString {
+    unsigned int hash;
+    cHashedString(const char*);
+    cHashedString(const cHashedString&);
+    ~cHashedString();
+}
+class TagSet {
+    bool ContainsTag(cHashedString) const;
 }

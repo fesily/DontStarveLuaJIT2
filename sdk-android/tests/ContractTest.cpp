@@ -13,6 +13,12 @@
 using namespace native_sdk;
 
 static_assert(std::is_convertible_v<dst::cConsoleInput *, dst::cStreamInput *>);
+static_assert(sizeof(dst::cStreamInput) == 0x120 && alignof(dst::cStreamInput) == 8);
+static_assert(sizeof(dst::cGameBase) == 0xb8 && alignof(dst::cGameBase) == 8);
+static_assert(sizeof(dst::cGameEventListener) == 0x20 && alignof(dst::cGameEventListener) == 8);
+static_assert(sizeof(dst::NdkTreeHead) == 0x18 && alignof(dst::NdkTreeHead) == 8);
+static_assert(sizeof(dst::btMotionState) == 8 && alignof(dst::btMotionState) == 8);
+static_assert(!std::is_default_constructible_v<dst::btMotionState>);
 static_assert(offsetof(dst::cConsoleInput, pNetworkManager) == 0x118);
 static_assert(offsetof(dst::cStreamInput, pNetworkManager) == 0x118);
 static_assert(offsetof(dst::cNetworkManager, pGame) == 0x2a8);

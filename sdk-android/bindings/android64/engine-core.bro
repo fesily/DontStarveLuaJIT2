@@ -1,11 +1,11 @@
 // Android 64-bit (arm64, Itanium C++ ABI) engine-core locators.
 // Symbol names are from 3rd/dst/game_decompiler/types_android_2.3.1.hpp.
 
-layout cStreamInput { pNetworkManager = 0x118; }
+layout cStreamInput { size = 0x120; align = 8; pNetworkManager = 0x118; }
 layout cNetworkManager { pGame = 0x2a8; }
-layout cGameBase { nGameIndex = 0x70; }
-layout NdkTreeHead { beginNode = 0; root = 8; count = 0x10; }
-layout cGameEventListener { listeners = 8; }
+layout cGameBase { size = 0xb8; align = 8; nGameIndex = 0x70; }
+layout NdkTreeHead { size = 0x18; align = 8; beginNode = 0; root = 8; count = 0x10; }
+layout cGameEventListener { size = 0x20; align = 8; listeners = 8; }
 layout cGame { base(cGameEventListener) = 0xb8; }
 
 // 2.3.1: _ZTV at 0xec99d8; address point +0x10, Main at +0x20 from _ZTV.

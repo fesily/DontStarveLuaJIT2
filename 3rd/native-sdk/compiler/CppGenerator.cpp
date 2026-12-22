@@ -27,6 +27,36 @@ namespace native_sdk {
             return known.contains(base) || (base.starts_with("std::") && base.ends_with("_t") && known.contains(base.substr(5)));
         }
 
+        std::size_t instance_start(const std::string &name) {
+            if (!name.ends_with('>')) return name.npos;
+            tao::pegtl::memory_input input(name, "function instance");
+            if (!tao::pegtl::parse<broma::function_base>(input) || input.empty()) return name.npos;
+            const auto split = input.byte();
+            if (!tao::pegtl::parse<tao::pegtl::seq<names::instance, tao::pegtl::eof>>(input))
+                throw std::runtime_error("invalid function instance: " + name);
+            return split;
+        }
+
+        std::string consumer_name(const Symbol &symbol) {
+            if (!symbol.cpp_alias.empty()) return symbol.cpp_alias;
+            const auto &name = symbol.sources.front().name;
+            const auto split = instance_start(name);
+            if (split == name.npos) return name;
+            const auto base = name.substr(0, split);
+            const auto args = parse_type(name.substr(split)).base;
+            const auto simple = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
+            if (std::ranges::all_of(base, simple) && std::all_of(args.begin() + 1, args.end() - 1, simple))
+                return base + "_" + args.substr(1, args.size() - 2);
+            // Keep arbitrary expressions distinct without interpreting their C++ meaning.
+            std::string alias = "sdk_fn_";
+            constexpr char hex[] = "0123456789abcdef";
+            for (unsigned char c: base + args) {
+                alias += hex[c >> 4];
+                alias += hex[c & 15];
+            }
+            return alias;
+        }
+
         void prototype(std::ostream &out, const Declaration &d, const ImportContract &contract, NameOffsets *offsets) {
             const auto &sig = contract.signature;
             if (d.name.starts_with("operator") && sig.kind == Kind::Function) {
@@ -268,6 +298,8 @@ inline const BindingTable& symbols() {
     std::vector<ImportContract> import_contracts(const Model &model, const Product &product) {
         auto contracts = collect_contracts(model);
         for (auto &[key, form, sig, link_name, service]: contracts) {
+            if (!model.symbols.at(key).native_variant.empty())
+                throw std::runtime_error("native special member import requires --target: " + key);
             std::string name = product.ns + "_sdk_v" + product.abi + "_";
             name += form == CallForm::Data ? "d_" : form == CallForm::Free ? "f_" : form == CallForm::Static ? "s_" : "m_";
             constexpr char hex[] = "0123456789abcdef";
@@ -341,11 +373,21 @@ inline const BindingTable& symbols() {
             product.abi.empty() || product.abi.front() == '0' || product.abi.find_first_not_of("0123456789") != std::string::npos)
             throw std::runtime_error("invalid SDK product identity");
         auto contracts = target ? collect_contracts(model) : import_contracts(model, product);
+        const auto *index = target && manual.index ? &*manual.index : nullptr;
+        auto primary_owner = [&](const std::string &name) {
+            const auto split = name.find('<');
+            return index && split != name.npos && !index->definitions.contains(name) &&
+                   index->template_definitions.contains(name.substr(0, split));
+        };
+        auto defined = [&](const std::string &name) {
+            return index && (index->definitions.contains(name) || primary_owner(name));
+        };
         std::set<std::string> forward;
         std::map<std::string, std::size_t> templates;
         std::set<std::string> includes;
         std::map<std::string, const Signature *> aliases;
         std::map<std::string, const Declaration *> values, enums;
+        std::map<std::string, const Declaration *> native_records;
         std::set<std::string> visiting, emitted;
         std::ostringstream alias_declarations;
         std::map<std::string, std::ostringstream> nested;
@@ -370,13 +412,17 @@ inline const BindingTable& symbols() {
             if (scope.kind == ScopeKind::Namespace) identifier(local(path));
         for (const auto &[name, symbol]: model.symbols) {
             const auto &source = symbol.sources.front();
+            if (source.complete) native_records.emplace(name, &source);
             if (source.opaque) {
                 identifier(source.name);
                 opaque.insert(name);
                 nested[source.owner] << "    struct " << source.name << ";\n";
             }
             if (symbol.signature.kind == Kind::Value || symbol.signature.kind == Kind::Enum) {
-                identifier(source.name);
+                if (symbol.signature.kind == Kind::Value && source.name.find('<') != source.name.npos) {
+                    if (!source.owner.empty()) throw std::runtime_error("nested value specialization: " + name);
+                    if (defined(name)) throw std::runtime_error("manual definition conflicts with value: " + name);
+                } else identifier(source.name);
                 if (known_type(name) || model.overloads.at(name).size() != 1)
                     throw std::runtime_error("value type name collision: " + name);
                 auto &types = symbol.signature.kind == Kind::Value ? values : enums;
@@ -402,11 +448,11 @@ inline const BindingTable& symbols() {
         auto verify_value = [&](const Type &type) {
             const auto &resolved = underlying(type);
             if (resolved.layers.empty() && !known_type(resolved.base) && !aliases.contains(resolved.base) &&
-                !values.contains(resolved.base) && !enums.contains(resolved.base))
+                !values.contains(resolved.base) && !enums.contains(resolved.base) && !native_records.contains(resolved.base))
                 throw std::runtime_error("unverified by-value type: " + type.spelling());
         };
         auto declare = [&](auto &self, const std::string &base) -> void {
-            if (values.contains(base) || enums.contains(base) || opaque.contains(base)) return;
+            if ((values.contains(base) && base.find('<') == base.npos) || enums.contains(base) || opaque.contains(base)) return;
             if (auto it = aliases.find(base); it != aliases.end()) {
                 if (emitted.contains(base)) return;
                 if (!visiting.insert(base).second) throw std::runtime_error("cyclic type alias: " + base);
@@ -470,6 +516,7 @@ inline const BindingTable& symbols() {
             if (!added && it->second != arity) throw std::runtime_error("inconsistent template arity: " + id);
         };
         for (const auto &[name, alias]: aliases) declare(declare, name);
+        for (const auto &[name, value]: values) declare(declare, name);
         std::ostringstream enum_defs;
         for (const auto &[name, decl]: enums) {
             const auto &base = model.symbols.at(name).signature.type;
@@ -510,13 +557,14 @@ inline const BindingTable& symbols() {
         };
         using Fields = std::map<std::size_t, const Symbol *>;
         std::map<std::string, Fields> layouts;
+        std::map<std::string, std::vector<const Signature *>> special_members;
         std::string layout_platform;
         auto select_platform = [&](const std::string &platform) {
             if (layout_platform.empty()) layout_platform = platform;
             if (layout_platform != platform) throw std::runtime_error("generate one layout platform at a time");
         };
         std::map<std::string, std::vector<std::pair<std::string, std::size_t>>> bases;
-        std::set<std::string> base_types, secondary_types;
+        std::set<std::string> base_types;
         for (const auto &[name, platforms]: model.base_offsets)
             for (const auto &[platform, rules]: platforms) select_platform(platform);
         for (const auto &[name, platforms]: model.value_constraints)
@@ -526,6 +574,16 @@ inline const BindingTable& symbols() {
                 for (const auto &[platform, rule]: symbol.rules) select_platform(platform);
         for (const auto &[key, symbol]: model.symbols) {
             const auto &source = symbol.sources.front();
+            const auto owner = parse_type(source.owner).base;
+            if (native_records.contains(owner) && !defined(owner)) {
+                const auto &sig = symbol.signature;
+                if (sig.is_virtual) throw std::runtime_error("virtual complete class requires CPP_DECLARATIONS: " + key);
+                if (sig.kind == Kind::Constructor || sig.kind == Kind::Destructor) {
+                    for (const auto &param: sig.parameters) check(param);
+                    special_members[owner].push_back(&sig);
+                }
+                if (sig.kind == Kind::Field && !sig.dynamic_field) check(sig.type);
+            }
             if (values.contains(source.owner) || enums.contains(source.owner)) {
                 if (symbol.signature.kind != Kind::Field || symbol.signature.dynamic_field || !values.contains(source.owner))
                     throw std::runtime_error("invalid value member: " + key);
@@ -542,6 +600,8 @@ inline const BindingTable& symbols() {
                     if (!entry.applies(layout_platform)) continue;
                     const auto &base = entry.name;
                     if (!methods.contains(base)) throw std::runtime_error("unknown base: " + key + ": " + base);
+                    if (native_records.contains(key) && !native_records.contains(base))
+                        throw std::runtime_error("complete class requires complete base: " + key + ": " + base);
                     if (!seen.insert(base).second) throw std::runtime_error("duplicate base: " + key + ": " + base);
                     const bool primary = bases[key].empty();
                     std::size_t offset = 0;
@@ -552,7 +612,6 @@ inline const BindingTable& symbols() {
                     if (primary != (offset == 0)) throw std::runtime_error("invalid base offset: " + key + ": " + base);
                     bases[key].emplace_back(base, offset);
                     base_types.insert(base);
-                    if (!primary) secondary_types.insert(base);
                 }
             }
             if (symbol.signature.kind != Kind::Field || symbol.signature.dynamic_field) continue;
@@ -571,6 +630,12 @@ inline const BindingTable& symbols() {
         // Emit complete aggregates in dependency order. Never synthesize padding for an ABI value.
         std::ostringstream value_defs;
         std::set<std::string> complete;
+        auto check_extent = [&](std::ostream &checks, const std::string &name) {
+            if (auto it = model.value_constraints.find(name); it != model.value_constraints.end())
+                for (const auto &[attr, rule]: it->second.at(layout_platform))
+                    checks << "static_assert(" << (attr == "size" ? "sizeof" : "alignof") << "(" << name << ") == "
+                           << std::get<StaticFieldOffset>(rule.implementation).value << ");\n";
+        };
         auto emit_value = [&](auto &self, const std::string &name) -> void {
             if (complete.contains(name)) return;
             if (!visiting.insert(name).second) throw std::runtime_error("recursive by-value layout: " + name);
@@ -594,18 +659,19 @@ inline const BindingTable& symbols() {
                 fields << ";\n";
                 for (const auto &[platform, rule]: field.rules) {
                     includes.insert("stddef.h");
-                    checks << "static_assert(offsetof(" << name << ", " << member << ") == "
+                    checks << "static_assert(" << (name.find(',') == name.npos ? "offsetof" : "__builtin_offsetof")
+                           << "(" << name << ", " << member << ") == "
                            << std::get<StaticFieldOffset>(rule.implementation).value << ");\n";
                 }
             }
-            if (auto it = model.value_constraints.find(name); it != model.value_constraints.end())
-                for (const auto &[attr, rule]: it->second.at(layout_platform))
-                    checks << "static_assert(" << (attr == "size" ? "sizeof" : "alignof") << "(" << name << ") == "
-                           << std::get<StaticFieldOffset>(rule.implementation).value << ");\n";
+            check_extent(checks, name);
             const auto &owner = values.at(name)->owner;
             auto &defs = owner.empty() ? value_defs : nested[owner];
             const auto id = owner.empty() ? open_namespace(defs, name) : values.at(name)->name;
-            defs << "struct " << id << " {\n" << fields.str() << "};\n"
+            if (id.find('<') != id.npos) defs << "template<> ";
+            defs << "struct " << id << " {\n" << fields.str();
+            if (index && index->members.contains(name)) defs << index->members.at(name).body << '\n';
+            defs << "};\n"
                        << "static_assert(__is_standard_layout(" << name << ") && __is_aggregate(" << name
                        << ") && __is_trivial(" << name << ") && __is_trivially_copyable(" << name << "));\n"
                        << checks.str();
@@ -629,8 +695,24 @@ inline const BindingTable& symbols() {
             }
         }
         std::map<std::string, const ImportContract *> addresses;
+        std::ostringstream probes;
+        NameOffsets lifecycle;
         for (const auto &contract: contracts) {
-            const auto &d = model.symbols.at(contract.key).sources.front();
+            const auto &symbol = model.symbols.at(contract.key);
+            const auto &d = symbol.sources.front();
+            if (!symbol.native_variant.empty()) {
+                // Special members have no member pointer. A private probe carries
+                // the owner and exact parameter types into the target AST.
+                for (const auto &p: contract.signature.parameters) check(p);
+                probes << d.owner << "* ";
+                lifecycle.emplace(contract.key, NameLocation{static_cast<unsigned>(probes.tellp()), symbol.native_variant});
+                probes << "special_" << lifecycle.size() << '(';
+                for (std::size_t i = 0; i < d.parameters.size(); ++i)
+                    probes << (i ? ", " : "") << d.parameters[i];
+                if (d.variadic) probes << (d.parameters.empty() ? "..." : ", ...");
+                probes << ");\n";
+                continue;
+            }
             if (contract.signature.address_only) {
                 identifier(d.address_alias);
                 if (!addresses.emplace(d.address_alias, &contract).second)
@@ -670,8 +752,34 @@ inline const BindingTable& symbols() {
 #endif
 
 namespace )" << product.ns << " {\n";
+        std::set<std::string> projected;
+        std::vector<CppDeclarations::Reference> references;
         auto emit = [&](const ImportContract *fn) {
-            const auto &d = model.symbols.at(fn->key).sources.front();
+            const auto &symbol = model.symbols.at(fn->key);
+            auto d = symbol.sources.front();
+            const auto owner = parse_type(d.owner).base;
+            const auto scope = owner.empty() ? d.namespace_prefix : owner + "::";
+            const auto split = fn->signature.kind == Kind::Function ? instance_start(d.name) : d.name.npos;
+            const bool specialize = split != d.name.npos && symbol.cpp_alias.empty();
+            const bool reuse_template = specialize && index && index->function_templates.contains(scope + d.name.substr(0, split));
+            if (reuse_template && index->members.contains(owner) &&
+                index->members.at(owner).local_templates.contains(d.name.substr(0, split)))
+                throw std::runtime_error("local member template conflicts with import: " + fn->key);
+            const bool reuse_free = index && owner.empty() && !specialize && symbol.cpp_alias.empty() &&
+                                    index->functions.contains(scope + d.name);
+            if (defined(owner) || reuse_template || reuse_free) {
+                if (fn->signature.dynamic_field || !index->resolve)
+                    throw std::runtime_error("unsupported manual import: " + fn->key);
+                references.push_back({fn, owner, scope + (symbol.cpp_alias.empty() ? d.name : symbol.cpp_alias),
+                                      specialize, primary_owner(owner)});
+                return;
+            }
+            if (fn->signature.kind == Kind::Function) {
+                d.name = consumer_name(symbol);
+                d.parameters = fn->signature.parameters;
+                if (!projected.insert(symbol_key(d)).second)
+                    throw std::runtime_error("duplicate consumer function: " + symbol_key(d));
+            }
             if (d.owner.empty()) open_namespace(out, d.namespace_prefix + d.name);
             prototype(out, d, *fn, target ? &offsets : nullptr);
             if (d.owner.empty() && !d.namespace_prefix.empty()) out << "}\n";
@@ -700,7 +808,7 @@ namespace )" << product.ns << " {\n";
             close_namespace(out, name, id);
         }
         for (const auto &[name, decl]: values) {
-            if (!decl->owner.empty()) continue;
+            if (!decl->owner.empty() || name.find('<') != name.npos) continue;
             const auto id = open_namespace(out, name);
             out << "struct " << id << ";\n";
             close_namespace(out, name, id);
@@ -716,9 +824,15 @@ namespace )" << product.ns << " {\n";
             close_namespace(out, name, id);
         }
         if (!manual.source.empty()) out << manual.source << '\n';
+        for (const auto &[name, decl]: values) {
+            if (name.find('<') == name.npos) continue;
+            const auto id = open_namespace(out, name);
+            out << "template<> struct " << id << ";\n";
+            close_namespace(out, name, id);
+        }
         out << alias_declarations.str();
         for (const auto &[name, functions]: methods)
-            if (name.find('<') != name.npos) {
+            if (name.find('<') != name.npos && !defined(name)) {
                 const auto id = open_namespace(out, name);
                 out << "template<> class " << id << ";\n";
                 close_namespace(out, name, id);
@@ -752,8 +866,21 @@ namespace )" << product.ns << " {\n";
         }
         // Compute padding only for known target ABI types; the generated assertions verify it.
         struct Extent { std::size_t size, alignment; };
+        // A generated prefix can be used for field access, never as a subobject extent.
         std::map<std::string, Extent> extents;
-        std::set<std::string> active;
+        for (const auto &[name, platforms]: model.value_constraints) {
+            const auto &constraints = platforms.at(layout_platform);
+            if (constraints.size() != 2) {
+                if (methods.contains(name) && !native_records.contains(name) && !defined(name))
+                    throw std::runtime_error("view layout requires both size and align: " + name);
+                continue;
+            }
+            const auto size = std::get<StaticFieldOffset>(constraints.at("size").implementation).value;
+            const auto align = std::get<StaticFieldOffset>(constraints.at("align").implementation).value;
+            if (size % align) throw std::runtime_error("size is not a multiple of align: " + name);
+            extents.emplace(name, Extent{static_cast<std::size_t>(size), static_cast<std::size_t>(align)});
+        }
+        std::set<std::string> active, records_emitted;
         const std::size_t word = layout_platform == "android32" ? 4 : 8;
         const std::size_t long_size = layout_platform == "win" ? 4 : word;
         const std::map<std::string, std::size_t> widths{
@@ -763,11 +890,54 @@ namespace )" << product.ns << " {\n";
             {"double", 8}, {"long long", 8}, {"unsigned long long", 8}, {"int64_t", 8}, {"uint64_t", 8},
             {"long", long_size}, {"unsigned long", long_size}, {"size_t", word}, {"ptrdiff_t", word},
             {"intptr_t", word}, {"uintptr_t", word}};
+        if (index)
+            for (const auto &[name, fragment]: index->members) {
+                if (name.empty() || (!methods.contains(name) && !values.contains(name)))
+                    throw std::runtime_error("unknown --cpp-members class: " + name);
+                if (fragment.lifetime && !native_records.contains(name))
+                    throw std::runtime_error("special members require complete class: " + name);
+                if (defined(name)) throw std::runtime_error("--cpp-members requires an SDK-generated class: " + name);
+            }
         auto emit_record = [&](auto &self, const std::string &name) -> void {
-            if (extents.contains(name)) return;
+            if (records_emitted.contains(name)) return;
             if (!active.insert(name).second) throw std::runtime_error("recursive by-value layout: " + name);
             const auto &functions = methods.at(name);
             const auto &fields = layouts[name];
+            const auto short_name = local(name);
+            const auto id = short_name.substr(0, short_name.find('<'));
+            const auto suffix = id == name ? name : id + "_" + std::to_string(records_emitted.size() + active.size());
+            const auto probe = "sdk_probe_" + suffix;
+            auto emit_probe = [&] {
+                // Compare addresses only. The probe is never defined, constructed or imported.
+                out << "extern union " << probe << "_type { " << name << " object; unsigned char bytes[sizeof("
+                    << name << ")]; } " << probe << ";\n";
+                for (const auto &[base, offset]: bases[name])
+                    out << "static_assert(static_cast<const void*>(static_cast<" << base << "*>(__builtin_addressof(" << probe
+                        << ".object))) == static_cast<const void*>(&" << probe << ".bytes[" << offset << "]));\n";
+            };
+            auto check_record = [&] {
+                check_extent(out, name);
+                if (!fields.empty() || !bases[name].empty()) emit_probe();
+                for (const auto &[offset, field]: fields) {
+                    const auto &sig = field->signature;
+                    const auto &member = field->sources.front().name;
+                    const auto key = name + "::" + member;
+                    out << "static_assert(__is_same(decltype(&" << key << "), " << sig.type << " (" << name << "::*)";
+                    if (sig.array_count) out << "[" << sig.array_count << "]";
+                    out << "));\n"
+                        << "static_assert(static_cast<const volatile void*>(__builtin_addressof(" << probe << ".object."
+                        << member << ")) == static_cast<const volatile void*>(&" << probe << ".bytes[" << offset << "]));\n";
+                }
+                active.erase(name);
+                records_emitted.insert(name);
+            };
+            if (defined(name)) {
+                if (nested.contains(name))
+                    throw std::runtime_error("manual class conflicts with generated nested declarations: " + name);
+                for (auto fn: functions) emit(fn);
+                check_record();
+                return;
+            }
             // A forward declaration of the outer class cannot expose its nested types.
             auto require_owner = [&](const std::string &key) {
                 if (key.empty() || !model.types.contains(key)) return;
@@ -781,14 +951,59 @@ namespace )" << product.ns << " {\n";
                 for (const auto &param: fn->signature.parameters) require_owner(param);
             }
             for (const auto &[offset, field]: fields) require_owner(field->signature.type);
-            const auto short_name = local(name);
-            const auto id = short_name.substr(0, short_name.find('<'));
-            const auto suffix = id == name ? name : id + "_" + std::to_string(extents.size() + active.size());
-            const auto probe = "sdk_probe_" + suffix;
             std::ostringstream members, checks, inheritance;
+            auto write_record = [&](bool view) {
+                identifier(id);
+                open_namespace(out, name);
+                if (id != short_name) out << "template<> ";
+                out << "class ";
+                if (view && extents.contains(name)) out << "alignas(" << extents.at(name).alignment << ") ";
+                out << short_name << (view && !base_types.contains(name) ? " final" : "") << inheritance.str() << " {\n";
+                if (view) {
+                    out << "    " << id << "() = delete;\n    " << id << "(const " << id << "&) = delete;\n";
+                    if (!model.symbols.contains(name + "::operator=(" + name + " const&)"))
+                        out << "    " << id << "& operator=(const " << id << "&) = delete;\n";
+                    out << "    ~" << id << "() = delete;\n";
+                }
+                out << "public:\n";
+                if (nested.contains(name)) out << nested.at(name).str();
+                out << members.str();
+                if (index && index->members.contains(name)) out << index->members.at(name).body << '\n';
+                for (auto fn: functions) emit(fn);
+                out << "};\n";
+                close_namespace(out, name, short_name);
+            };
+            if (native_records.contains(name)) {
+                // The target compiler lays out complete objects. Offsets are assertions, not padding instructions.
+                for (const auto &[base, offset]: bases[name]) {
+                    self(self, base);
+                    inheritance << (offset ? ", " : " : ") << "public " << base;
+                }
+                for (const auto &member: native_records.at(name)->members) {
+                    const auto &sig = model.lookup(name + "::" + member).signature;
+                    require_owner(sig.type);
+                    const auto &type = underlying(model.types.at(sig.type));
+                    if (type.layers.empty() && native_records.contains(type.base)) self(self, type.base);
+                    members << "    " << sig.type << ' ' << member;
+                    if (sig.array_count) members << '[' << sig.array_count << ']';
+                    members << ";\n";
+                }
+                for (auto sig: special_members[name]) {
+                    members << "    " << (sig->kind == Kind::Destructor ? "~" : "") << id << '(';
+                    for (std::size_t i = 0; i < sig->parameters.size(); ++i)
+                        members << (i ? ", " : "") << sig->parameters[i];
+                    if (sig->variadic) members << (sig->parameters.empty() ? "..." : ", ...");
+                    members << ");\n";
+                }
+                write_record(false);
+                check_record();
+                return;
+            }
             std::size_t end = 0, alignment = 1;
             for (const auto &[base, offset]: bases[name]) {
                 self(self, base);
+                if (!extents.contains(base))
+                    throw std::runtime_error("view base requires size and align: " + name + ": " + base);
                 const auto extent = extents.at(base);
                 if (offset < end) throw std::runtime_error("overlapping base: " + name + ": " + base);
                 if (offset % extent.alignment) throw std::runtime_error("misaligned base: " + name + ": " + base);
@@ -803,11 +1018,6 @@ namespace )" << product.ns << " {\n";
                 end = offset + extent.size;
                 alignment = std::max(alignment, extent.alignment);
             }
-            // Empty base optimization must not collapse a secondary subobject to offset zero.
-            if (!end && fields.empty() && secondary_types.contains(name)) {
-                members << "    unsigned char sdk_base_anchor;\n";
-                end = 1;
-            }
             for (const auto &[offset, field]: fields) {
                 const auto &sig = field->signature;
                 const auto &d = field->sources.front();
@@ -815,18 +1025,11 @@ namespace )" << product.ns << " {\n";
                 const auto key = name + "::" + d.name;
                 if (offset < end) throw std::runtime_error("overlapping field: " + key);
                 Extent extent{word, word};
-                if (type.layers.empty() && methods.contains(type.base)) {
-                    self(self, type.base);
+                if (type.layers.empty() && (methods.contains(type.base) || values.contains(type.base))) {
+                    if (methods.contains(type.base)) self(self, type.base);
+                    if (!extents.contains(type.base))
+                        throw std::runtime_error("view field requires size and align: " + key + ": " + type.base);
                     extent = extents.at(type.base);
-                    if (!extent.size || (layouts[type.base].empty() && bases[type.base].empty()))
-                        throw std::runtime_error("missing nested layout: " + key);
-                } else if (type.layers.empty() && values.contains(type.base)) {
-                    auto it = model.value_constraints.find(type.base);
-                    if (it == model.value_constraints.end() || it->second.at(layout_platform).size() != 2)
-                        throw std::runtime_error("view field requires value size and align: " + key);
-                    const auto &constraints = it->second.at(layout_platform);
-                    extent.size = std::get<StaticFieldOffset>(constraints.at("size").implementation).value;
-                    extent.alignment = std::get<StaticFieldOffset>(constraints.at("align").implementation).value;
                 } else if (type.layers.empty() && aliases.contains(type.base)) {
                     // Callback aliases have the target's pointer size and alignment.
                 } else if (type.layers.empty()) {
@@ -854,46 +1057,38 @@ namespace )" << product.ns << " {\n";
                 end = offset + count * extent.size;
             }
             active.erase(name);
-            const auto size = (end + alignment - 1) / alignment * alignment;
-            if (size > end && base_types.contains(name))
-                members << "    unsigned char sdk_tail[" << size - end << "];\n";
-            extents.emplace(name, Extent{size, alignment});
+            auto size = (end + alignment - 1) / alignment * alignment;
+            if (extents.contains(name)) {
+                const auto declared = extents.at(name);
+                if (declared.alignment < alignment) throw std::runtime_error("view alignment too small: " + name);
+                if (declared.size < end) throw std::runtime_error("view size too small: " + name);
+                alignment = declared.alignment;
+                size = declared.size;
+                if (size > end) members << "    unsigned char sdk_tail[" << size - end << "];\n";
+            }
+            records_emitted.insert(name);
             out << '\n';
             if (name.empty()) {
                 for (auto fn: functions) emit(fn);
                 return;
             }
-            identifier(id);
-            open_namespace(out, name);
-            if (id != short_name) out << "template<> ";
-            // These are non-owning API views, even when a field prefix is known.
-            out << "class " << short_name << (base_types.contains(name) ? "" : " final") << inheritance.str()
-                << " {\n    " << id << "() = delete;\n    "
-                << id << "(const " << id << "&) = delete;\n";
-            if (!model.symbols.contains(name + "::operator=(" + name + " const&)"))
-                out << "    " << id << "& operator=(const " << id << "&) = delete;\n";
-            out << "    ~" << id << "() = delete;\npublic:\n";
-            if (nested.contains(name)) out << nested.at(name).str();
-            out << members.str();
-            for (auto fn: functions) emit(fn);
-            out << "};\n";
-            close_namespace(out, name, short_name);
+            write_record(true);
             if (size) out << "static_assert(sizeof(" << name << ") == " << size << " && alignof(" << name << ") == " << alignment << ");\n";
-            if (!bases[name].empty() || (!fields.empty() && name.find(',') != name.npos)) {
-                // Compare addresses only. The probe is never defined, constructed or imported.
-                out << "extern union " << probe << "_type { " << name << " object; unsigned char bytes[sizeof("
-                    << name << ")]; } " << probe << ";\n";
-                for (const auto &[base, offset]: bases[name])
-                    out << "static_assert(static_cast<const void*>(static_cast<" << base << "*>(&" << probe
-                        << ".object)) == static_cast<const void*>(&" << probe << ".bytes[" << offset << "]));\n";
-            }
+            if (!bases[name].empty() || (!fields.empty() && name.find(',') != name.npos)) emit_probe();
             out << checks.str();
         };
         for (const auto &[name, functions]: methods)
             if (!name.empty()) emit_record(emit_record, name);
         if (methods.contains("")) emit_record(emit_record, "");
+        if (index)
+            for (const auto &[name, fragment]: index->members) out << fragment.definitions;
         if (has_data) out << "#undef NATIVE_SDK_DATA\n";
         if (target) {
+            CppDeclarations::Resolved reused;
+            if (!references.empty()) {
+                reused = index->resolve(target->triple, out.str(), references);
+                out << reused.declarations;
+            }
             // A Loader export is part of the native contract, not a game observation.
             if (model.overloads.contains("LookupService") || model.symbols.contains("LookupService"))
                 throw std::runtime_error("reserved SDK name: LookupService");
@@ -905,7 +1100,15 @@ namespace )" << product.ns << " {\n";
             contracts.push_back({service_lookup_key, CallForm::Free,
                                  {Kind::Function, "bool", {"const char*", "const char*", "const char*", "unsigned", "void(**)()"}}, {}});
             out << "}} // namespace native_sdk::abi_v1\n";
-            const auto names = target->mangle(target->triple, out.str(), offsets);
+            auto analysis = out.str();
+            if (!lifecycle.empty()) {
+                analysis += "namespace " + product.ns + "::sdk_v" + product.abi + "::sdk_import_checks {\n";
+                for (auto &[key, location]: lifecycle) location.offset += static_cast<unsigned>(analysis.size());
+                offsets.merge(lifecycle);
+                analysis += probes.str() + "}\n";
+            }
+            auto names = target->mangle(target->triple, analysis, offsets);
+            names.merge(reused.links);
             std::set<std::string> unique;
             for (auto &contract: contracts) {
                 contract.link_name = names.at(contract.key);
