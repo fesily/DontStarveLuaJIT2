@@ -1,4 +1,5 @@
 layout Colour { size = 16; align = 4; a = 12; }
+layout KleiMath::Vector2<float> { size = 8; align = 4; x = 0; y = 4; }
 bind Simulation::Tint(Colour, Mode) = symbol("tint");
 bind current = symbol("current_object");
 bind Simulation::vtable = symbol("table");
@@ -21,3 +22,14 @@ bind Partial<(unsigned char)3>::vtable = symbol("partial_table");
 bind Variable<bool>::vtable = symbol("bool_table");
 bind Variable<int>::vtable = symbol("int_table");
 bind Map<RakNet::Replica3*,int,&DataStructures::compare<RakNet::Replica3*>>::count() const = symbol("map_count");
+layout cEntityManager { count = 8; }
+bind cEntityManager::GetComponent<RoadManagerComponent>() = symbol("_ZN14cEntityManager12GetComponentI20RoadManagerComponentEEPT_v");
+bind cSpatialHash<cEntity>::ApplyPred<QueryPred>(float, QueryPred&) const = symbol("apply_float");
+bind cSpatialHash<cEntity>::ApplyPred<QueryPred>(int, QueryPred&) const = symbol("apply_int");
+bind operator*<float>(float, float) as Multiply = symbol("multiply");
+layout cHashedString { size = 4; align = 4; hash = 0; }
+bind cHashedString::cHashedString(const char*) [C1] = symbol("hash_init");
+bind cHashedString::cHashedString(const cHashedString&) [C1] = symbol("hash_copy");
+bind cHashedString::cHashedString(const cHashedString&) [C2] = symbol("unused_hash_base");
+bind cHashedString::~cHashedString() [D1] = symbol("hash_destroy");
+bind TagSet::ContainsTag(cHashedString) const = symbol("_ZNK6TagSet11ContainsTagE13cHashedString");

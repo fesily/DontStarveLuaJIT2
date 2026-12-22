@@ -60,6 +60,7 @@ namespace native_sdk {
         std::vector<std::pair<std::string, std::int64_t>> enumerators;
         std::string namespace_prefix{}; // Includes trailing ::, distinct from the owning class.
         bool opaque = false;
+        bool complete = false; // Author permits native object use, including by-value calls.
     };
 
     std::vector<Declaration> import_broma(const std::filesystem::path &path);
@@ -100,7 +101,9 @@ namespace native_sdk {
         std::vector<Declaration> sources;
         std::map<std::string, std::ptrdiff_t> bindings;
         std::map<std::string, BindingRule> rules;
-        std::map<std::string, std::string> abi_entries{}; // Variant -> independently importable address key.
+        std::string cpp_alias{};
+        std::map<std::string, std::string> abi_entries{}; // Variant -> independently importable key.
+        std::string native_variant{}; // Physical entry for a compiler-generated special member call.
     };
 
     // A conflicted key has observations, but no usable symbol.
@@ -114,7 +117,7 @@ namespace native_sdk {
         std::map<std::string, VTableLayout> vtables;
         // Record -> platform -> direct base. These are ABI facts, not imports.
         std::map<std::string, std::map<std::string, std::map<std::string, BindingRule>>> base_offsets;
-        // Value -> platform -> optional size/align constraints, never padding instructions.
+        // Value or record -> platform -> size/align. Only generated views synthesize storage.
         std::map<std::string, std::map<std::string, std::map<std::string, BindingRule>>> value_constraints;
 
         const Symbol &lookup(const std::string &key_or_name) const;

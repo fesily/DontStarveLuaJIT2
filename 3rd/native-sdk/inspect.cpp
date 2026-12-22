@@ -26,7 +26,7 @@ namespace {
     void print_symbol(const std::string &key, const Symbol &symbol) {
         const auto &sig = symbol.signature;
         if (sig.kind == Kind::Alias) std::cout << "using ";
-        if (sig.kind == Kind::Record) std::cout << "class ";
+        if (sig.kind == Kind::Record) std::cout << (symbol.sources.front().complete ? "complete class " : "class ");
         if (sig.kind == Kind::Value) std::cout << "value ";
         if (sig.kind == Kind::Enum) std::cout << "enum class ";
         if (sig.address_only) std::cout << (sig.kind == Kind::Function ? "address function " : "address data ");
@@ -66,9 +66,11 @@ int main(int argc, char **argv) try {
     Product product;
     bool has_product = false;
     std::filesystem::path extension_header, declaration_header;
+    std::map<std::string, std::filesystem::path> member_headers;
     std::filesystem::path output;
     constexpr auto usage = "Usage: native-sdk --extension NAMESPACE FILE.hpp --target TRIPLE --emit-cpp DIR | "
-                           "native-sdk [--lookup NAME_OR_KEY | --emit-cpp DIR [--target TRIPLE] [--product NAME NS ABI] [--cpp-declarations FILE.hpp]] "
+                           "native-sdk [--lookup NAME_OR_KEY | --emit-cpp DIR [--target TRIPLE] [--product NAME NS ABI] "
+                           "[--cpp-declarations FILE.hpp] [--cpp-members CLASS FILE.inc]...] "
                            "[--bind PLATFORM RULES.bro]... FILE.bro ...";
     std::vector<Declaration> input;
     std::vector<BindingRule> rules;
@@ -83,6 +85,12 @@ int main(int argc, char **argv) try {
         } else if (arg == "--cpp-declarations" && i + 1 < argc && declaration_header.empty()) {
             declaration_header = argv[++i];
             if (declaration_header.empty()) throw std::runtime_error(usage);
+        } else if (arg == "--cpp-members" && i + 2 < argc) {
+            const auto owner = parse_type(argv[++i]);
+            if (owner.base.empty() || owner.base_const || !owner.layers.empty() || owner.array_count)
+                throw std::runtime_error("expected class name for --cpp-members");
+            if (!member_headers.emplace(owner.base, argv[++i]).second)
+                throw std::runtime_error("duplicate --cpp-members class: " + owner.base);
         } else if (arg == "--product" && i + 3 < argc && !has_product) {
             product = {argv[i + 1], argv[i + 2], argv[i + 3]};
             has_product = true;
@@ -108,6 +116,8 @@ int main(int argc, char **argv) try {
         }
     }
     if (!triple.empty() && output.empty()) throw std::runtime_error(usage);
+    if (!member_headers.empty() && (triple.empty() || !extension.empty()))
+        throw std::runtime_error("--cpp-members requires --target and SDK generation");
     if ((has_product || !declaration_header.empty()) && (output.empty() || !extension.empty())) throw std::runtime_error(usage);
     if (!extension.empty() && (triple.empty() || declarations || !rules.empty() || !query.empty()))
         throw std::runtime_error(usage);
@@ -123,17 +133,22 @@ int main(int argc, char **argv) try {
     }
     if (!output.empty()) {
         CppDeclarations manual;
-        if (!declaration_header.empty()) {
-            std::ifstream file(declaration_header, std::ios::binary);
-            if (!file) throw std::runtime_error("cannot read " + declaration_header.string());
-            manual.source.assign(std::istreambuf_iterator<char>(file), {});
-            if (manual.source.empty()) throw std::runtime_error("empty declaration header: " + declaration_header.string());
-        }
+        auto read_header = [](const std::filesystem::path &path) {
+            std::ifstream file(path, std::ios::binary);
+            if (!file) throw std::runtime_error("cannot read " + path.string());
+            std::string source{std::istreambuf_iterator<char>(file), {}};
+            if (source.empty()) throw std::runtime_error("empty declaration header: " + path.string());
+            return source;
+        };
+        if (!declaration_header.empty()) manual.source = read_header(declaration_header);
         const auto tables = triple.empty() && platforms.size() == 1 ? vtable_backend(*platforms.begin()) : VTableBackend{};
 #ifdef DST_SDK_CLANG
         const TargetBackend target{triple, clang_link_names};
         const auto headers = [&] {
-            if (!manual.source.empty() && !triple.empty()) manual.index = clang_declaration_index(triple, product, manual.source);
+            std::map<std::string, std::string> members;
+            for (const auto &[owner, path]: member_headers) members.emplace(owner, read_header(path));
+            if ((!manual.source.empty() || !members.empty()) && !triple.empty())
+                manual.index = clang_declaration_index(triple, product, manual.source, members);
             if (extension.empty()) return generate_cpp(model, triple.empty() ? nullptr : &target, product, tables, manual);
             std::ifstream input(extension_header, std::ios::binary);
             if (!input) throw std::runtime_error("cannot read " + extension_header.string());

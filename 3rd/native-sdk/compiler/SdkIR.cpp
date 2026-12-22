@@ -1,5 +1,6 @@
 #include "SdkIR.hpp"
 #include "CppAbi.hpp"
+#include "NameGrammar.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -88,8 +89,15 @@ namespace native_sdk {
 
         std::string qualified_name(const Declaration &d) {
             auto name = d.owner.empty() ? d.namespace_prefix + d.name : d.owner + "::" + d.name;
+            // Operator punctuation (notably '*') is not a type declarator.
             const auto op = name.rfind("::operator");
-            if (op != name.npos) return parse_type(name.substr(0, op)).base + name.substr(op);
+            if (op != name.npos || name.starts_with("operator")) {
+                const auto start = op == name.npos ? 0 : op + 2;
+                tao::pegtl::memory_input input(name.data() + start, name.size() - start, "operator");
+                if (tao::pegtl::parse<broma::operator_name>(input))
+                    return parse_type(name.substr(0, start)).base + name.substr(start, input.byte()) +
+                           parse_type(name.substr(start + input.byte())).base;
+            }
             return name.find('<') == name.npos ? name : parse_type(name).base;
         }
 
@@ -191,6 +199,8 @@ namespace native_sdk {
         std::set<std::string> conflicts;
         ScopeIndex index(declarations);
         for (auto &d: declarations) {
+            if (d.complete && (d.kind != Kind::Record || d.opaque))
+                throw std::runtime_error("invalid complete class: " + d.name);
             if (d.kind == Kind::Value || d.kind == Kind::Enum) {
                 if ((!d.owner.empty() && d.kind != Kind::Value) || !d.bases.empty() || !d.binds.empty() ||
                     (d.kind == Kind::Value ? d.members.empty() : d.type.empty()))
@@ -226,7 +236,8 @@ namespace native_sdk {
             auto key = symbol_key(d, sig);
             model.overloads[qualified_name(d)].insert(key);
             auto [it, inserted] = model.symbols.try_emplace(key, Symbol{sig, {}, {}, {}});
-            if (!inserted && (it->second.sources.front().opaque != d.opaque || it->second.sources.front().members != d.members ||
+            if (!inserted && (it->second.sources.front().complete != d.complete ||
+                              it->second.sources.front().opaque != d.opaque || it->second.sources.front().members != d.members ||
                               it->second.sources.front().enumerators != d.enumerators))
                 conflicts.insert(key);
             if (!inserted && (it->second.signature != sig || it->second.sources.front().vtable != d.vtable ||
@@ -290,7 +301,8 @@ namespace native_sdk {
                 const auto owner = rule.target.substr(0, pos);
                 const auto attr = rule.target.substr(pos + 2);
                 if ((attr == "size" || attr == "align") && model.symbols.contains(owner) &&
-                    model.symbols.at(owner).signature.kind == Kind::Value) {
+                    (model.symbols.at(owner).signature.kind == Kind::Value ||
+                     (model.symbols.at(owner).signature.kind == Kind::Record && !model.symbols.at(owner).sources.front().opaque))) {
                     auto value = std::get<StaticFieldOffset>(rule.implementation).value;
                     if (value <= 0 || (attr == "align" && (value & (value - 1))))
                         throw std::runtime_error(location + "invalid value constraint: " + rule.target);
@@ -313,18 +325,29 @@ namespace native_sdk {
                 if (!std::holds_alternative<Locator>(rule.implementation) || rule.vtable_address != VTableAddress::Automatic)
                     throw std::runtime_error(location + "ABI entry requires a plain locator: " + rule.target);
                 const auto &owner = logical.sources.front().owner;
-                const auto alias = rule.entry_alias.empty() ? owner + "_" + rule.abi_variant : rule.entry_alias;
+                const auto record = model.symbols.find(parse_type(owner).base);
+                const bool native = rule.entry_alias.empty() && record != model.symbols.end() &&
+                                    record->second.sources.front().complete;
+                const auto alias = native ? std::string{} :
+                                   rule.entry_alias.empty() ? owner + "_" + rule.abi_variant : rule.entry_alias;
                 const auto key = rule.target + "[" + rule.abi_variant + "]";
                 auto [entry, added] = model.symbols.try_emplace(key);
                 if (added) {
-                    Declaration address{};
-                    address.kind = Kind::Function;
-                    address.name = key;
-                    address.address_alias = alias;
-                    address.source = rule.source;
-                    address.line = rule.line;
-                    entry->second.signature = signature(model, address);
-                    entry->second.sources.push_back(std::move(address));
+                    Declaration physical{};
+                    physical.kind = Kind::Function;
+                    physical.name = key;
+                    physical.address_alias = alias;
+                    physical.source = rule.source;
+                    physical.line = rule.line;
+                    if (native) {
+                        physical.owner = owner;
+                        physical.type = "void";
+                        physical.parameters = logical.signature.parameters;
+                        physical.variadic = logical.signature.variadic;
+                        entry->second.native_variant = rule.abi_variant;
+                    }
+                    entry->second.signature = signature(model, physical);
+                    entry->second.sources.push_back(std::move(physical));
                     logical.abi_entries.emplace(rule.abi_variant, key);
                 } else if (!logical.abi_entries.contains(rule.abi_variant) ||
                            entry->second.sources.front().address_alias != alias) {
@@ -336,6 +359,13 @@ namespace native_sdk {
                 rule.entry_alias.clear();
             } else if (kind == Kind::Constructor || kind == Kind::Destructor) {
                 throw std::runtime_error(location + "missing ABI entry variant: " + rule.target);
+            } else if (!rule.entry_alias.empty()) {
+                if (kind != Kind::Function || logical.signature.address_only)
+                    throw std::runtime_error(location + "alias requires a typed function: " + rule.target);
+                if (!logical.cpp_alias.empty() && logical.cpp_alias != rule.entry_alias)
+                    throw std::runtime_error(location + "conflicting function alias: " + rule.target);
+                logical.cpp_alias = std::move(rule.entry_alias);
+                rule.entry_alias.clear();
             }
             auto &symbol = it->second;
             if (rule.vtable_address != VTableAddress::Automatic &&
@@ -363,7 +393,7 @@ namespace native_sdk {
                 }
             } else if (std::holds_alternative<Offset>(rule.implementation))
                 throw std::runtime_error(location + "offset() requires a dynamic field: " + rule.target);
-            else if (kind != Kind::Function && kind != Kind::Global && !symbol.signature.address_only)
+            else if (symbol.signature.kind != Kind::Function && symbol.signature.kind != Kind::Global)
                 throw std::runtime_error(location + "not a data symbol: " + rule.target);
             if (std::holds_alternative<CustomImplementation>(rule.implementation) && !symbol.signature.supports_adapter())
                 throw std::runtime_error(location + "custom() requires a typed adapter: " + rule.target);

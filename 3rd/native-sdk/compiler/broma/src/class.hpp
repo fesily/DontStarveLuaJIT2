@@ -62,11 +62,22 @@ namespace broma {
 		tagged_rule<superclass_statement, qualified>
 	> {};
 
+	struct complete_class : seq<TAO_PEGTL_KEYWORD("complete"), whitespace, at<keyword_class>> {};
+
+	template <>
+	struct run_action<complete_class> {
+		template <typename T>
+		static void apply(T&, Root*, ScratchData* scratch) {
+			scratch->wip_class.complete = true;
+		}
+	};
+
 	/// @brief A class declaration.
 	struct class_statement :
 	seq<
 		rule_begin<class_statement>,
 		sep,
+		opt<complete_class>,
 		tagged_rule<class_statement, keyword_class>,
 		whitespace,
 		named_rule("class name", qualified),

@@ -45,9 +45,9 @@ namespace native_sdk {
         struct field_value : displacement {};
         struct variant_name : ascii::identifier {};
         struct entry_alias : ascii::identifier {};
-        struct entry : seq<one<'['>, skip, variant_name, skip, one<']'>, skip,
+        struct entry : seq<opt<one<'['>, skip, variant_name, skip, one<']'>, skip>,
                            opt<TAO_PEGTL_KEYWORD("as"), plus<ascii::space>, entry_alias, skip>> {};
-        struct statement : if_must<begin_rule, skip, target, skip, opt<arguments, skip, opt<qualifier>, skip, opt<entry>>, one<'='>, skip,
+        struct statement : if_must<begin_rule, skip, target, skip, opt<arguments, skip, opt<qualifier>, skip, entry>, one<'='>, skip,
                                    sor<custom, locator, call<TAO_PEGTL_KEYWORD("offset"), field_value>>, skip, one<';'>> {};
         struct layout_owner : names::qualified_record {};
         struct layout_name : ascii::identifier {};
@@ -83,10 +83,7 @@ namespace native_sdk {
         template<>
         struct action<target> {
             static void apply(const auto &in, State &state) {
-                const auto name = in.string();
-                const auto pos = name.rfind("::operator");
-                state.decl.name = parse_type(name.substr(0, pos)).base;
-                if (pos != name.npos) state.decl.name += name.substr(pos);
+                state.decl.name = in.string();
             }
         };
         template<>

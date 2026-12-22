@@ -84,5 +84,6 @@ bind btSequentialImpulseConstraintSolver::resolveSingleConstraintRowLowerLimitSI
 bind btSequentialImpulseConstraintSolver::resolveSplitPenetrationImpulseCacheFriendly(btSolverBody&, btSolverBody&, btSolverConstraint const&) = symbol("_ZN35btSequentialImpulseConstraintSolver43resolveSplitPenetrationImpulseCacheFriendlyER12btSolverBodyS1_RK18btSolverConstraint");
 bind btSequentialImpulseConstraintSolver::solveGroupCacheFriendlySplitImpulseIterations(btCollisionObject**, int, btPersistentManifold**, int, btTypedConstraint**, int, btContactSolverInfo const&, btIDebugDraw*) = symbol("_ZN35btSequentialImpulseConstraintSolver45solveGroupCacheFriendlySplitImpulseIterationsEPP17btCollisionObjectiPP20btPersistentManifoldiPP17btTypedConstraintiRK19btContactSolverInfoP12btIDebugDraw");
 
+layout btMotionState { size = 8; align = 8; }
 bind MyMotionState::getWorldTransform(btTransform&) const = symbol("_ZNK13MyMotionState17getWorldTransformER11btTransform");
 bind MyMotionState::setWorldTransform(btTransform const&) = symbol("_ZN13MyMotionState17setWorldTransformERK11btTransform");

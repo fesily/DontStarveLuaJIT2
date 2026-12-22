@@ -216,6 +216,7 @@ namespace broma {
 		std::vector<Field> fields; ///< All the fields parsed in the class.
 		std::string source; ///< The source file where this class was defined.
 		size_t line = 0; ///< The line number where this class was defined at in the file.
+		bool complete = false;
 
 		inline bool operator==(Class const& c) const {
 			return name == c.name;

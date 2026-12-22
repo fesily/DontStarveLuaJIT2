@@ -17,7 +17,7 @@ namespace broma {
 			sep,
 			tagged_rule<function_proto, type>,
 			sep,
-			tagged_rule<function_proto, identifier>,
+			tagged_rule<function_proto, free_name>,
 			arg_list>
 		{};
 
@@ -39,7 +39,7 @@ namespace broma {
 	};
 
 	template <>
-	struct run_action<tagged_rule<function_proto, identifier>> {
+	struct run_action<tagged_rule<function_proto, free_name>> {
 		template <typename T>
 		static void apply(T& input, Root* root, ScratchData* scratch) {
 			scratch->wip_fn_proto.name = input.string();

@@ -19,7 +19,9 @@ namespace broma {
             TAO_PEGTL_STRING("++"), TAO_PEGTL_STRING("--"), TAO_PEGTL_STRING("->"),
             TAO_PEGTL_STRING("<<"), TAO_PEGTL_STRING(">>"), TAO_PEGTL_STRING("&&"), TAO_PEGTL_STRING("||"),
             one<'=', '!', '<', '>', '+', '-', '*', '/', '%', '^', '&', '|', '~', ','>>> {};
-    struct member_name : sor<operator_name, ascii::identifier> {};
+    struct function_base : sor<operator_name, ascii::identifier> {};
+    struct member_name : seq<function_base, opt<instance>> {};
+    struct free_name : sor<seq<operator_name, instance>, record_name> {};
     struct namespace_name : list<ascii::identifier, TAO_PEGTL_STRING("::")> {};
     template<class Item, class Space>
     struct namespace_block : if_must<TAO_PEGTL_KEYWORD("namespace"), Space, namespace_name, Space,

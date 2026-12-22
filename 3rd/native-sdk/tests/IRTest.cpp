@@ -69,6 +69,27 @@ int main(int argc, char **argv) try {
     extra.back().platform = "linux";
     check(build_model(input, extra).lookup(rule.target).rules.size() == 2, "independent platforms");
     auto parse = [](std::string_view s) { return parse_bindings(s, "test.bro", "win"); };
+    auto records = import_broma(fixtures / "Complete.bro");
+    const auto full = build_model(records, parse("layout Game::Pair { size = 8; align = 4; a = 4; }"));
+    check(full.lookup("Game::Pair").sources.front().complete && !full.lookup("Game::Registry").sources.front().complete,
+          "complete is scoped to a single record");
+    const auto native = generate_cpp(full).declarations;
+    check(native.find("int z;") < native.find("float a;") && native.find("float a;") != native.npos &&
+          native.find("sizeof(Game::Pair) == 8") != native.npos && native.find("Pair() = delete") == native.npos &&
+          native.find("~Hash();") != native.npos && native.find("Registry() = delete") != native.npos &&
+          native.find("Game::Pair Read(Game::Hash) const") != native.npos, "native object declarations");
+    const auto hash_entries = build_model(records, parse(R"(
+        bind Game::Hash::Hash(const Game::Hash&) [ctor] = symbol("copy");
+        bind Game::Hash::~Hash() [dtor] as DestroyHash = symbol("destroy");
+    )"));
+    const auto &ctor = hash_entries.lookup("Game::Hash::Hash(Game::Hash const&)[ctor]");
+    check(ctor.signature.importable() && !ctor.signature.data_import() &&
+          hash_entries.lookup("Game::Hash::~Hash()[dtor]").signature.address_only, "native and explicit address imports");
+    rejects([&] { generate_cpp(hash_entries); }, "requires --target");
+    auto hash_view = full.lookup("Game::Hash").sources.front();
+    hash_view.complete = false;
+    records.push_back(hash_view);
+    check(build_model(records).conflicts.contains("Game::Hash"), "conflicting class ownership");
     auto scoped = import_broma(fixtures / "Scopes.bro");
     const auto scopes = build_model(scoped, parse(R"(
         bind RakNet::RakString::operator=(const RakNet::RakString&) = symbol("assign");
@@ -150,6 +171,35 @@ int main(int argc, char **argv) try {
     rejects([&] { build_model(lifecycle, parse("bind Controller::~Controller() [D0] = resolve(F);")); }, "unsupported ABI entry");
     const TargetBackend windows{"x86_64-pc-windows-msvc", nullptr};
     rejects([&] { generate_cpp(entries, &windows); }, "incompatible target ABI");
+    auto function_instances = import_broma(fixtures / "FunctionInstances.bro");
+    const auto function_rules = parse(R"(
+        bind cEntityManager::GetComponent<RoadManagerComponent>() = symbol("road");
+        bind cSpatialHash<cEntity>::ApplyPred<QueryPred>(KleiMath::Vector2<float>, float, QueryPred&) const = symbol("point");
+        bind cSpatialHash<cEntity>::ApplyPred<QueryPred>(float, QueryPred&) const = symbol("radius");
+        bind Math::operator*<float>(float, float) as Multiply = symbol("mul");
+        bind Math::Read<Box<(unsigned char)3>>(int) as ReadByte = symbol("read");
+    )");
+    const auto concrete = build_model(function_instances, function_rules);
+    for (const auto &rule: function_rules)
+        check(concrete.lookup(rule.target).rules.contains("win"), "function instance binding");
+    check(concrete.overloads.at("cSpatialHash<cEntity>::ApplyPred<QueryPred>").size() == 2 &&
+          concrete.lookup("cSpatialHash<cEntity>::ApplyPred<QueryPred>(float,QueryPred&) const").signature.is_const,
+          "overloaded const method instances");
+    rejects([&] { generate_cpp(concrete); }, "unverified by-value type: KleiMath::Vector2<float>");
+    std::erase_if(function_instances, [](const auto &d) { return d.parameters.size() == 3; });
+    auto supported = function_rules;
+    supported.erase(supported.begin() + 1);
+    const auto typed = generate_cpp(build_model(function_instances, supported));
+    check(typed.declarations.find("RoadManagerComponent* GetComponent_RoadManagerComponent()") != std::string::npos &&
+          typed.declarations.find("OtherComponent* GetComponent_OtherComponent()") != std::string::npos &&
+          typed.declarations.find("void ApplyPred_QueryPred(float, QueryPred&) const") != std::string::npos &&
+          typed.declarations.find("float Multiply(float, float)") != std::string::npos &&
+          typed.declarations.find("int ReadByte(int)") != std::string::npos &&
+          typed.bindings.find("Math::operator*<float>(float,float)") != std::string::npos, "typed consumer aliases");
+    rejects([&] { generate_cpp(build_model(function_instances, parse(R"(
+        bind cEntityManager::GetComponent<RoadManagerComponent>() as Get = symbol("road");
+        bind cEntityManager::GetComponent<OtherComponent>() as Get = symbol("other");
+    )"))); }, "duplicate consumer function");
     auto instances = import_broma(fixtures / "Instances.bro");
     auto specialized = build_model(instances, parse(R"(
         bind Lunar<AnimStateLuaProxy>::thunk(lua_State*) = symbol("thunk");
@@ -269,11 +319,37 @@ int main(int argc, char **argv) try {
     rejects([&] { derive("layout Composite { base(Root) = 8; }"); }, "not a direct base");
     rejects([&] { derive("layout Composite { base(Primary) = 4; }"); }, "invalid base offset");
     rejects([&] { derive("layout Composite { base(Secondary) = 4; base(Secondary) = 8; }"); }, "duplicate base");
-    rejects([&] { derive("layout Secondary { index = 0; } layout Composite { base(Secondary) = 5; }"); }, "misaligned base");
-    rejects([&] { derive("layout Root { id = 8; } layout Composite { base(Secondary) = 4; }"); }, "overlapping base");
-    rejects([&] { derive("layout Composite { base(Secondary) = 8; value = 8; }"); }, "overlapping field");
-    check(derive("layout Composite { base(Secondary) = 8; }").declarations !=
-          derive("layout Composite { base(Secondary) = 16; }").declarations, "secondary offset is part of ABI");
+    const std::string primary_layout = "layout Root { size = 8; align = 4; id = 0; } layout Primary { size = 8; align = 4; } ";
+    const auto sized = primary_layout + "layout Secondary { size = 8; align = 4; } ";
+    rejects([&] { derive("layout Root { id = 0; } layout Composite { base(Secondary) = 8; }"); }, "Primary: Root");
+    rejects([&] { derive(primary_layout + "layout Composite { base(Secondary) = 8; }"); }, "Composite: Secondary");
+    rejects([&] { derive(sized + "layout Composite { base(Secondary) = 9; }"); }, "misaligned base");
+    rejects([&] { derive(sized + "layout Composite { base(Secondary) = 4; }"); }, "overlapping base");
+    rejects([&] { derive(sized + "layout Composite { base(Secondary) = 8; value = 12; }"); }, "overlapping field");
+    const auto sized_header = derive(sized + "layout Composite { base(Secondary) = 8; }").declarations;
+    check(sized_header.find("class alignas(4) Secondary") != sized_header.npos &&
+          sized_header.find("sdk_tail[8]") != sized_header.npos && sized_header.find("sdk_base_anchor") == sized_header.npos,
+          "opaque secondary base has its full declared storage");
+    check(sized_header != derive(sized + "layout Composite { base(Secondary) = 16; }").declarations,
+          "secondary offset is part of ABI");
+    auto embed = [&](std::string_view rules) {
+        return generate_cpp(build_model({{Kind::Record, {}, "Storage"}, {Kind::Field, "Storage", "id", "int"},
+                                         {Kind::Record, {}, "Parent"}, {Kind::Field, "Parent", "element", "Storage"}},
+                                        parse(rules)));
+    };
+    rejects([&] { embed("layout Storage { id = 0; } layout Parent { element = 0; }"); }, "view field requires size and align");
+    rejects([&] { embed("layout Storage { size = 8; }"); }, "both size and align");
+    rejects([&] { embed("layout Storage { size = 12; align = 8; }"); }, "multiple of align");
+    rejects([&] { embed("layout Storage { size = 8; align = 2; id = 0; }"); }, "alignment too small");
+    rejects([&] { embed("layout Storage { size = 8; align = 4; id = 8; }"); }, "size too small");
+    rejects([&] { embed("layout Storage { size = 8; align = 8; } layout Parent { element = 4; }"); }, "misaligned field");
+    check(embed("layout Storage { size = 16; align = 8; } layout Parent { element = 8; }").declarations.find(
+              "sizeof(Parent) == 24") != std::string::npos, "embedded view uses full extent");
+    auto native_derived = hierarchy;
+    for (auto &d: native_derived)
+        if (d.kind == Kind::Record && d.name == "Primary") d.complete = true;
+    rejects([&] { generate_cpp(build_model(native_derived, parse(sized + "layout Composite { base(Secondary) = 8; }"))); },
+            "complete class requires complete base");
     for (auto &d: hierarchy)
         if (d.kind == Kind::Record && d.name == "Root") d.bases = {{"Primary", {}}};
     rejects([&] { derive("layout Composite { base(Secondary) = 8; }"); }, "recursive");
