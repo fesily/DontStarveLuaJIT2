@@ -11,6 +11,12 @@
 #include <vector>
 
 namespace native_sdk {
+    enum class ScopeKind { Global, Namespace, Record };
+    struct Scope {
+        ScopeKind kind;
+        std::string parent;
+        bool operator==(const Scope &) const = default;
+    };
 
     struct VTableSlot {
         std::string name, type;
@@ -49,9 +55,22 @@ namespace native_sdk {
         std::optional<VTableLayout> vtable;
         bool dynamic_field = false;
         std::vector<DirectBase> bases;
+        std::string address_alias;
+        std::vector<std::string> members; // Complete value definitions retain declaration order.
+        std::vector<std::pair<std::string, std::int64_t>> enumerators;
+        std::string namespace_prefix{}; // Includes trailing ::, distinct from the owning class.
+        bool opaque = false;
     };
 
     std::vector<Declaration> import_broma(const std::filesystem::path &path);
+
+    struct ScopeIndex {
+        explicit ScopeIndex(const std::vector<Declaration> &declarations);
+        Declaration resolve(Declaration declaration) const;
+        std::map<std::string, Scope> scopes{{"", {ScopeKind::Global, {}}}};
+    private:
+        std::set<std::string> type_names;
+    };
 
     enum class TypeLayer { Pointer,
                            ConstPointer,
@@ -74,16 +93,19 @@ namespace native_sdk {
     std::vector<BindingRule> parse_bindings(std::string_view text, const std::string &source, const std::string &platform);
     std::string describe(const BindingRule &rule);
     std::string symbol_key(const Declaration &decl);
+    std::string alias_spelling(const Signature &alias);
 
     struct Symbol {
         Signature signature;
         std::vector<Declaration> sources;
         std::map<std::string, std::ptrdiff_t> bindings;
         std::map<std::string, BindingRule> rules;
+        std::map<std::string, std::string> abi_entries{}; // Variant -> independently importable address key.
     };
 
     // A conflicted key has observations, but no usable symbol.
     struct Model {
+        std::map<std::string, Scope> scopes;
         std::map<std::string, Type> types;
         std::map<std::string, Symbol> symbols;
         std::map<std::string, std::vector<Declaration>> conflicts;
@@ -92,6 +114,8 @@ namespace native_sdk {
         std::map<std::string, VTableLayout> vtables;
         // Record -> platform -> direct base. These are ABI facts, not imports.
         std::map<std::string, std::map<std::string, std::map<std::string, BindingRule>>> base_offsets;
+        // Value -> platform -> optional size/align constraints, never padding instructions.
+        std::map<std::string, std::map<std::string, std::map<std::string, BindingRule>>> value_constraints;
 
         const Symbol &lookup(const std::string &key_or_name) const;
     };

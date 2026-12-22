@@ -1,4 +1,5 @@
 #include "SdkIR.hpp"
+#include "NameGrammar.hpp"
 
 #include <broma.hpp>
 #include <tao/pegtl.hpp>
@@ -17,8 +18,8 @@ namespace native_sdk {
         struct skip : star<sor<ascii::space, seq<TAO_PEGTL_STRING("//"), until<eolf>>,
                                if_must<TAO_PEGTL_STRING("/*"), until<TAO_PEGTL_STRING("*/")>>>> {};
         struct qualified : list<ascii::identifier, TAO_PEGTL_STRING("::")> {};
-        struct target : seq<star<seq<ascii::identifier, TAO_PEGTL_STRING("::")>>, opt<one<'~'>>, ascii::identifier> {};
-        struct arguments : seq<one<'('>, star<sor<ascii::alnum, ascii::space, one<'_', ':', '<', '>', ',', '*', '&', '.'>>>, one<')'>> {};
+        struct target : names::target_name {};
+        struct arguments : names::arguments {};
         struct qualifier : TAO_PEGTL_KEYWORD("const") {};
         struct pattern_byte : sor<rep<2, ascii::xdigit>, TAO_PEGTL_STRING("??")> {};
         struct pattern : list<pattern_byte, plus<one<' ', '\t'>>> {};
@@ -42,11 +43,15 @@ namespace native_sdk {
         struct locator : seq<origin, skip, star<one<'.'>, skip, operation, skip>,
                              opt_must<one<'.'>, skip, sor<convert_point, already_point>>> {};
         struct field_value : displacement {};
-        struct statement : if_must<begin_rule, skip, target, skip, opt<arguments, skip, opt<qualifier>, skip>, one<'='>, skip,
+        struct variant_name : ascii::identifier {};
+        struct entry_alias : ascii::identifier {};
+        struct entry : seq<one<'['>, skip, variant_name, skip, one<']'>, skip,
+                           opt<TAO_PEGTL_KEYWORD("as"), plus<ascii::space>, entry_alias, skip>> {};
+        struct statement : if_must<begin_rule, skip, target, skip, opt<arguments, skip, opt<qualifier>, skip, opt<entry>>, one<'='>, skip,
                                    sor<custom, locator, call<TAO_PEGTL_KEYWORD("offset"), field_value>>, skip, one<';'>> {};
-        struct layout_owner : ascii::identifier {};
+        struct layout_owner : names::qualified_record {};
         struct layout_name : ascii::identifier {};
-        struct base_name : ascii::identifier {};
+        struct base_name : names::qualified_record {};
         struct base_entry : seq<TAO_PEGTL_KEYWORD("base"), skip, one<'('>, skip, base_name, skip, one<')'>> {};
         struct layout_value : displacement {};
         struct layout : if_must<TAO_PEGTL_KEYWORD("layout"), skip, layout_owner, skip, one<'{'>, skip,
@@ -77,7 +82,12 @@ namespace native_sdk {
         };
         template<>
         struct action<target> {
-            static void apply(const auto &in, State &state) { state.decl.name = in.string(); }
+            static void apply(const auto &in, State &state) {
+                const auto name = in.string();
+                const auto pos = name.rfind("::operator");
+                state.decl.name = parse_type(name.substr(0, pos)).base;
+                if (pos != name.npos) state.decl.name += name.substr(pos);
+            }
         };
         template<>
         struct action<arguments> {
@@ -94,6 +104,14 @@ namespace native_sdk {
         template<>
         struct action<qualifier> {
             static void apply(const auto &, State &state) { state.decl.is_const = true; }
+        };
+        template<>
+        struct action<variant_name> {
+            static void apply(const auto &in, State &state) { state.rules.back().abi_variant = in.string(); }
+        };
+        template<>
+        struct action<entry_alias> {
+            static void apply(const auto &in, State &state) { state.rules.back().entry_alias = in.string(); }
         };
         template<>
         struct action<statement> {
@@ -138,13 +156,13 @@ namespace native_sdk {
         };
         template<>
         struct action<layout_owner> {
-            static void apply(const auto &in, State &state) { state.owner = in.string(); }
+            static void apply(const auto &in, State &state) { state.owner = parse_type(in.string()).base; }
         };
         template<>
         struct action<base_name> {
             static void apply(const auto &in, State &state) {
                 state.rules.push_back({state.owner, state.platform, in.position().source,
-                                       in.position().line, BaseOffset{in.string(), 0}});
+                                       in.position().line, BaseOffset{parse_type(in.string()).base, 0}});
             }
         };
         template<>

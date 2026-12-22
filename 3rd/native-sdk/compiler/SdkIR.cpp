@@ -1,4 +1,5 @@
 #include "SdkIR.hpp"
+#include "CppAbi.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -86,12 +87,16 @@ namespace native_sdk {
         }
 
         std::string qualified_name(const Declaration &d) {
-            return d.owner.empty() ? d.name : d.owner + "::" + d.name;
+            auto name = d.owner.empty() ? d.namespace_prefix + d.name : d.owner + "::" + d.name;
+            const auto op = name.rfind("::operator");
+            if (op != name.npos) return parse_type(name.substr(0, op)).base + name.substr(op);
+            return name.find('<') == name.npos ? name : parse_type(name).base;
         }
 
         std::string symbol_key(const Declaration &d, const Signature &sig) {
             auto key = qualified_name(d);
-            if (d.kind == Kind::Record || d.kind == Kind::Field || d.kind == Kind::Global) return key;
+            if (sig.address_only || d.kind == Kind::Record || d.kind == Kind::Field || d.kind == Kind::Global ||
+                d.kind == Kind::Alias || d.kind == Kind::Value || d.kind == Kind::Enum) return key;
             key += '(';
             for (std::size_t i = 0; i < d.parameters.size(); ++i) {
                 if (i) key += ',';
@@ -103,9 +108,10 @@ namespace native_sdk {
         }
 
         Signature signature(Model &model, const Declaration &d) {
-            auto type = intern_type(model, d.kind == Kind::Record ? qualified_name(d) : d.type);
+            auto type = intern_type(model, d.kind == Kind::Record || d.kind == Kind::Value ? qualified_name(d) : d.type);
             Signature sig{d.kind, type, {}, d.is_const, d.variadic, d.is_static, d.is_virtual, d.is_callback, d.array_count};
             sig.dynamic_field = d.dynamic_field;
+            sig.address_only = !d.address_alias.empty();
             for (const auto &param: d.parameters) sig.parameters.push_back(intern_type(model, param, true));
             return sig;
         }
@@ -117,10 +123,90 @@ namespace native_sdk {
         return symbol_key(decl, signature(scratch, decl));
     }
 
+    std::string alias_spelling(const Signature &alias) {
+        if (!alias.is_callback) return alias.type;
+        auto text = alias.type + " (*)(";
+        for (std::size_t i = 0; i < alias.parameters.size(); ++i) {
+            if (i) text += ", ";
+            text += alias.parameters[i];
+        }
+        if (alias.variadic) text += alias.parameters.empty() ? "..." : ", ...";
+        return text + ")";
+    }
+
+    ScopeIndex::ScopeIndex(const std::vector<Declaration> &declarations) {
+        auto add_scope = [&](const std::string &key, Scope scope) {
+            auto [it, inserted] = scopes.emplace(key, scope);
+            if (!inserted && it->second != scope) throw std::runtime_error("scope collision: " + key);
+        };
+        // Collect names before resolving types, including declarations supplied by other files.
+        for (const auto &d: declarations) {
+            std::string parent;
+            for (std::size_t i = 0; i < d.namespace_prefix.size();) {
+                const auto end = d.namespace_prefix.find("::", i);
+                if (end == i || end == std::string::npos) throw std::runtime_error("invalid namespace prefix");
+                auto path = d.namespace_prefix.substr(0, end);
+                add_scope(path, {ScopeKind::Namespace, parent});
+                parent = path;
+                i = end + 2;
+            }
+            if (d.kind == Kind::Record || d.kind == Kind::Value || d.kind == Kind::Alias || d.kind == Kind::Enum) {
+                const auto name = qualified_name(d);
+                type_names.insert(name);
+                if (d.kind == Kind::Record || d.kind == Kind::Value)
+                    add_scope(name, {ScopeKind::Record, d.owner.empty() ? parent : d.owner});
+            }
+        }
+        for (const auto &name: type_names)
+            if (scopes.contains(name) && scopes.at(name).kind == ScopeKind::Namespace)
+                throw std::runtime_error("scope collision: " + name);
+    }
+
+    Declaration ScopeIndex::resolve(Declaration d) const {
+        auto start = parse_type(d.owner).base;
+        if (start.empty() && !d.namespace_prefix.empty())
+            start = d.namespace_prefix.substr(0, d.namespace_prefix.size() - 2);
+        auto lookup = [&](const std::string &text) {
+            auto scope = start;
+            if (scope.empty() || text.empty()) return text;
+            auto type = parse_type(text);
+            while (!scope.empty() && scopes.contains(scope)) {
+                const auto candidate = scope + "::" + type.base;
+                if (type_names.contains(candidate)) {
+                    type.base = candidate;
+                    return type.spelling();
+                }
+                scope = scopes.at(scope).parent;
+            }
+            return text;
+        };
+        d.type = lookup(d.type);
+        for (auto &param: d.parameters) param = lookup(param);
+        for (auto &base: d.bases) base.name = lookup(base.name);
+        return d;
+    }
+
     Model build_model(std::vector<Declaration> declarations, std::vector<BindingRule> rules) {
         Model model;
         std::set<std::string> conflicts;
+        ScopeIndex index(declarations);
         for (auto &d: declarations) {
+            if (d.kind == Kind::Value || d.kind == Kind::Enum) {
+                if ((!d.owner.empty() && d.kind != Kind::Value) || !d.bases.empty() || !d.binds.empty() ||
+                    (d.kind == Kind::Value ? d.members.empty() : d.type.empty()))
+                    throw std::runtime_error("invalid value or enum definition: " + d.name);
+                std::set<std::string> seen;
+                for (const auto &name: d.members)
+                    if (!seen.insert(name).second) throw std::runtime_error("duplicate value field: " + d.name + "::" + name);
+                for (const auto &[name, value]: d.enumerators)
+                    if (!seen.insert(name).second) throw std::runtime_error("duplicate enumerator: " + d.name + "::" + name);
+            }
+            if (d.kind == Kind::Alias && (!d.owner.empty() || d.type.empty() || !d.binds.empty() ||
+                (!d.is_callback && (d.variadic || !d.parameters.empty()))))
+                throw std::runtime_error("invalid type alias: " + d.name);
+            if (!d.address_alias.empty() && ((d.kind != Kind::Function && d.kind != Kind::Global) ||
+                !d.type.empty() || !d.parameters.empty() || d.vtable || d.dynamic_field))
+                throw std::runtime_error("invalid address declaration: " + qualified_name(d));
             if (d.dynamic_field && (d.kind != Kind::Field || d.owner.empty() || !d.binds.empty()))
                 throw std::runtime_error("invalid dynamic field declaration: " + qualified_name(d));
             if (d.vtable) {
@@ -134,15 +220,21 @@ namespace native_sdk {
                 if (!inserted && it->second != *d.vtable)
                     throw std::runtime_error("conflicting vtable declarations: " + key);
             }
-            auto sig = signature(model, d);
+            auto resolved = index.resolve(d);
+            d.bases = std::move(resolved.bases);
+            auto sig = signature(model, resolved);
             auto key = symbol_key(d, sig);
             model.overloads[qualified_name(d)].insert(key);
             auto [it, inserted] = model.symbols.try_emplace(key, Symbol{sig, {}, {}, {}});
+            if (!inserted && (it->second.sources.front().opaque != d.opaque || it->second.sources.front().members != d.members ||
+                              it->second.sources.front().enumerators != d.enumerators))
+                conflicts.insert(key);
             if (!inserted && (it->second.signature != sig || it->second.sources.front().vtable != d.vtable ||
-                              it->second.sources.front().bases != d.bases))
+                              it->second.sources.front().address_alias != d.address_alias || it->second.sources.front().bases != d.bases))
                 conflicts.insert(key);
             it->second.sources.push_back(std::move(d));
         }
+        model.scopes = std::move(index.scopes);
         for (auto &[key, symbol]: model.symbols) {
             auto &sources = symbol.sources;
             std::sort(sources.begin(), sources.end(), [](const auto &a, const auto &b) {
@@ -193,10 +285,57 @@ namespace native_sdk {
         for (auto &rule: rules) {
             const auto location = rule.source + ":" + std::to_string(rule.line) + ": ";
             auto it = model.symbols.find(rule.target);
+            if (it == model.symbols.end() && std::holds_alternative<StaticFieldOffset>(rule.implementation)) {
+                const auto pos = rule.target.rfind("::");
+                const auto owner = rule.target.substr(0, pos);
+                const auto attr = rule.target.substr(pos + 2);
+                if ((attr == "size" || attr == "align") && model.symbols.contains(owner) &&
+                    model.symbols.at(owner).signature.kind == Kind::Value) {
+                    auto value = std::get<StaticFieldOffset>(rule.implementation).value;
+                    if (value <= 0 || (attr == "align" && (value & (value - 1))))
+                        throw std::runtime_error(location + "invalid value constraint: " + rule.target);
+                    if (!model.value_constraints[owner][rule.platform].try_emplace(attr, std::move(rule)).second)
+                        throw std::runtime_error(location + "duplicate value constraint: " + rule.target);
+                    continue;
+                }
+            }
             if (it == model.symbols.end()) {
                 const auto reason = model.conflicts.contains(rule.target) ? "conflicting declarations: " :
                                     rule.target.find('(') != std::string::npos ? "unknown function: " : "unknown data symbol: ";
                 throw std::runtime_error(location + reason + rule.target);
+            }
+            auto &logical = it->second;
+            const auto kind = logical.signature.kind;
+            if (!rule.abi_variant.empty()) {
+                if (!supports_entry(cpp_abi(rule.platform), kind, rule.abi_variant))
+                    throw std::runtime_error(location + "unsupported ABI entry " + rule.abi_variant + " for " +
+                                             rule.target + " on " + rule.platform);
+                if (!std::holds_alternative<Locator>(rule.implementation) || rule.vtable_address != VTableAddress::Automatic)
+                    throw std::runtime_error(location + "ABI entry requires a plain locator: " + rule.target);
+                const auto &owner = logical.sources.front().owner;
+                const auto alias = rule.entry_alias.empty() ? owner + "_" + rule.abi_variant : rule.entry_alias;
+                const auto key = rule.target + "[" + rule.abi_variant + "]";
+                auto [entry, added] = model.symbols.try_emplace(key);
+                if (added) {
+                    Declaration address{};
+                    address.kind = Kind::Function;
+                    address.name = key;
+                    address.address_alias = alias;
+                    address.source = rule.source;
+                    address.line = rule.line;
+                    entry->second.signature = signature(model, address);
+                    entry->second.sources.push_back(std::move(address));
+                    logical.abi_entries.emplace(rule.abi_variant, key);
+                } else if (!logical.abi_entries.contains(rule.abi_variant) ||
+                           entry->second.sources.front().address_alias != alias) {
+                    throw std::runtime_error(location + "conflicting ABI entry alias: " + key);
+                }
+                it = entry;
+                rule.target = key;
+                rule.abi_variant.clear();
+                rule.entry_alias.clear();
+            } else if (kind == Kind::Constructor || kind == Kind::Destructor) {
+                throw std::runtime_error(location + "missing ABI entry variant: " + rule.target);
             }
             auto &symbol = it->second;
             if (rule.vtable_address != VTableAddress::Automatic &&
@@ -224,7 +363,7 @@ namespace native_sdk {
                 }
             } else if (std::holds_alternative<Offset>(rule.implementation))
                 throw std::runtime_error(location + "offset() requires a dynamic field: " + rule.target);
-            else if (rule.target.find('(') == std::string::npos && symbol.signature.kind != Kind::Global)
+            else if (rule.target.find('(') == std::string::npos && symbol.signature.kind != Kind::Global && !symbol.signature.address_only)
                 throw std::runtime_error(location + "not a data symbol: " + rule.target);
             if (std::holds_alternative<CustomImplementation>(rule.implementation) && !symbol.signature.supports_adapter())
                 throw std::runtime_error(location + "custom() requires a typed adapter: " + rule.target);

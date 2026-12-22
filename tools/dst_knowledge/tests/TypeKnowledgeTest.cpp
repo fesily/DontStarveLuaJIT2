@@ -17,6 +17,11 @@ int main(int argc, char **argv) try {
     check(parse_type("const Entity* const*&", true).spelling() == "Entity const* const*&", "inner qualifiers");
     check(parse_type("Entity&&").layers == std::vector{TypeLayer::RValueReference}, "rvalue reference");
     const auto simulation = import_broma(fixtures / "Simulation.bro");
+    TypeKnowledge names;
+    names.observe(import_broma(fixtures / "Scopes.bro"));
+    const auto scoped_types = names.review();
+    const auto &assignment = scoped_types.at({"RakNet::RakString::operator=(RakNet::RakString const&)", TypeProperty::Return});
+    check(std::get<Type>(*assignment.candidates.begin()).spelling() == "RakNet::RakString&", "qualified assignment type");
     const auto conflict = import_broma(fixtures / "Conflict.bro");
     TypeKnowledge types, reversed;
     types.observe(simulation);

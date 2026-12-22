@@ -1,4 +1,5 @@
 #include "VTableBackend.hpp"
+#include "CppAbi.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -41,12 +42,10 @@ namespace native_sdk {
     }
 
     VTableBackend vtable_backend(std::string_view target) {
-        if (target == "win" || target.find("-windows-msvc") != target.npos)
+        const auto abi = cpp_abi(target);
+        if (abi == CppAbi::Msvc)
             return {lower<1>, [](const VTableLayout &) -> std::int32_t { return 0; }};
-        if (target == "m1" || target == "imac" || target == "ios" || target == "linux" ||
-            target == "android32" || target == "android64" || target.find("-apple-") != target.npos ||
-            target.find("-linux-") != target.npos || target.find("-windows-gnu") != target.npos)
-        {
+        if (abi == CppAbi::Itanium) {
             if (target == "android32" || target.starts_with("arm-") || target.starts_with("armv7") ||
                 target.starts_with("thumbv7") || target.starts_with("i386-") || target.starts_with("i686-"))
                 return {lower<2>, itanium_offset<4>};

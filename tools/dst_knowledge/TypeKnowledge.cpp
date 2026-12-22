@@ -28,14 +28,17 @@ namespace native_sdk {
     void TypeKnowledge::observe(const std::vector<Declaration> &declarations, std::optional<BuildScope> scope,
                                 const std::string &revision, const std::string &origin,
                                 const std::set<std::string> &unknown_returns) {
+        const ScopeIndex names(declarations);
         for (const auto &d: declarations) {
             if (d.kind == Kind::Record) continue;
-            const auto key = symbol_key(d);
+            const auto resolved = names.resolve(d);
+            const auto key = symbol_key(resolved);
             const Evidence evidence{{d.source, revision, d.line}, {}, origin, {}};
             auto record = [&](TypeProperty property, const std::string &text, std::size_t index = 0) {
                 TypeValue value;
                 if (!text.empty() && !(property == TypeProperty::Return && unknown_returns.contains(text))) {
-                    auto type = parse_type(text, property == TypeProperty::Parameter);
+                    auto type = property == TypeProperty::Parameter ? parse_type(resolved.parameters[index], true)
+                                                                   : parse_type(resolved.type);
                     if (property == TypeProperty::Field) type.array_count = d.array_count;
                     value = std::move(type);
                 }

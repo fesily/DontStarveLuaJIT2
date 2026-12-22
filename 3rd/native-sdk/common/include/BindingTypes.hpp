@@ -14,7 +14,10 @@ namespace native_sdk {
                       Function,
                       Constructor,
                       Destructor,
-                      Global };
+                      Global,
+                      Alias,
+                      Value,
+                      Enum };
 
     struct Signature {
         Kind kind;
@@ -24,9 +27,11 @@ namespace native_sdk {
         bool is_static, is_virtual, is_callback;
         std::size_t array_count;
         bool dynamic_field = false;
+        bool address_only = false;
         bool operator==(const Signature &) const = default;
         bool importable() const { return kind == Kind::Function || kind == Kind::Global || (kind == Kind::Field && dynamic_field); }
-        bool supports_adapter() const { return kind == Kind::Function && !variadic && !is_callback; }
+        bool supports_adapter() const { return kind == Kind::Function && !address_only && !variadic && !is_callback; }
+        bool data_import() const { return kind == Kind::Global || dynamic_field || address_only; }
     };
 
     struct Pattern {
@@ -69,5 +74,7 @@ namespace native_sdk {
         std::size_t line = 0;
         std::variant<Locator, CustomImplementation, StaticFieldOffset, Offset, BaseOffset> implementation;
         VTableAddress vtable_address = VTableAddress::Automatic;
+        // Compiler annotations. The runtime receives a separate ordinary locator per entry.
+        std::string abi_variant{}, entry_alias{};
     };
 }// namespace native_sdk

@@ -106,7 +106,7 @@ namespace native_sdk {
             const auto verdict = providers.native ? providers.native(key, entry, state) : ProviderCheck::Unverified;
             row.candidates.push_back({ProviderKind::Native, "native", verdict});
         }
-        if (policy != BindingPolicy::NativeOnly) {
+        if (!entry.signature.address_only && policy != BindingPolicy::NativeOnly) {
             for (const auto &[id, source]: providers.compiled) {
                 if (!source.exports.contains(entry.link_name)) continue;
                 const auto verdict = source.check ? source.check(key, entry) : ProviderCheck::Unverified;

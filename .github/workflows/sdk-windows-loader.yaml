@@ -6,7 +6,6 @@ on:
     paths:
       - '3rd/native-sdk/**'
       - 'tools/dst_knowledge/**'
-      - '3rd/Broma'
       - '.github/workflows/sdk-windows-loader.yaml'
 
 permissions:
@@ -17,7 +16,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: git submodule update --init 3rd/Broma
       - name: Build and inspect Windows fixtures
         run: |
           sudo apt-get update

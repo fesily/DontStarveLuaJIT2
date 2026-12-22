@@ -1,7 +1,13 @@
 cmake_minimum_required(VERSION 3.21)
 set(src "${CMAKE_CURRENT_LIST_DIR}")
+execute_process(COMMAND "${SDK}" --emit-cpp "${OUT}/invalid-layout" --target "${TRIPLE}"
+    "${src}/Values.bro" --bind win "${src}/Values.invalid.bro" RESULT_VARIABLE status ERROR_VARIABLE diagnostics)
+if(status EQUAL 0 OR NOT diagnostics MATCHES "static assertion failed")
+    message(FATAL_ERROR "Expected natural value layout mismatch: ${diagnostics}")
+endif()
 execute_process(COMMAND "${SDK}" --emit-cpp "${OUT}" --target "${TRIPLE}"
-    "${src}/Simulation.bro" "${src}/Codegen.bro" "${src}/product/Data.bro" "${src}/VTable.bro" COMMAND_ERROR_IS_FATAL ANY)
+    "${src}/Simulation.bro" "${src}/Codegen.bro" "${src}/product/Data.bro" "${src}/VTable.bro"
+    "${src}/Instances.bro" "${src}/Values.bro" "${src}/Scopes.bro" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CLANG}" --target=${TRIPLE} -std=c++20 "-I${OUT}" -c
     -DTEST_DATA_IMPORTS "${src}/NativeProbe.cpp" -o "${OUT}/probe.o" COMMAND_ERROR_IS_FATAL ANY)
 if(READER AND TRIPLE STREQUAL "x86_64-unknown-linux-gnu")
@@ -77,6 +83,6 @@ if(unused_tables)
 endif()
 list(REMOVE_DUPLICATES names)
 list(LENGTH names count)
-if(NOT count EQUAL 16)
-    message(FATAL_ERROR "Expected sixteen distinct native symbols, got ${names}")
+if(NOT count EQUAL 37)
+    message(FATAL_ERROR "Expected 37 distinct native symbols, got ${names}")
 endif()

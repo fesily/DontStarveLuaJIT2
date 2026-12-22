@@ -63,7 +63,7 @@ namespace native_sdk::host {
             if (reserved) symbols.reserved.push_back(reserved);
             for (const auto &name: names) symbols.owners.emplace(name, id);
             for (const auto &[key, entry]: entries)
-                if (entry.signature.kind == Kind::Global || entry.signature.dynamic_field) symbols.globals.insert(entry.link_name);
+                if (entry.signature.data_import()) symbols.globals.insert(entry.link_name);
             table.insert(entries.begin(), entries.end());
         }
     };

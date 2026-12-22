@@ -17,6 +17,12 @@ namespace {
     void *lookup(const char *symbol) {
         const std::string_view name(symbol);
         if (name == "tick") return game + 32;
+        if (name == "tint") return game + 36;
+        if (name == "entry") return game + 40;
+        if (name == "create") return game + 44;
+        if (name == "delete_sim") return game + 48;
+        if (name == "destroy_sim" || name == "destroy_base") return game + 52;
+        if (name == "label") return game + 199;
         if (name == "current_object") return game + 128;
         if (name == "table") return game + 160;
         return nullptr;
@@ -38,7 +44,8 @@ int main(int argc, char **argv) {
     elf::ModuleImage image{};
     image.bytes.assign(std::istreambuf_iterator<char>(file), {});
     elf::inspect(image, config.catalog.symbols);
-    if (image.slots.size() != (mixed ? 4 : 3)) return 2;
+    if (image.slots.size() != (mixed ? 11 : 3)) return 2;
+    if (image.slots.contains(table.at("Simulation::Simulation(int)[C2]").link_name)) return 16;
     auto slot = [&](const char *key) {
         return image.slots.at(table.at(key).link_name).at(0);
     };
@@ -78,6 +85,15 @@ int main(int argc, char **argv) {
     auto runtime = [&] { return ModuleRuntime(config.catalog, config.options, config.backend); };
     const auto before = std::vector<std::uint8_t>(std::begin(consumer), std::end(consumer));
     constexpr auto id = "example.android.data";
+    if (mixed) {
+        auto missing = config.catalog;
+        missing.table.at("Simulation::~Simulation()[D1]").rules.clear();
+        if (!ModuleRuntime(missing, config.options, config.backend).excluded().contains(id)) return 17;
+        config.backend.native.executable.front().end = 40;
+        if (!runtime().excluded().contains(id)) return 14;
+        config.backend.native.executable.front().end = 64;
+        config.backend.native.supports_call = [](const Signature &s) { return !s.address_only; };
+    }
     config.backend.native.readable.front().end = 199; // Last byte of the table is missing.
     auto truncated = runtime();
     if (!truncated.excluded().contains(id) || !truncated.start() || mapped || !truncated.shutdown()) return 5;
@@ -105,6 +121,13 @@ int main(int argc, char **argv) {
     };
     if (value(current) != game + 128 || value(vtable) != game + 176 ||
         (mixed && value(slot("Tick()")) != game + 32)) return 9;
+    if (mixed && value(slot("Simulation::Tint(Colour,Mode)")) != game + 36) return 19;
+    if (mixed && (value(slot("Lunar<Proxy>::thunk")) != game + 40 || value(slot("Proxy::className")) != game + 199))
+        return 15;
+    if (mixed && (value(slot("Simulation::Simulation(int)[C1]")) != game + 44 ||
+                  value(slot("Simulation::~Simulation()[D0]")) != game + 48 ||
+                  value(slot("Simulation::~Simulation()[D1]")) != game + 52 ||
+                  value(slot("Simulation::~Simulation()[D2]")) != game + 52)) return 18;
     const auto &links = accepted.plan().links().modules.at(0);
     const auto &edge = links.imports.at(table.at("Simulation::count").link_name);
     const auto &field = std::get<FieldTarget>(edge.target);

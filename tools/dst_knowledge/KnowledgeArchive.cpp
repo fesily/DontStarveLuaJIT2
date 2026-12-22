@@ -120,7 +120,8 @@ namespace native_sdk {
     }// namespace
 
     void KnowledgeRevision::declare(const std::vector<Declaration> &input) {
-        for (const auto &d: input) declarations.insert(symbol_key(d));
+        const ScopeIndex index(input);
+        for (const auto &d: input) declarations.insert(symbol_key(index.resolve(d)));
     }
 
     void KnowledgeArchive::append(KnowledgeRevision revision) {

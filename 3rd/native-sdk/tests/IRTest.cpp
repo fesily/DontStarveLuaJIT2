@@ -69,6 +69,128 @@ int main(int argc, char **argv) try {
     extra.back().platform = "linux";
     check(build_model(input, extra).lookup(rule.target).rules.size() == 2, "independent platforms");
     auto parse = [](std::string_view s) { return parse_bindings(s, "test.bro", "win"); };
+    auto scoped = import_broma(fixtures / "Scopes.bro");
+    const auto scopes = build_model(scoped, parse(R"(
+        bind RakNet::RakString::operator=(const RakNet::RakString&) = symbol("assign");
+        bind QueryPred::operator()(cEntity*) const = symbol("predicate");
+        bind ShaderConstantSet::SetData(ShaderConstantSet::DataVecInfo&) = resolve(FindSetData);
+        layout ShaderConstantSet::ColourInfo { size = 8; g = 4; }
+    )"));
+    check(scopes.scopes.at("RakNet").kind == ScopeKind::Namespace &&
+          scopes.scopes.at("ShaderConstantSet::ColourInfo").parent == "ShaderConstantSet", "scope hierarchy");
+    check(scopes.lookup("RakNet::RakString::operator=").signature.type == "RakNet::RakString&" &&
+          scopes.lookup("RakNet::GetString").signature.type == "RakNet::RakString*", "namespace lookup");
+    check(scopes.lookup("QueryPred::operator()(int) const").rules.empty() &&
+          scopes.lookup("QueryPred::operator()(cEntity*) const").rules.contains("win"), "operator overload isolation");
+    const auto scoped_cpp = generate_cpp(scopes);
+    check(scoped_cpp.declarations.find("struct DataVecInfo;") != std::string::npos &&
+          scoped_cpp.declarations.find("operator=(const RakString&) = delete") == std::string::npos,
+          "nested forward and imported copy assignment");
+    Declaration collision{};
+    collision.kind = Kind::Record;
+    collision.name = "RakNet";
+    scoped.push_back(collision);
+    rejects([&] { build_model(scoped); }, "scope collision");
+    auto values = import_broma(fixtures / "Values.bro");
+    const auto natural = generate_cpp(build_model(values));
+    std::reverse(values.begin(), values.end());
+    check(natural.declarations == generate_cpp(build_model(values)).declarations, "value order independent of observations");
+    check(natural.declarations.find("float r;\n    float g;\n    float b;\n    float a;") != std::string::npos &&
+          natural.declarations.find("struct Colour {") < natural.declarations.find("struct ColourPair {") &&
+          natural.declarations.find("sdk_pad_") == std::string::npos, "complete aggregates preserve natural layout");
+    const auto constrained = generate_cpp(build_model(values, import_bindings(fixtures / "Values.win.bro", "win")));
+    check(constrained.imports == natural.imports &&
+          constrained.declarations.find("static_assert(sizeof(Colour) == 16);") != std::string::npos &&
+          constrained.declarations.find("static_assert(alignof(Colour) == 4);") != std::string::npos &&
+          constrained.declarations.find("static_assert(offsetof(ColourPair, mode) == 32);") != std::string::npos,
+          "layout constraints do not change value imports");
+    rejects([&] { build_model(values, parse("layout Colour { align = 3; }")); }, "invalid value constraint");
+    rejects([&] { build_model(values, parse("layout Colour { size = 16; size = 12; }")); }, "duplicate value constraint");
+    rejects([&] { build_model(values, parse("layout Colour { size = 0; }")); }, "invalid value constraint");
+    auto change_value = [&](const std::string &key, auto change) {
+        auto copy = values;
+        for (auto &decl: copy)
+            if (symbol_key(decl) == key) change(decl);
+        generate_cpp(build_model(copy));
+    };
+    rejects([&] { change_value("Colour::a", [](auto &d) { d.type = "ColourPair"; }); }, "recursive by-value");
+    rejects([&] { change_value("Colour::a", [](auto &d) { d.type = "Opaque"; }); }, "unverified by-value");
+    rejects([&] { change_value("Colour::a", [](auto &d) { d.type = "std::string"; }); }, "nontrivial");
+    rejects([&] { change_value("Colour::a", [](auto &d) { d.dynamic_field = true; }); }, "invalid value member");
+    rejects([&] { change_value("Colour", [](auto &d) { d.members.push_back("r"); }); }, "duplicate value field");
+    rejects([&] { change_value("Mode", [](auto &d) { d.type = "float"; }); }, "invalid enum underlying");
+    rejects([&] { change_value("Mode", [](auto &d) { d.enumerators.emplace_back("Loop", 3); }); }, "duplicate enumerator");
+    const auto lifecycle = import_broma(fixtures / "Codegen.bro");
+    auto android = [&](std::string_view rules) {
+        return build_model(lifecycle, parse_bindings(rules, "entries.bro", "android64"));
+    };
+    const auto entries = android(R"(
+        bind Controller::Controller() [C1] = symbol("ctor");
+        bind Controller::Controller() [C2] as BaseCtor = resolve(FindBase);
+        bind Controller::~Controller() [D0] = sig("AA BB").offset(4);
+        bind Controller::~Controller() [D1] = symbol("destroy");
+        bind Controller::~Controller() [D2] = symbol("destroy");
+    )");
+    const auto &destructor = entries.lookup("Controller::~Controller()");
+    check(!destructor.signature.importable() && destructor.abi_entries.size() == 3 &&
+          destructor.abi_entries.at("D0") == "Controller::~Controller()[D0]", "logical destructor entries");
+    const auto &deleting = entries.lookup(destructor.abi_entries.at("D0"));
+    check(deleting.signature.address_only && !deleting.signature.supports_adapter() &&
+          deleting.rules.at("android64").target == destructor.abi_entries.at("D0"), "opaque destructor import");
+    const auto entry_headers = generate_cpp(entries);
+    check(entry_headers.declarations.find("FunctionAddress BaseCtor") != std::string::npos &&
+          entry_headers.declarations.find("~Controller() = delete;") != std::string::npos, "non-owning lifetime imports");
+    rejects([&] { android("bind Controller::~Controller() = resolve(F);"); }, "missing ABI entry");
+    rejects([&] { android("bind Controller::~Controller() [C1] = resolve(F);"); }, "unsupported ABI entry");
+    rejects([&] { android("bind Controller::Controller() [D0] = resolve(F);"); }, "unsupported ABI entry");
+    rejects([&] { android("bind Controller::GetSimulation() [D0] = resolve(F);"); }, "unsupported ABI entry");
+    rejects([&] { android("bind Controller::~Controller() [D1] = custom();"); }, "plain locator");
+    rejects([&] { android("bind Controller::~Controller() [D1] = resolve(F); bind Controller::~Controller() [D1] = resolve(G);"); },
+            "duplicate binding");
+    rejects([&] { build_model(lifecycle, parse("bind Controller::~Controller() [D0] = resolve(F);")); }, "unsupported ABI entry");
+    const TargetBackend windows{"x86_64-pc-windows-msvc", nullptr};
+    rejects([&] { generate_cpp(entries, &windows); }, "incompatible target ABI");
+    auto instances = import_broma(fixtures / "Instances.bro");
+    auto specialized = build_model(instances, parse(R"(
+        bind Lunar<AnimStateLuaProxy>::thunk(lua_State*) = symbol("thunk");
+        bind cLuaNetworkVariableType<int>::set(lua_State*) = symbol("set");
+        bind cSpatialHash<cEntity>::RemoveItem(cEntity*) = symbol("remove");
+        bind AnimStateLuaProxy::className = symbol("name");
+        bind Lunar<OtherProxy>::thunk = symbol("other");
+        bind OtherProxy::className = symbol("other_name");
+        bind PairView<cSpatialHash<cEntity>,int>::index = offset(8);
+        layout PairView<cSpatialHash<cEntity>, int> { count = 0; }
+    )"));
+    const auto &member = specialized.lookup("AnimStateLuaProxy::className").signature;
+    check(member.kind == Kind::Global && member.is_static && member.type == "char const*", "class static data");
+    const auto generated = generate_cpp(specialized);
+    check(generated.declarations.find("using LuaCallback = int (*)(lua_State*);") <
+          generated.declarations.find("using lua_CFunction = LuaCallback;"), "callback dependency order");
+    check(!specialized.lookup("LuaCallback").signature.importable() &&
+          specialized.lookup("lua_pushcclosure").signature.supports_adapter(), "callback is not a separate import");
+    rejects([&] { build_model(instances, parse("bind LuaCallback = symbol(\"bad\");")); }, "not a data symbol");
+    Declaration first_alias{Kind::Alias, {}, "A", "B"};
+    Declaration second_alias{Kind::Alias, {}, "B", "A"};
+    rejects([&] { generate_cpp(build_model({first_alias, second_alias})); }, "cyclic type alias");
+    unknown.parameters = {"A"};
+    rejects([&] { generate_cpp(build_model({first_alias, unknown})); }, "unverified by-value");
+    first_alias.is_callback = true;
+    rejects([&] { generate_cpp(build_model({first_alias})); }, "unverified by-value");
+    const auto &entry = specialized.lookup("Lunar<OtherProxy>::thunk").signature;
+    check(entry.kind == Kind::Function && entry.address_only && !entry.supports_adapter() &&
+          generated.declarations.find("OtherProxy") == std::string::npos, "address needs no class or callable prototype");
+    rejects([&] { build_model(instances, parse("bind Lunar<OtherProxy>::thunk = custom();")); }, "typed adapter");
+    auto alias = specialized.lookup("OtherProxy::className").sources.front();
+    alias.name = "Another::className";
+    instances.push_back(alias);
+    rejects([&] { generate_cpp(build_model(instances)); }, "duplicate address alias");
+    instances.pop_back();
+    check(generated.declarations.find("template<> class Lunar<AnimStateLuaProxy> final") != std::string::npos &&
+          generated.declarations.find("template<class, class> class PairView;") != std::string::npos &&
+          generated.bindings.find("::dst::cSpatialHash<::dst::cEntity>*") != std::string::npos, "template views and adapters");
+    rejects([&] { build_model(instances, parse("layout AnimStateLuaProxy { className = 0; }")); }, "static field");
+    instances.push_back({Kind::Record, {}, "Lunar<int,int>"});
+    rejects([&] { generate_cpp(build_model(instances)); }, "template arity");
     auto virtuals = import_broma(fixtures / "VTable.bro");
     const auto logical = build_model(virtuals);
     const auto &view = logical.vtables.at("DerivedView::vtable");

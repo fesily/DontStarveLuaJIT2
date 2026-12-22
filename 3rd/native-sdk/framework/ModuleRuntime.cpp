@@ -36,6 +36,7 @@ namespace native_sdk::host {
                 return ProviderCheck::Incompatible;
             }
             if (!executable_target(arch, image.bytes, image.executable, *target)) return ProviderCheck::Incompatible;
+            if (signature.kind == Kind::Function && signature.address_only) return ProviderCheck::Verified;
             if (signature.kind != Kind::Function || signature.is_callback || signature.variadic ||
                 signature.is_virtual || (image.supports_call && !image.supports_call(signature)))
                 return ProviderCheck::Incompatible;
@@ -104,8 +105,9 @@ namespace native_sdk::host {
                                     : std::holds_alternative<NativeTarget>(edge.target) ? BindingCapability::Native
                                     : std::holds_alternative<ExportTarget>(edge.target) ? BindingCapability::Provider
                                                                                        : BindingCapability::Host;
+                // An opaque code address uses a data slot but still targets executable memory.
                 if (!state.backend.bindings.contains(required) ||
-                    (edge.kind != Kind::Function && !state.backend.bindings.contains(BindingCapability::Data)))
+                    (catalog.symbols.globals.contains(name) && !state.backend.bindings.contains(BindingCapability::Data)))
                     throw std::invalid_argument("unsupported backend binding: " + module.consumer + ": " + name);
             }
         }

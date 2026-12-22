@@ -72,7 +72,7 @@ native_sdk_add_loader(my_loader ENTRY Entry.cpp BACKEND Backend.cpp Image.cpp Bi
 
 ## 完整工具构建
 
-默认开启 `DST_SDK_BUILD_TOOLS`，需初始化 `3rd/Broma` 子模块；Broma 首次配置会通过 CPM 获取依赖。单独取出本目录时可通过 `-DBROMA_DIR=/path/to/Broma` 指定源码目录，测试使用其中的 `test/`。符号导出与导入的联测由知识工具工程注册。
+默认开启 `DST_SDK_BUILD_TOOLS`。[内置 Broma](compiler/broma) 基于 geode-sdk/Broma 的 `6a3aee7d4f56179e9cb8596d61d94f38ed3fd6d2`，保留[原许可证](compiler/broma/LICENSE)和上游测试，首次配置通过 CPM 获取依赖。无需初始化 Broma 子模块。符号导出与导入的联测由知识工具工程注册。
 
 从仓库根目录执行（以下为单配置生成器）：
 
@@ -92,7 +92,7 @@ builds/sdk/native-sdk --lookup 'Simulation::Update(float)' 3rd/native-sdk/tests/
 builds/sdk/native-sdk 3rd/native-sdk/tests/Simulation.bro --bind win 3rd/native-sdk/tests/Simulation.win.bro
 ```
 
-`--bind 平台 文件` 可以重复。平台为 `win`、`linux`、`imac`、`m1`、`ios`、`android32` 或 `android64`。文件只放规则，普通声明仍由原版 Broma 解析。函数规则须指定完整参数列表和成员 `const`，数据规则直接使用名字。同一符号同一平台只能有一条规则，不能覆盖原声明中的显式地址或 inline 标记。
+`--bind 平台 文件` 可以重复。平台为 `win`、`linux`、`imac`、`m1`、`ios`、`android32` 或 `android64`。文件只放规则，普通声明由内置 Broma 解析。函数规则须指定完整参数列表和成员 `const`，数据规则直接使用名字。同一符号同一平台只能有一条规则，不能覆盖原声明中的显式地址或 inline 标记。
 
 ```cpp
 bind Simulation::Update(float) = sig("48 89 5C 24 ?? 57").offset(-0x3E).where(VerifyUpdate);
@@ -134,6 +134,43 @@ bind Entity::owner = offset(0x28);
 
 `entity->owner()` 返回 `Simulation*&`，常量对象返回 `Simulation* const&`。`dynamic` 字段没有实例存储，只在使用时导入一个只读 `unsigned int` 偏移值。静态偏移和访问器签名进入契约摘要；动态偏移值或定位规则改变不改变摘要。未绑定的动态字段不会从镜像 RVA 数据库补全。
 
+### 完整值类型与枚举
+
+`value` 表示作者已确认全部实例字段、声明顺序及平凡的值语义。普通 `class` 仍是非拥有视图，即使提供了字段偏移也不开放按值调用。
+
+```cpp
+value Colour {
+    float r;
+    float g;
+    float b;
+    float a;
+}
+
+enum class Mode : uint8_t { Normal = 0, Highlight = 1 }
+enum class UnknownMode : int;
+
+class Simulation {
+    Colour Tint(Colour, Mode);
+}
+```
+
+消费者可直接写 `auto result = sim->Tint({1.f, 0.f, 0.f, 1.f}, dst::Mode::Highlight);`。生成器保留字段顺序，生成自然布局的 C++ 聚合类型，不插入人工填充。参数传递和返回方式由目标编译器决定。支持已知标量、指针、函数指针别名、枚举、定长数组和嵌套值类型；拒绝按值循环、引用成员、未知的按值成员和非平凡对象。不支持继承、动态字段、特殊对齐或打包布局。枚举必须指定整数底层类型，枚举项使用显式十进制或十六进制整数；只知道底层类型时可省略枚举体。
+
+平台文件可选提供任意已知约束：
+
+```cpp
+layout Colour {
+    size = 16;
+    align = 4;
+    a = 12;
+}
+bind Simulation::Tint(Colour, Mode) = symbol("tint");
+```
+
+`size`、`align` 和字段偏移只生成编译期断言，不改变 `value` 布局。同名实际字段优先解释为字段偏移。普通视图的静态布局若按值内嵌 `Colour`，需同时提供它的 `size` 和 `align`，以便计算视图填充。值类型之间的嵌套没有此要求。
+
+生成头检查标准布局、聚合性、平凡性和可平凡复制。使用 `--target` 时由 Clang 在生成期间验证，否则在编译生成头时验证。断言只验证已声明的事实，无法发现未声明的游戏字段或生命周期行为。参见[声明](tests/Values.bro)、[布局约束](tests/Values.win.bro)和 [ARM64 消费者](../../sdk-android/tests/DataConsumer.cpp)。
+
 ### 非虚继承
 
 ```cpp
@@ -156,6 +193,133 @@ bind Listener::count = offset(0x08);
 单继承和多继承的首个基类固定在零偏移。其他直接基类按声明顺序逐个指定 `base(名称)`，相对派生对象起点计字节，不能从基类已知前缀猜测。生成器用私有填充基类补齐间隙，并在编译期验证实际指针转换、字段位置及大小。基类顺序与偏移属于静态 ABI。带平台限定的基类按本次静态布局平台筛选。暂不支持虚继承、基类尾填充复用或运行时改变基类位置；虚表仍需独立声明。
 
 除 `offset(n)` 外，可以使用 `resolve(FindOffset)` 或 `sig("...").map(ExtractOffset)`（特征码须为有效字节串）。独立解析器或最后一次 `map` 返回对象偏移，中间步骤仍受镜像边界约束。偏移允许为零，须非负、满足字段对齐且字段范围不超过 `INT32_MAX`；对象实际大小由契约发布者确认。原生后端需支持 `Data` 和 `FieldOffset`，将数据槽绑定到链接计划中 `FieldTarget::offset` 的地址，有效期到运行时关闭。参见 [ARM64 消费者](../../sdk-android/tests/DataConsumer.cpp)。
+
+### 命名空间、嵌套类型和运算符
+
+在[声明文件](tests/Scopes.bro)里显式区分命名空间和类。`struct T;` 声明类内不透明类型，只能经指针或引用传递。已知完整布局时改用 `value`。
+
+```cpp
+namespace RakNet {
+    class RakString {
+        RakString& operator=(const RakString&);
+        bool operator==(const RakString&) const;
+    }
+}
+class QueryPred {
+    bool operator()(cEntity*) const;
+}
+class ShaderConstantSet {
+    struct DataVecInfo;
+    value ColourInfo { float r; float g; }
+    void SetData(DataVecInfo&);
+    ColourInfo GetColour() const;
+}
+```
+
+类型名从当前类向外层作用域查找。独立绑定文件使用完整限定名，`operator()` 后的第二对括号才是参数列表：
+
+```cpp
+bind RakNet::RakString::operator=(const RakNet::RakString&) = symbol("assign");
+bind QueryPred::operator()(cEntity*) const = symbol("predicate");
+bind ShaderConstantSet::SetData(ShaderConstantSet::DataVecInfo&) = resolve(FindSetData);
+layout ShaderConstantSet::ColourInfo { size = 8; g = 4; }
+```
+
+支持符号形式的成员运算符，例如 `operator[]`、`operator==` 和 `operator()`。显式绑定复制赋值不开放构造、复制构造或析构。暂不支持转换运算符、ADL、模板推导或命名空间内的 `vtable` 声明。
+
+### 模板实例与静态成员
+
+声明具体实例即可，不需要写主模板或前置声明：
+
+```cpp
+class Lunar<AnimStateLuaProxy> {
+    static int thunk(lua_State*);
+}
+class AnimStateLuaProxy {
+    static const char* className;
+}
+class cSpatialHash<cEntity> {
+    void RemoveItem(cEntity*);
+}
+```
+
+```cpp
+bind Lunar<AnimStateLuaProxy>::thunk(lua_State*) = symbol("thunk_export");
+bind AnimStateLuaProxy::className = symbol("name_export");
+```
+
+生成器在 SDK 命名空间内声明主模板并生成显式特化。支持固定数量的类型参数和嵌套实例；同名模板的参数数量必须一致。不推导模板，不支持非类型参数或偏特化。指针、引用不要求完整类型；未知的按值类型仍会报错。`static` 数据成员按类作用域的全局变量导入，使用 `dst::AnimStateLuaProxy::className` 访问，不参与实例布局。
+
+### 类型别名与函数指针
+
+```cpp
+// 声明文件
+using EntityId = unsigned int;
+using lua_CFunction = int (*)(lua_State*);
+void lua_pushcclosure(lua_State*, lua_CFunction, int);
+
+// 平台绑定文件
+bind lua_pushcclosure(lua_State*, lua_CFunction, int) = symbol("lua_pushcclosure");
+```
+
+使用顶层 `using` 为回调命名，声明和绑定键中使用相同的别名。可跨文件引用，生成器按依赖顺序输出，循环引用会报错。别名自身没有地址，不接受 `bind`，不产生导入。`lua_CFunction` 是函数指针类型，接收它的函数仍是普通函数；回调的返回值和参数仍须通过按值类型检查。支持默认调用约定，不支持直接在形参中写匿名函数指针或指定其他调用约定。
+
+### 仅地址导入
+
+只知道符号身份时，不必虚构类、函数原型或数据类型：
+
+```cpp
+// 声明文件
+address function Lunar<OtherProxy>::thunk as OtherThunk;
+address data OtherProxy::className;
+
+// 平台绑定文件
+bind Lunar<OtherProxy>::thunk = symbol("other_thunk");
+bind OtherProxy::className = symbol("other_name");
+```
+
+```cpp
+const void* code = dst::address_of(dst::symbols::OtherThunk);
+const void* storage = dst::address_of(dst::symbols::className);
+```
+
+`as` 只改变消费者名称，默认取最后一个标识符，重名必须显式区分。绑定键不带参数列表。两个导入都是不完整类型的引用目标，仅实际取址时产生数据槽依赖。函数地址检查可执行范围及指令对齐，不校验调用 ABI；数据地址只保证起始字节可读，不解引用。仅接受原生目标，不支持 `custom()` 或编译型 Provider 替代。参见 [ARM64 混合消费者](../../sdk-android/tests/DataConsumer.cpp)。
+
+### 构造与析构入口
+
+类只声明一次原型。在平台绑定文件中用 `[变体]` 指定需要导入的 ABI 入口：
+
+```cpp
+// 声明文件
+class Simulation {
+    Simulation(int);
+    virtual ~Simulation();
+}
+
+// Android 绑定文件
+bind Simulation::Simulation(int) [C1] as CreateSimulation = symbol("create");
+bind Simulation::~Simulation() [D0] = symbol("delete_sim");
+bind Simulation::~Simulation() [D1] = symbol("destroy_sim");
+bind Simulation::~Simulation() [D2] = resolve(FindBaseDestructor);
+```
+
+```cpp
+const void* ctor = dst::address_of(dst::symbols::CreateSimulation);
+const void* dtor = dst::address_of(dst::symbols::Simulation_D1);
+```
+
+可选入口由 [CppAbi.hpp](compiler/CppAbi.hpp) 定义，名称是 SDK 的选择器，不自动生成或查找游戏修饰名：
+
+| 目标 | 构造 | 析构 |
+| --- | --- | --- |
+| Itanium | `C1`、`C2` | `D0`、`D1`、`D2` |
+| MSVC | `ctor` | `dtor`、`scalar_deleting`、`vector_deleting` |
+
+入口默认名为 `类名_变体`，重载冲突或类名含模板参数时使用 `as` 指定唯一标识符。`--lookup 'Simulation::~Simulation()'` 列出入口；`--lookup 'Simulation::~Simulation()[D1]'` 查询单个入口。每个入口使用独立定位器，允许多个入口指向同一地址。不接受 `custom()`，不根据虚表推断入口，不自动调用游戏构造或析构函数。
+
+入口和别名属于 SDK 契约，单独更换定位规则不改变契约。消费者只依赖实际取址的入口，缺失必需入口时拒绝加载，不尝试其他变体。参见 [Android 绑定夹具](../../sdk-android/tests/Data.android64.bro)。
+
+Android ELF 后端要求地址导入使用 GOT `GLOB_DAT`。静态地址数组或编译器将 `switch` 优化成的地址表可能产生 `R_AARCH64_ABS64`，此类模块会被拒绝。参见[独立取址示例](../../sdk-android/tests/DataConsumer.cpp)。
 
 ### 数据符号与虚表
 
@@ -235,7 +399,7 @@ bind Console::vtable_as_Listener = resolve(FindListenerAddressPoint);
 
 `NativeImage::readable` 必须覆盖整个已声明的数据范围，地址要满足对齐要求；不透明表只检查地址可读且按指针对齐。可读不保证可写。平台必须额外声明 `BindingCapability::Data` 才能链接数据导入，ELF 后端通过 `GLOB_DAT` 绑定原生数据地址。Windows 消费者使用 `dllimport` 和 `.def` 的 `DATA` 条目，提供数据定义的翻译单元在包含头文件前定义 `NATIVE_SDK_DEFINE_DATA`。
 
-`build_model` 接受多个前端提交的 `Declaration`，保留原始来源，并以规范拼写索引类型。首版只处理 Broma 的常用类型子集，模板内容不做语义解析，未解析类型名不推断布局。暂不处理别名、虚继承、平台字段范围、属性或独立内联代码块。查询键不依赖声明顺序，但不等于能跨重命名的持久 ID。
+`build_model` 接受多个前端提交的 `Declaration`，保留原始来源，并以规范拼写索引类型。别名以 `Kind::Alias` 记录，签名保留使用处的别名拼写。未解析类型名不推断布局。暂不处理虚继承、平台字段范围、属性或独立内联代码块。查询键不依赖声明顺序，但不等于能跨重命名的持久 ID。
 
 ## 生成 C++20 头文件
 
@@ -245,7 +409,7 @@ builds/sdk/native-sdk --emit-cpp builds/sdk/demo 3rd/native-sdk/tests/Simulation
 
 `--emit-cpp` 对整个模型生成三个头文件，不能和 `--lookup` 同用。声明冲突会阻止生成。每个目标请选择独立输出目录；重新生成会覆盖生成器标记的同名文件。
 
-- `DstSdk.hpp` 仅依赖标准库，声明 `dst` 命名空间下的类、普通方法、静态方法和自由函数。简单的未知指针或引用类型会自动前置声明。未验证的游戏对象按值传递、模板和带命名空间的自定义类型暂不支持。
+- `DstSdk.hpp` 声明 `dst` 命名空间下的类、具体模板实例、值类型、枚举、类型别名和函数。简单的未知指针或引用类型会自动前置声明。未验证的游戏对象按值传递和带命名空间的自定义类型暂不支持。
 - `DstImports.hpp` 是给加载器使用的契约目录，`native_sdk::generated::imports` 包含规范键与公开链接名，不依赖运行时。目录列出全部函数声明，不代表每个函数都有实现或被插件引用。
 - `DstBindings.hpp` 引用同目录的 `DstSdk.hpp` 和 [BindingRuntime.hpp](runtime/BindingRuntime.hpp)，通过 `native_sdk::generated::symbols()` 按规范键查询签名、原版 Broma 数字绑定和各平台的 `BindingRule`。规则保留文件名和行号，不嵌入本机目录。使用生成物只需链接 `native_sdk_runtime`，解析 `.bro` 才需要 `native_sdk_ir`。
 

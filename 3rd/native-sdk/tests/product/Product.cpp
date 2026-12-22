@@ -15,6 +15,34 @@ int main() {
     static_assert(std::is_same_v<decltype(&atlas::Controller::GetSimulation),
                                  atlas::Simulation *(atlas::Controller::*)()>);
     const auto &table = symbols();
+    constexpr atlas::Colour red{1.f, 0.f, 0.f, 1.f};
+    static_assert(red.r == 1 && red.g == 0 && red.b == 0 && red.a == 1);
+    static_assert(std::is_same_v<atlas::TintCallback, decltype(&atlas::Tint)>);
+    static_assert(std::is_same_v<std::underlying_type_t<atlas::Mode>, unsigned char>);
+    static_assert(static_cast<int>(atlas::Mode::Loop) == 2 && sizeof(atlas::UnknownMode) == sizeof(int));
+    static_assert(std::is_trivially_destructible_v<atlas::ColourPair> && sizeof(atlas::ColourPair) == 36);
+    if (table.at("Colour").signature.importable() || table.at("Mode").signature.importable() ||
+        !table.at("Tint(Colour,Mode)").rules.contains("win")) return 18;
+    static_assert(!std::is_constructible_v<atlas::Controller> && !std::is_destructible_v<atlas::Controller>);
+    static_assert(std::is_same_v<decltype(atlas::address_of(atlas::symbols::DeleteController)), const void *>);
+    if (table.at("Controller::~Controller()").signature.importable() ||
+        !table.at("Controller::~Controller()[dtor]").signature.address_only ||
+        !table.at("Controller::Controller()[ctor]").signature.address_only) return 16;
+    static_assert(std::is_same_v<atlas::lua_CFunction, int (*)(atlas::lua_State *)>);
+    static_assert(std::is_same_v<decltype(&atlas::lua_pushcclosure), void (*)(atlas::lua_State *, atlas::lua_CFunction, int)>);
+    static_assert(std::is_same_v<decltype(atlas::CallbackView::id), unsigned int>);
+    static_assert(offsetof(atlas::CallbackView, callbackFn) == 8);
+    if (table.at("lua_CFunction").signature.importable() ||
+        !table.at("lua_pushcclosure(lua_State*,lua_CFunction,int)").rules.contains("win")) return 15;
+    using Pair = atlas::PairView<atlas::cSpatialHash<atlas::cEntity>, int>;
+    static_assert(std::is_same_v<decltype(Pair::current), atlas::cSpatialHash<atlas::cEntity> *>);
+    static_assert(std::is_same_v<decltype(&atlas::Lunar<atlas::AnimStateLuaProxy>::thunk), int (*)(atlas::lua_State *)>);
+    static_assert(!std::is_constructible_v<Pair>);
+    static_assert(std::is_same_v<decltype(atlas::address_of(atlas::symbols::OtherThunk)), const void *>);
+    if (!table.at("Lunar<OtherProxy>::thunk").signature.address_only ||
+        table.at("OtherProxy::className").data_size != 1 ||
+        table.at("AnimStateLuaProxy::className").data_size != sizeof(const char *) ||
+        table.at("PairView<cSpatialHash<cEntity>,int>::index").data_size != sizeof(int)) return 14;
     static_assert(offsetof(atlas::CompositeVTable, Reset) == 3 * sizeof(void *));
     static_assert(offsetof(atlas::CompositeVTable, Tick) == 5 * sizeof(void *));
     static_assert(std::is_same_v<decltype(atlas::PrimaryVTable::Read), int (*)(const atlas::Primary *)>);
@@ -61,6 +89,8 @@ int main() {
         return std::string(std::istreambuf_iterator<char>(file), {});
     };
     const auto def = read("AtlasSDK.def");
+    const auto &deleting = table.at("Controller::~Controller()[scalar_deleting]").link_name;
+    if (!deleting.starts_with("?DeleteController@symbols@") || def.find(deleting + " DATA") == def.npos) return 17;
     if (!data.link_name.starts_with("?vtable@Simulation@sdk_v7@atlas@@") ||
         def.find(data.link_name + " DATA") == def.npos) return 8;
     if (def.find("LIBRARY AtlasSDK.dll") == def.npos || def.find(name) == def.npos) return 4;

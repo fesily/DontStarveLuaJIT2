@@ -12,6 +12,3 @@
 	path = 3rd/bullet282
 	url = https://github.com/fesily/bullet2.git
 	branch = bullet-2.82-parallel
-[submodule "3rd/Broma"]
-	path = 3rd/Broma
-	url = https://github.com/geode-sdk/Broma.git
