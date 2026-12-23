@@ -49,7 +49,8 @@ public:
     }
     unsigned long long ComponentCtorAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::address_of(dst::symbols::NetworkComponentReplica3Ctor));
+        return reinterpret_cast<unsigned long long>(
+            dst::address_of(dst::symbols::NetworkComponentReplica3Ctor));
 #else
         return 0;
 #endif
@@ -193,7 +194,8 @@ private:
         static bool tried = false;
         if (tried) return cached;
         tried = true;
-        const auto address = reinterpret_cast<void *>(ComponentCtorAddress());
+        const auto address = const_cast<void *>(
+            dst::address_of(dst::symbols::NetworkComponentReplica3Ctor));
         if (!address || !function_relocation::init_ctx()) return nullptr;
         auto insn = function_relocation::disasm::get_insn(address, 32);
         if (!insn || insn->detail->x86.op_count < 2) return nullptr;

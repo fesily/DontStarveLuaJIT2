@@ -53,6 +53,14 @@ endif ()
 
 project(DontStarveLuaJIT VERSION 3.7.0)
 
+if(WIN32)
+    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        enable_language(ASM_MASM)
+    else()
+        enable_language(ASM)
+    endif()
+endif()
+
 # LuaJIT's LUA_REGISTRYINDEX2 is an alias for LUA_REGISTRYINDEX by default (the
 # VM header default is 0). The DS product enables the separate second registry;
 # pass -DLJ_DS_REGISTRY2=OFF for the alias-only build.

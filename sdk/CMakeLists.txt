@@ -183,6 +183,13 @@ unset(_dir)
 # every contract symbol as a trap. Plugins/providers link only the contract .lib
 # they consume; strict GumImports checks then map <Contract>.dll to that owner.
 if(WIN32)
+    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(_ds_win_asm_ext "asm")
+        set(_ds_win_asm_format "masm")
+    else()
+        set(_ds_win_asm_ext "S")
+        set(_ds_win_asm_format "gnu")
+    endif()
     find_program(DS_LLVM_DLLTOOL NAMES llvm-dlltool
         HINTS "${DST_SDK_CLANG_ROOT}/bin" "${CMAKE_BINARY_DIR}/llvm/bin")
     if(MSVC AND NOT DS_LLVM_DLLTOOL)
@@ -217,6 +224,7 @@ if(WIN32)
         set(_lib "${_ds_win_contract_dir}/${_contract}.lib")
         set(_stub_def "${_ds_win_contract_dir}/${_contract}.stub.def")
         set(_stub_cpp "${_ds_win_contract_dir}/${_contract}.stub.cpp")
+        set(_stub_asm "${_ds_win_contract_dir}/${_contract}.stub.${_ds_win_asm_ext}")
         if(DS_LLVM_DLLTOOL)
             set(_import_cmd "${DS_LLVM_DLLTOOL}" -m i386:x86-64 -d "${_def}" -l "${_lib}")
         else()
@@ -227,9 +235,10 @@ if(WIN32)
             COMMAND ${_import_cmd}
             DEPENDS "${_def}" VERBATIM)
         add_custom_command(
-            OUTPUT "${_stub_def}" "${_stub_cpp}"
+            OUTPUT "${_stub_def}" "${_stub_cpp}" "${_stub_asm}"
             COMMAND "${CMAKE_COMMAND}"
                 "-DINPUT=${_def}" "-DOUTPUT=${_stub_def}" "-DSOURCE=${_stub_cpp}"
+                "-DASM_SOURCE=${_stub_asm}" "-DASM_FORMAT=${_ds_win_asm_format}"
                 "-DCONTRACT=${_contract}"
                 -P "${PROJECT_SOURCE_DIR}/cmake/GenerateSdkContractStubDef.cmake"
             DEPENDS "${_def}" "${PROJECT_SOURCE_DIR}/cmake/GenerateSdkContractStubDef.cmake"
@@ -238,6 +247,7 @@ if(WIN32)
         add_library("ds_sdk_stub_${_contract}" MODULE
             "${PROJECT_SOURCE_DIR}/cmake/SdkContractStub.cpp"
             "${_stub_cpp}"
+            "${_stub_asm}"
             "${_stub_def}")
         target_compile_features("ds_sdk_stub_${_contract}" PRIVATE cxx_std_17)
         target_include_directories("ds_sdk_stub_${_contract}" PRIVATE
@@ -277,6 +287,9 @@ if(WIN32)
     unset(_lib)
     unset(_stub_def)
     unset(_stub_cpp)
+    unset(_stub_asm)
+    unset(_ds_win_asm_ext)
+    unset(_ds_win_asm_format)
     unset(_import_cmd)
     unset(_ds_win_contract_dir)
     unset(_ds_win_stub_archive_dir)

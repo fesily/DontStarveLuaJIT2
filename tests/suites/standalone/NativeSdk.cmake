@@ -512,6 +512,34 @@ ds_add_test(offline_plugins native_sdk_windows_contract_layout
 set_tests_properties(native_sdk_windows_contract_layout PROPERTIES LABELS "plugin")
 add_dependencies(test_native_sdk_host ds_dst_sdk_win_contract)
 
+# Compile every independent SDK provider plus the Windows host/ELF backend
+# against the generated Windows DstSDK/extension headers. This is a syntax
+# check only (Linux host + MinGW headers); it is registered when a compatible
+# clang and MinGW header root are available.
+find_program(DS_TEST_WINDOWS_CLANGXX NAMES clang++ clang++-18)
+set(DS_TEST_WINDOWS_MINGW_ROOT "" CACHE PATH "MinGW headers root for Windows-target syntax checks")
+if(NOT DS_TEST_WINDOWS_MINGW_ROOT)
+    if(DEFINED ENV{DS_WINDOWS_MINGW_ROOT} AND EXISTS "$ENV{DS_WINDOWS_MINGW_ROOT}/usr/x86_64-w64-mingw32/include/windows.h")
+        set(DS_TEST_WINDOWS_MINGW_ROOT "$ENV{DS_WINDOWS_MINGW_ROOT}")
+    elseif(EXISTS "/tmp/lld-extract/root/usr/x86_64-w64-mingw32/include/windows.h")
+        set(DS_TEST_WINDOWS_MINGW_ROOT "/tmp/lld-extract/root")
+    elseif(EXISTS "/usr/x86_64-w64-mingw32/include/windows.h")
+        set(DS_TEST_WINDOWS_MINGW_ROOT "/")
+    endif()
+endif()
+if(DS_TEST_WINDOWS_CLANGXX AND EXISTS "${DS_TEST_WINDOWS_MINGW_ROOT}/usr/x86_64-w64-mingw32/include/windows.h")
+    ds_add_test(offline_plugins native_sdk_windows_provider_syntax
+        COMMAND ${CMAKE_COMMAND}
+            "-DNATIVE_SDK=$<TARGET_FILE:native-sdk>"
+            "-DPROJECT_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DDST_WIN_OUT=${CMAKE_BINARY_DIR}/generated/test-dst-sdk-win"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/windows_syntax"
+            "-DMINGW_ROOT=${DS_TEST_WINDOWS_MINGW_ROOT}"
+            "-DCLANGXX=${DS_TEST_WINDOWS_CLANGXX}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/plugin/check_windows_syntax.cmake")
+    set_tests_properties(native_sdk_windows_provider_syntax PROPERTIES LABELS "plugin")
+endif()
+
 # Compile the non-Linux host branch on the Linux host by forcing the platform
 # guard. This catches undeclared identifiers, missing includes and type drift
 # in the Windows/macOS/Mach-O/PE path without executing a foreign loader.

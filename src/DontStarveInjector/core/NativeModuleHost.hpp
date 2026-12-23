@@ -76,6 +76,15 @@ struct NativeModuleHostResult {
 // ContractCatalog always carries the base DstSDK and host InjectorHost
 // extension contracts; callers may add independently generated extension
 // contracts for external SDK providers.
+//
+// Windows stub/data contract: contract stub DLLs export function symbols as
+// .text thunks whose mutable targets live in .data (pre-bound before
+// LoadLibraryExW for CRT constructors) and DATA/address/vtable/field symbols
+// as .rdata sentinels. PE32+ export RVAs cannot point outside the stub DLL, so
+// the real engine addresses for DATA imports are written into each consumer's
+// IAT during PlatformBackend::link, before NativeModuleInitialize(). Windows
+// consumers must read or cache DATA / address_of / vtable / field imports in
+// NativeModuleInitialize() or later, never in CRT global constructors.
 class NativeModuleHost {
 public:
     struct Impl;
