@@ -138,6 +138,7 @@ endif ()
 add_library(Injector SHARED ${SOURCES})
 target_link_libraries(Injector PRIVATE ds_puc51_dump)
 if(DS_NATIVE_SDK_HOST_ENABLED)
+    target_compile_definitions(Injector PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
     target_link_libraries(Injector PRIVATE ds_native_sdk_product native_sdk_framework native_sdk_runtime)
     if(TARGET native_sdk_elf)
         target_link_libraries(Injector PRIVATE native_sdk_elf)
@@ -431,6 +432,10 @@ function(ds_add_dynamic_plugin name)
         ${PROJECT_SOURCE_DIR}/src/SignatureProvider)
     target_compile_features(${name} PRIVATE cxx_std_23)
     target_link_libraries(${name} PRIVATE Injector)
+    if (TARGET ds_native_sdk_product)
+        target_link_libraries(${name} PRIVATE ds_native_sdk_product)
+        target_compile_definitions(${name} PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
+    endif()
     # Multi-config generators (Ninja Multi-Config / VS) need per-config props;
     # bare RUNTIME_OUTPUT_DIRECTORY alone can leave stale flat plugins/plugin_*.dll.
     # plugins/<name>/plugin.so → Mod/deps is $ORIGIN/../../deps (portable, no host paths).

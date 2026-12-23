@@ -2,8 +2,7 @@
 // plugin_debug_profiler — Tracy / FrameGC / profiler push-pop hooks + FullGC policy (Task 3).
 #include "FullGcPolicy.hpp"
 #include "config/InjectorHostConfig.hpp"
-#include "core/PluginServices.hpp"
-#include "MemorySignature.hpp"
+#include "InjectorHostSupport.hpp"
 #include "util/inlinehook.hpp"
 #include "GameLua.hpp"
 #include <lj_arch.h>
@@ -120,7 +119,7 @@ DONTSTARVEINJECTOR_GAME_API inline bool DS_LUAJIT_enable_framegc(bool enable) {
     enable_frame_gc = enable;
     {
         using Fn = float (*)(void);
-        auto *fn = ds::plugin::request_service<Fn>("DS_LUAJIT_get_frame_time_s");
+        auto *fn = ds::native_host::get_service<Fn>("DS_LUAJIT_get_frame_time_s");
         float ft = fn ? fn() : (1.0f / 30.0f);
         frame_gc_time_ns = static_cast<int>(ft * 1e9f);
     }

@@ -8,6 +8,9 @@
 # via `native-sdk --extension`, exposing typed configuration, logging and
 # service publication through native_sdk::query<IInjectorHost>() without
 # exposing the legacy add_signatures hook.
+#
+# Independent SDK providers (CompiledProvider .so) each publish one generated
+# extension contract; their implementation owns signatures/decoding/layouts.
 
 if(WIN32)
     set(DS_NATIVE_SDK_PLATFORM "win")
@@ -17,10 +20,6 @@ elseif(APPLE)
     set(DS_NATIVE_SDK_PLATFORM "imac")
     set(DS_NATIVE_SDK_TRIPLE "x86_64-apple-darwin")
     set(DS_NATIVE_SDK_BINDINGS_FILE "dst/DstSdk.imac.bro")
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-    set(DS_NATIVE_SDK_PLATFORM "m1")
-    set(DS_NATIVE_SDK_TRIPLE "aarch64-unknown-linux-gnu")
-    set(DS_NATIVE_SDK_BINDINGS_FILE "dst/DstSdk.m1.bro")
 else()
     set(DS_NATIVE_SDK_PLATFORM "linux")
     set(DS_NATIVE_SDK_TRIPLE "x86_64-unknown-linux-gnu")
@@ -93,9 +92,140 @@ target_compile_features(ds_native_sdk_product INTERFACE cxx_std_20)
 target_include_directories(ds_native_sdk_product INTERFACE
     "${DS_DST_SDK_OUTPUT}"
     "${DS_INJECTOR_HOST_OUTPUT}"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/injector_host"
     "${PROJECT_SOURCE_DIR}/3rd/native-sdk/common/include"
     "${PROJECT_SOURCE_DIR}/3rd/native-sdk/runtime"
     "${PROJECT_SOURCE_DIR}/3rd/native-sdk/framework/include"
     "${PROJECT_SOURCE_DIR}/3rd/native-sdk/platform/elf"
     "${PROJECT_SOURCE_DIR}/3rd/native-sdk/platform/gum")
 add_dependencies(ds_native_sdk_product DstSDK ds_injector_host_contract)
+
+# --- Independent SDK provider extension contracts ---------------------------
+set(DS_SDK_PROVIDER_CONTRACT_DIRS "" CACHE INTERNAL "")
+set(DS_SDK_PROVIDER_TARGETS "" CACHE INTERNAL "")
+set(_ds_provider_headers_root "${CMAKE_CURRENT_SOURCE_DIR}/providers")
+
+function(ds_sdk_provider_contract name header digest_macro digest_header)
+    set(out "${CMAKE_BINARY_DIR}/generated/sdk-providers/${name}")
+    file(MAKE_DIRECTORY "${out}")
+    add_custom_command(OUTPUT
+            "${out}/${name}.hpp"
+            "${out}/${name}Imports.hpp"
+            "${out}/${name}Bindings.hpp"
+        COMMAND $<TARGET_FILE:native-sdk> --extension ${name} "${header}"
+            --target "${DS_NATIVE_SDK_TRIPLE}" --emit-cpp "${out}"
+        DEPENDS native-sdk "${header}" VERBATIM)
+    add_custom_command(OUTPUT
+            "${out}/${name}Query.hpp"
+            "${out}/${digest_header}"
+            "${out}/NativeModule.hpp"
+            "${out}/NativeService.hpp"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${out}" "-DOUTPUT=${out}"
+            "-DEXTENSION=${name}"
+            "-DDIGEST_HEADER=${digest_header}"
+            "-DDIGEST_MACRO=${digest_macro}"
+            -P "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/GenerateModule.cmake"
+        DEPENDS
+            "${out}/${name}.hpp"
+            "${out}/${name}Imports.hpp"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/GenerateModule.cmake"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/NativeModule.hpp.in"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/Query.hpp.in"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/common/include/NativeService.hpp"
+        VERBATIM)
+    add_custom_target("ds_sdk_contract_${name}" ALL DEPENDS
+        "${out}/${name}.hpp"
+        "${out}/${name}Imports.hpp"
+        "${out}/${name}Bindings.hpp"
+        "${out}/${name}Query.hpp"
+        "${out}/${digest_header}"
+        "${out}/NativeModule.hpp"
+        "${out}/NativeService.hpp")
+    set(DS_SDK_PROVIDER_CONTRACT_DIRS "${DS_SDK_PROVIDER_CONTRACT_DIRS};${out}"
+        CACHE INTERNAL "")
+    set_property(GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${name}" "${out}")
+    set_property(GLOBAL APPEND PROPERTY DS_PROVIDER_CONTRACT_TARGETS "ds_sdk_contract_${name}")
+endfunction()
+
+ds_sdk_provider_contract(NetworkStatsSdk "${_ds_provider_headers_root}/NetworkStatsSdk.hpp"
+    DS_NETWORK_STATS_SDK_DIGEST NetworkStatsSdkDigest.hpp)
+ds_sdk_provider_contract(CoreVmSdk "${_ds_provider_headers_root}/CoreVmSdk.hpp"
+    DS_CORE_VM_SDK_DIGEST CoreVmSdkDigest.hpp)
+ds_sdk_provider_contract(FpsRenderSdk "${_ds_provider_headers_root}/FpsRenderSdk.hpp"
+    DS_FPS_RENDER_SDK_DIGEST FpsRenderSdkDigest.hpp)
+ds_sdk_provider_contract(NetworkRpcSdk "${_ds_provider_headers_root}/NetworkRpcSdk.hpp"
+    DS_NETWORK_RPC_SDK_DIGEST NetworkRpcSdkDigest.hpp)
+ds_sdk_provider_contract(NetworkTickSdk "${_ds_provider_headers_root}/NetworkTickSdk.hpp"
+    DS_NETWORK_TICK_SDK_DIGEST NetworkTickSdkDigest.hpp)
+ds_sdk_provider_contract(SimLagCompSdk "${_ds_provider_headers_root}/SimLagCompSdk.hpp"
+    DS_SIM_LAG_COMP_SDK_DIGEST SimLagCompSdkDigest.hpp)
+
+get_property(_ds_all_provider_contract_targets GLOBAL PROPERTY DS_PROVIDER_CONTRACT_TARGETS)
+add_custom_target(ds_sdk_provider_contracts ALL DEPENDS ${_ds_all_provider_contract_targets})
+add_dependencies(ds_native_sdk_product ds_sdk_provider_contracts)
+foreach(_name IN ITEMS NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk)
+    get_property(_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${_name}")
+    target_include_directories(ds_native_sdk_product INTERFACE "${_dir}")
+endforeach()
+unset(_name)
+unset(_dir)
+
+# --- Independent provider modules (.so) -------------------------------------
+function(ds_sdk_provider_module target output_name contract_name)
+    add_library(${target} MODULE ${ARGN})
+    target_compile_features(${target} PRIVATE cxx_std_23)
+    get_property(contract_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${contract_name}")
+    target_include_directories(${target} PRIVATE
+        "${contract_dir}"
+        "${DS_DST_SDK_OUTPUT}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/providers")
+    set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "${output_name}")
+    add_dependencies(${target} DstSDK "ds_sdk_contract_${contract_name}" ds_sdk_provider_contracts)
+    set(DS_SDK_PROVIDER_TARGETS "${DS_SDK_PROVIDER_TARGETS};${target}" CACHE INTERNAL "")
+endfunction()
+
+ds_sdk_provider_module(sdk_network_stats sdk_network_stats NetworkStatsSdk
+    providers/network_stats/provider.cpp
+    providers/network_stats/ClientPingDecode.cpp)
+target_include_directories(sdk_network_stats PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
+    "${FRIDA_GUM_INCLUDE_DIR}")
+target_link_libraries(sdk_network_stats PRIVATE function_relocation Frida::Gum)
+target_compile_definitions(sdk_network_stats PRIVATE SPDLOG_COMPILED_LIB SPDLOG_FMT_EXTERNAL)
+
+ds_sdk_provider_module(sdk_core_vm sdk_core_vm CoreVmSdk
+    providers/core_vm/provider.cpp)
+target_include_directories(sdk_core_vm PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
+    "${FRIDA_GUM_INCLUDE_DIR}")
+target_link_libraries(sdk_core_vm PRIVATE function_relocation Frida::Gum)
+
+ds_sdk_provider_module(sdk_fps_render sdk_fps_render FpsRenderSdk
+    providers/fps_render/provider.cpp)
+if(WIN32)
+    target_include_directories(sdk_fps_render PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
+        "${FRIDA_GUM_INCLUDE_DIR}")
+    target_link_libraries(sdk_fps_render PRIVATE function_relocation Frida::Gum)
+endif()
+
+ds_sdk_provider_module(sdk_network_rpc sdk_network_rpc NetworkRpcSdk
+    providers/network_rpc/provider.cpp)
+if(WIN32)
+    target_include_directories(sdk_network_rpc PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
+        "${FRIDA_GUM_INCLUDE_DIR}")
+    target_link_libraries(sdk_network_rpc PRIVATE function_relocation Frida::Gum)
+endif()
+
+ds_sdk_provider_module(sdk_network_tick sdk_network_tick NetworkTickSdk
+    providers/network_tick/provider.cpp)
+if(WIN32)
+    target_include_directories(sdk_network_tick PRIVATE "${FRIDA_GUM_INCLUDE_DIR}")
+    target_link_libraries(sdk_network_tick PRIVATE Frida::Gum)
+endif()
+
+ds_sdk_provider_module(sdk_sim_lagcomp sdk_sim_lagcomp SimLagCompSdk
+    providers/sim_lagcomp/provider.cpp)

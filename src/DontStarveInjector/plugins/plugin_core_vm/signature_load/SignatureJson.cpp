@@ -14,7 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "SignatureJson.hpp"
-#include "CoreVmSignatures.hpp"
+#include "CoreVmRuntime.hpp"
 #include "util/GameVersionFile.hpp"
 #include "frida-gum.h"
 #include "disasm.h"

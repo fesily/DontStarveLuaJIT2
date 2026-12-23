@@ -4,11 +4,13 @@
 
 #include <dlfcn.h>
 #include <elf.h>
+#include <link.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 #include <limits>
 #include <set>
 
@@ -180,21 +182,53 @@ bool load_native_elf(std::string_view bytes,
         if (sym.st_name >= strsz) return nullptr;
         return strtab + sym.st_name;
     };
-    // Make required shared libraries available through the process scope. They
-    // are usually already resident (libc/libstdc++); unresolved later symbols
-    // still fail explicitly below.
+    // Locate resident dependencies without forcing them into the global symbol
+    // scope: the real Injector and its deps are commonly loaded RTLD_LOCAL.
+    // Resolve symbols against each dependency's own handle instead of promoting
+    // process-wide visibility.
+    struct ResidentLib {
+        std::string base;
+        std::string path;
+    };
+    std::vector<ResidentLib> resident;
+    {
+        static const auto collect = [](struct dl_phdr_info *info, std::size_t, void *data) {
+            auto &out = *static_cast<std::vector<ResidentLib> *>(data);
+            if (!info->dlpi_name || !info->dlpi_name[0]) return 0;
+            const std::string path(info->dlpi_name);
+            const auto slash = path.find_last_of('/');
+            out.push_back({slash == std::string::npos ? path : path.substr(slash + 1), path});
+            return 0;
+        };
+        dl_iterate_phdr(collect, &resident);
+    }
+    std::vector<void *> dependency_handles;
     for (auto offset : needed_offsets) {
         if (offset >= strsz) continue;
         const char *name = strtab + offset;
-        if (name[0]) {
-            (void)dlopen(name, RTLD_NOW | RTLD_GLOBAL);
+        if (!name[0]) continue;
+        void *handle = nullptr;
+        for (const auto &lib : resident) {
+            if (lib.base == name) {
+                handle = dlopen(lib.path.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_LOCAL);
+                if (handle) break;
+            }
         }
+        if (!handle) handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+        if (handle) dependency_handles.push_back(handle);
     }
 
     const auto resolve_external = [&](const char *name) -> std::uintptr_t {
         if (!name || !name[0]) return 0;
-        void *address = dlsym(RTLD_DEFAULT, name);
-        return reinterpret_cast<std::uintptr_t>(address);
+        if (void *address = dlsym(RTLD_DEFAULT, name)) {
+            return reinterpret_cast<std::uintptr_t>(address);
+        }
+        for (void *handle : dependency_handles) {
+            if (void *address = dlsym(handle, name)) {
+                return reinterpret_cast<std::uintptr_t>(address);
+            }
+        }
+        return 0;
     };
 
     std::set<std::uintptr_t> applied;

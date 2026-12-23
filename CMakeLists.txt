@@ -479,6 +479,9 @@ add_subdirectory("3rd/lua51original")
 
 find_package(nlohmann_json CONFIG REQUIRED)
 
+add_subdirectory("src/FunctionRelocation")
+set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
+
 # Native SDK v6 host integration is Linux x64 only for scheme A. Other
 # platforms keep the existing build path untouched (the host sources carry
 # platform guards for later enablement).
@@ -520,9 +523,6 @@ if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$
     set(DS_NATIVE_SDK_HOST_ENABLED ON CACHE INTERNAL "Linux Native SDK host integration enabled")
 endif()
 
-add_subdirectory("src/FunctionRelocation")
-set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
-
 # Shared, global-state-free signature-provider machinery (generic scan/select/
 # verify, fixed cache reader/writer, stateless create/update/check runner).
 # The Injector links it for SignatureManager; plugins link it for their own
@@ -530,6 +530,23 @@ set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelo
 add_subdirectory("src/SignatureProvider")
 
 add_subdirectory("src/DontStarveInjector")
+
+# Independent SDK provider modules are discovered from <mod root>/sdk by the
+# NativeModuleHost runtime; stage them beside the built Injector/plugins tree.
+foreach(_ds_provider_tgt IN LISTS DS_SDK_PROVIDER_TARGETS)
+    if(TARGET ${_ds_provider_tgt})
+        set_target_properties(${_ds_provider_tgt} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/sdk"
+            RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/sdk"
+            INSTALL_RPATH "$ORIGIN/..:$ORIGIN/../deps"
+            BUILD_RPATH "$ORIGIN/..:$ORIGIN/../deps")
+        install(TARGETS ${_ds_provider_tgt}
+            LIBRARY DESTINATION sdk
+            RUNTIME DESTINATION sdk
+            COMPONENT plugins)
+    endif()
+endforeach()
+unset(_ds_provider_tgt)
 
 # core.vm assets:
 #   Mod/deps/              → lua51* VMs + third-party shared runtimes

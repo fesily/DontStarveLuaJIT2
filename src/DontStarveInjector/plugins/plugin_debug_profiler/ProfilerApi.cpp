@@ -2,8 +2,7 @@
 #include "GameProfilerHook.hpp"
 
 #include "config/InjectorHostConfig.hpp"
-#include "ProfilerSignatures.hpp"
-#include "core/SignatureResolveApi.hpp"
+#include "DstSdk.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -24,33 +23,29 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_replace_profiler_api() {
     // instead of a pattern that silently never matches.
     return 0;
 #else
-    // GCC 9 splits FrameProfiler::Push into an enabled-check wrapper and a
-    // .part.0 body, plus a constant-propagated singleton wrapper. Both callers
-    // keep zone/source/line in rsi/rdx/ecx, so both wrappers are hooked; the
-    // Linux definitions resolve through their exact FDE ranges.
-    ds::sig::ResolveReport push{};
-    ds::sig::ResolveReport pop{};
-    ds::sig::ResolveReport singleton{};
-    const bool has_push = ds::sig::host_resolve_hook("debug.profiler.push", &push);
-    const bool has_pop = ds::sig::host_resolve_hook("debug.profiler.pop", &pop);
+    // FrameProfiler addresses come from the base DstSDK contract. The generated
+    // header is the single owner of patterns/FDE rules.
+    const auto push_addr = reinterpret_cast<uintptr_t>(&dst::FrameProfiler::Push);
+    const auto pop_addr = reinterpret_cast<uintptr_t>(&dst::FrameProfiler::Pop);
 #ifdef __linux__
-    if (!ds::sig::host_resolve_hook("debug.profiler.push_singleton", &singleton)) {
+    const auto singleton_addr = reinterpret_cast<uintptr_t>(&dst::FrameProfiler::PushSingleton);
+    if (!singleton_addr) {
         return 0;
     }
 #endif
-    if (!has_push || !has_pop) {
+    if (!push_addr || !pop_addr) {
         return 0;
     }
-    if (!Hook((uint8_t *) push.target_va, (uint8_t *) hook_profiler_push)) {
+    if (!Hook((uint8_t *) push_addr, (uint8_t *) hook_profiler_push)) {
         return 0;
     }
 #ifdef __linux__
-    if (!Hook((uint8_t *) singleton.target_va, (uint8_t *) hook_profiler_push)) {
+    if (!Hook((uint8_t *) singleton_addr, (uint8_t *) hook_profiler_push)) {
         std::fprintf(stderr, "[debug.profiler] fatal: push_singleton hook failed after push\n");
         std::exit(EXIT_FAILURE);
     }
 #endif
-    if (!Hook((uint8_t *) pop.target_va, (uint8_t *) ProfilerHooker::hook_profiler_pop)) {
+    if (!Hook((uint8_t *) pop_addr, (uint8_t *) ProfilerHooker::hook_profiler_pop)) {
         std::fprintf(stderr, "[debug.profiler] fatal: pop hook failed after push\n");
         std::exit(EXIT_FAILURE);
     }

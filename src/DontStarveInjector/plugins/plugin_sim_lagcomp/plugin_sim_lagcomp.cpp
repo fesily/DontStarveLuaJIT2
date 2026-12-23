@@ -1,4 +1,11 @@
-#include "core/PluginSdkBindings.hpp"
+#include "InjectorHostSupport.hpp"
+#include "NativeModule.hpp"
+#include "NativeModuleDescriptor.hpp"
+#include "SimLagCompSdk.hpp"
+#include "SimLagCompSdkQuery.hpp"
+#include "DstSdkDigest.hpp"
+#include "SimLagCompSdkDigest.hpp"
+#include "InjectorHostDigest.hpp"
 #include "plugins/plugin_core_vm/VmServices.hpp"
 
 extern "C" int DS_LUAJIT_entity_get_raw_ptr(lua_State *L);
@@ -8,26 +15,25 @@ extern "C" void DS_LUAJIT_lag_comp_apply_all();
 extern "C" void DS_LUAJIT_lag_comp_restore_all();
 extern "C" void DS_LUAJIT_lag_comp_clear_slot(int slot);
 
-namespace {
-int start(const ds_plugin_start_context_v1 *ctx, void *, const char **detail) {
+DS_NATIVE_MODULE_DESCRIPTOR_3("sim.lagcomp", "1.0.0",
+                              "SimLagCompSdk", DS_SIM_LAG_COMP_SDK_DIGEST,
+                              "DstSDK", DST_SDK_CONTRACT_DIGEST,
+                              "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
+
+NATIVE_MODULE_INITIALIZE {
+    using namespace ds::native_host;
     using namespace ds::core_vm;
-    const auto get_context = ds::plugin::sdk::get<GetGameLuaContextFn>(*ctx, kGetGameLuaContextService);
-    if (!get_context) {
-        *detail = "sim.lagcomp: missing VM context service";
-        return DS_PLUGIN_FAILED;
-    }
+    const auto get_context = get_service<GetGameLuaContextFn>(kGetGameLuaContextService);
+    if (!get_context) return false;
     game_lua_context_fn_cache().store(get_context, std::memory_order_release);
-    return DS_PLUGIN_STARTED;
-}
+    return provide("DS_LUAJIT_entity_get_raw_ptr", &DS_LUAJIT_entity_get_raw_ptr) &&
+           provide("DS_LUAJIT_lag_comp_init", &DS_LUAJIT_lag_comp_init) &&
+           provide("DS_LUAJIT_lag_comp_update_snapshot", &DS_LUAJIT_lag_comp_update_snapshot) &&
+           provide("DS_LUAJIT_lag_comp_apply_all", &DS_LUAJIT_lag_comp_apply_all) &&
+           provide("DS_LUAJIT_lag_comp_restore_all", &DS_LUAJIT_lag_comp_restore_all) &&
+           provide("DS_LUAJIT_lag_comp_clear_slot", &DS_LUAJIT_lag_comp_clear_slot);
 }
 
-extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
-    using namespace ds::plugin::sdk;
-    return provide(*sdk, "DS_LUAJIT_entity_get_raw_ptr", &DS_LUAJIT_entity_get_raw_ptr) &&
-           provide(*sdk, "DS_LUAJIT_lag_comp_init", &DS_LUAJIT_lag_comp_init) &&
-           provide(*sdk, "DS_LUAJIT_lag_comp_update_snapshot", &DS_LUAJIT_lag_comp_update_snapshot) &&
-           provide(*sdk, "DS_LUAJIT_lag_comp_apply_all", &DS_LUAJIT_lag_comp_apply_all) &&
-           provide(*sdk, "DS_LUAJIT_lag_comp_restore_all", &DS_LUAJIT_lag_comp_restore_all) &&
-           provide(*sdk, "DS_LUAJIT_lag_comp_clear_slot", &DS_LUAJIT_lag_comp_clear_slot) &&
-           sdk->set_start(sdk->context, &start, nullptr);
+NATIVE_MODULE_SHUTDOWN {
+    ds::core_vm::game_lua_context_fn_cache().store(nullptr, std::memory_order_release);
 }

@@ -17,6 +17,9 @@
 #include "config/ConfigSchema.hpp"
 #include "config/ResolvedConfig.hpp"
 #include "core/DynamicPluginLoader.hpp"
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#  include "core/NativeModuleHost.hpp"
+#endif
 #include "core/CoreVmBootstrap.hpp"
 #include "core/LuaPucDumpService.hpp"
 #include "core/PluginServices.hpp"
@@ -472,7 +475,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
             }
         });
 
-        ConfigView plugin_cfg;
+        static ConfigView plugin_cfg;
         if (auto *rc = ds::config::current()) {
             plugin_cfg = BuildConfigView(option_schema, rc->view);
         }
@@ -520,15 +523,52 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
             spdlog::error("cannot register service ds_lua_puc51_dump (PUC 5.1 mod string.dump unavailable)");
         }
 
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        static NativeModuleHost native_sdk_host;
+        NativeHostOptions native_options;
+        native_options.is_client = isClient;
+        native_options.config = &plugin_cfg;
+        native_options.callbacks.log = [](int level, const char *message) {
+            const char *text = message ? message : "";
+            std::fprintf(stderr, "[native-sdk] %s\n", text);
+            if (level >= 4) spdlog::error("[native-sdk] {}", text);
+            else if (level == 3) spdlog::warn("[native-sdk] {}", text);
+            else spdlog::info("[native-sdk] {}", text);
+        };
+        if (auto *main_module = gum_process_get_main_module()) {
+            if (auto *range = gum_module_get_range(main_module)) {
+                native_options.game.base = reinterpret_cast<std::uint8_t *>(range->base_address);
+                native_options.game.size = static_cast<std::size_t>(range->size);
+            }
+            if (const char *game_path = gum_module_get_path(main_module); game_path && *game_path) {
+                native_options.game.path = game_path;
+            }
+        }
+        if (native_options.game.path.empty()) {
+            native_options.game.path = ds::util::path_to_native_lossy(getExePath());
+        }
+        native_sdk_host.set_default_options(std::move(native_options));
+        native_sdk_host.attach(host);
+#endif
+
         void *core_vm_handle = nullptr;
         (void)host.activate_native(isClient, [&](const PluginPackageSpec &spec, std::string &error) {
             return loader.load_module_path(host, spec, &error,
                 spec.info.plugin_id == "core.vm" ? &core_vm_handle : nullptr);
         });
 
-        const auto run_fn = host.status("core.vm") == PluginStatus::Loaded
-            ? ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle)
-            : nullptr;
+        ds::core_vm::RunSigReplaceFn run_fn = nullptr;
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        if (host.status("core.vm") == PluginStatus::Loaded && host.native_sdk_host()) {
+            run_fn = reinterpret_cast<ds::core_vm::RunSigReplaceFn>(
+                host.native_sdk_host()->module_symbol("core.vm",
+                                                      "ds_core_vm_run_signature_and_replace"));
+        }
+#else
+        if (host.status("core.vm") == PluginStatus::Loaded) {
+            run_fn = ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle);
+        }
+#endif
         ds::core_vm::BootstrapArgs args{};
         args.is_client = isClient;
         args.plugin_host = &host;

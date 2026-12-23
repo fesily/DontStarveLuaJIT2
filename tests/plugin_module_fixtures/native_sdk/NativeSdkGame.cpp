@@ -1,6 +1,6 @@
-// Offline fake game image with deterministic code bytes, .rodata strings, FDE
-// ranges (.eh_frame via .cfi) and a global data symbol. The test process loads
-// this shared object as the synthetic game main image.
+// Offline fake game image with deterministic code bytes, .rodata strings and
+// FDE ranges (.eh_frame via .cfi). The test process loads this shared object as
+// the synthetic game main image.
 __asm__(R"ASM(
 .text
 .p2align 4
@@ -26,43 +26,37 @@ fixture_build_type_entry:
 .size fixture_build_type_entry, .-fixture_build_type_entry
 
 .p2align 4
-.globl fixture_tick
-.type fixture_tick, @function
-fixture_tick:
+.globl fixture_alt_build_type
+.type fixture_alt_build_type, @function
+fixture_alt_build_type:
     .cfi_startproc
+    endbr64
     nop
     nop
-    movl $0x12345678, %eax
+    lea fixture_alt_string(%rip), %rax
     ret
     .cfi_endproc
-.size fixture_tick, .-fixture_tick
+.size fixture_alt_build_type, .-fixture_alt_build_type
 
 .p2align 4
-.globl fixture_alt_tick
-.type fixture_alt_tick, @function
-fixture_alt_tick:
+.globl fixture_lua_module
+.type fixture_lua_module, @function
+fixture_lua_module:
     .cfi_startproc
-    nop
-    nop
-    nop
-    movl $0x23456789, %eax
+    .byte 0x81, 0xFE, 0xF1, 0xD8, 0xFF, 0xFF, 0x7D, 0x00
+    .byte 0x81, 0xFE, 0xEF, 0xD8, 0xFF, 0xFF, 0x74, 0x00
+    .byte 0x81, 0xFE, 0xF0, 0xD8, 0xFF, 0xFF
     ret
     .cfi_endproc
-.size fixture_alt_tick, .-fixture_alt_tick
+.size fixture_lua_module, .-fixture_lua_module
 
 .section .rodata
 fixture_release_string:
     .asciz "release"
 fixture_debug_string:
     .asciz "debug"
-
-.section .data
-.p2align 2
-.globl fixture_static_tick
-.type fixture_static_tick, @object
-.size fixture_static_tick, 4
-fixture_static_tick:
-    .long 0x01020304
+fixture_alt_string:
+    .asciz "alt"
 
 .section .note.GNU-stack,"",@progbits
 )ASM");

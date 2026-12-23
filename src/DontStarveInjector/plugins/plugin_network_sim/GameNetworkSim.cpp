@@ -12,15 +12,11 @@
 //   - All implementation guarded by #ifdef _WIN32 (G7)
 //   - Hook installation is triggered lazily from the Lua-side netsim entry path
 //
-// Ghidra analysis notes (Win x64 dontstarve_steam_x64.exe):
-//   SendBitStream:        0x14040a820 (confirmed via Ghidra decompiler)
-//   ~ReliabilityLayer:    0x1404079f0 (FUN_1404079f0) — confirmed via DS_MemoryPool.h
-//                         xrefs, vtable reassignment, and MemoryPool::Clear pattern
-//                         matching macOS reference at 0x001e30e0.
+// Function anchors and call ABI shapes are owned by the generated DstSDK
+// contract; this module contains only simulation business logic.
 
 #include "config/InjectorHostConfig.hpp"
-#include "NetworkSimSignatures.hpp"
-#include "core/SignatureResolveApi.hpp"
+#include "DstSdk.hpp"
 #include "NetSimStats.hpp"
 
 #include <cstddef>
@@ -47,31 +43,8 @@
 
 static constexpr size_t kSystemAddressSize = 0x14;
 
-// Minimal fake BitStream header matching the validated Win64 RakNet layout:
-//   offset  0x00 : uint32_t numberOfBitsUsed
-//   offset  0x04 : uint32_t numberOfBitsAllocated
-//   offset  0x08 : uint32_t readOffset
-//   offset  0x0c : uint32_t padding / alignment
-//   offset  0x10 : uint8_t* data
-//   offset  0x18 : uint8_t copyData
-// The original send path only needs the header prefix above, but we keep extra
-// zeroed storage after it so incidental reads stay inside initialized memory.
-struct FakeBitStream {
-    uint32_t numberOfBitsUsed      = 0;
-    uint32_t numberOfBitsAllocated = 0;
-    uint32_t readOffset            = 0;
-    uint32_t reserved0             = 0;
-    uint8_t* data                  = nullptr;
-    uint8_t  copyData              = 0;
-    uint8_t  _pad[71]              = {};
-};
-
-static_assert(offsetof(FakeBitStream, numberOfBitsUsed) == 0x0);
-static_assert(offsetof(FakeBitStream, numberOfBitsAllocated) == 0x4);
-static_assert(offsetof(FakeBitStream, readOffset) == 0x8);
-static_assert(offsetof(FakeBitStream, data) == 0x10);
-static_assert(offsetof(FakeBitStream, copyData) == 0x18);
-static_assert(sizeof(FakeBitStream) >= 0x20);
+// BitStream layout is owned by the generated DstSDK contract.
+using FakeBitStream = dst::BitStream;
 
 struct QueuedPacket {
     void*                this_ptr;       // ReliabilityLayer* (connection tracking)
@@ -380,51 +353,22 @@ DONTSTARVEINJECTOR_GAME_API const NetSimStats* DS_LUAJIT_net_sim_get_stats() {
 // ---------------------------------------------------------------------------
 
 bool GameNetworkSimInstallHook(GumInterceptor* interceptor) {
-    // ------------------------------------------------------------------
-    // SendBitStream hook
-    // Win x64 address: 0x14040a820 (confirmed via Ghidra)
-    // Prologue bytes (address-independent):
-    //   40 53 55 56 57 41 54 41 55 48 83 EC 68
-    //   48 8B 05 ?? ?? ?? ??   (MOV RAX, [rip+...])
-    //   48 33 C4               (XOR RAX, RSP — stack cookie)
-    //   48 89 44 24 58         (MOV [RSP+58], RAX)
-    //   41 8B 39               (MOV EDI, [R9] = numberOfBitsUsed)
-    // ------------------------------------------------------------------
-    ds::sig::ResolveReport send{};
-    const bool has_send = ds::sig::host_resolve_hook("network.sim.send_bitstream", &send);
+    // SendBitStream hook target from the generated DstSDK contract.
+    const uintptr_t send_address =
+        reinterpret_cast<uintptr_t>(&dst::ReliabilityLayer::SendBitStream);
+    const bool has_send = send_address != 0;
 
-    // ------------------------------------------------------------------
-    // ~ReliabilityLayer destructor hook (MH7)
-    // Win x64 address: 0x1404079f0 (FUN_1404079f0, confirmed via Ghidra)
-    // Identified via:
-    //   1. DS_MemoryPool.h string xrefs -> FUN_1404079f0
-    //   2. Sets vtable ptr at start AND end (characteristic of destructor)
-    //   3. Calls MemoryPool::Clear (FUN_140408520) 4 times
-    //   4. Multiple DeleteCriticalSection calls matching macOS dtor pattern
-    //   5. Calls FreeThreadSafeMemory equivalent (FUN_1403fb3a0)
-    //
-    // Bytes (offset 0..14 are stable prologue):
-    //   48 89 5C 24 10   MOV [RSP+10h], RBX
-    //   48 89 74 24 18   MOV [RSP+18h], RSI
-    //   57               PUSH RDI
-    //   48 83 EC 20      SUB RSP, 20h
-    //   48 8D 05 ?? ?? ?? ??   LEA RAX, [vtable1]  <- RIP-relative, wildcard
-    //   41 B9 03 00 00 00      MOV R9D, 3
-    //   45 33 C0               XOR R8D, R8D
-    //   48 89 01               MOV [RCX], RAX
-    //   48 8D 05 ?? ?? ?? ??   LEA RAX, [vtable2]  <- RIP-relative, wildcard
-    //   33 D2                  XOR EDX, EDX
-    //   48 89 41 08            MOV [RCX+8], RAX
-    // ------------------------------------------------------------------
-    ds::sig::ResolveReport dtor{};
-    const bool has_dtor = ds::sig::host_resolve_hook("network.sim.reliability_dtor", &dtor);
+    // ~ReliabilityLayer destructor hook target from the generated DstSDK contract.
+    const uintptr_t dtor_address =
+        reinterpret_cast<uintptr_t>(dst::address_of(dst::symbols::ReliabilityLayerDtor));
+    const bool has_dtor = dtor_address != 0;
     if (!has_send || !has_dtor) {
-        spdlog::error("[NetSim] required signature hits: send={}, dtor={}",
-                      send.raw_hit_count, dtor.raw_hit_count);
+        spdlog::error("[NetSim] required SDK anchors unavailable: send={}, dtor={}",
+                      has_send, has_dtor);
         return false;
     }
     const auto send_result = ds::gum::replace(
-        interceptor, reinterpret_cast<void *>(send.target_va),
+        interceptor, reinterpret_cast<void *>(send_address),
         reinterpret_cast<void *>(&hooked_SendBitStream),
         reinterpret_cast<void **>(&original_SendBitStream));
     if (send_result != GUM_REPLACE_OK) {
@@ -432,7 +376,7 @@ bool GameNetworkSimInstallHook(GumInterceptor* interceptor) {
         return false;
     }
     const auto dtor_result = ds::gum::replace(
-        interceptor, reinterpret_cast<void *>(dtor.target_va),
+        interceptor, reinterpret_cast<void *>(dtor_address),
         reinterpret_cast<void *>(&hooked_ReliabilityLayerDtor),
         reinterpret_cast<void **>(&original_ReliabilityLayerDtor));
     if (dtor_result != GUM_REPLACE_OK) {

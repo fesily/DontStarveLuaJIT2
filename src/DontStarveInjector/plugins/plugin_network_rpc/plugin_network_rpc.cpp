@@ -1,44 +1,43 @@
+#include "InjectorHostSupport.hpp"
+#include "NativeModule.hpp"
+#include "NativeModuleDescriptor.hpp"
+#include "NetworkRpcSdk.hpp"
+#include "NetworkRpcSdkQuery.hpp"
+#include "DstSdkDigest.hpp"
+#include "NetworkRpcSdkDigest.hpp"
+#include "InjectorHostDigest.hpp"
 #include "GameNetwork.hpp"
-#include "NetworkRpcSignatures.hpp"
-#include "ProviderDesc.hpp"
 #include "ctx.hpp"
 
 namespace {
-
-int start_network_rpc(const ds_plugin_start_context_v1 *, void *, const char **detail) {
-    if (!function_relocation::init_ctx()) {
-        *detail = "network.rpc: function relocation setup failed";
-        return DS_PLUGIN_FAILED;
-    }
-    switch (GameNetWorkHookRpc4()) {
-    case NetworkRpcStart::Started:
-        return DS_PLUGIN_STARTED;
-    case NetworkRpcStart::FailedPartial:
-        *detail = "network.rpc: entity serialization hook failed after RPC4::Signal was installed";
-        return DS_PLUGIN_FAILED_PARTIAL;
-    case NetworkRpcStart::Failed:
-        *detail = "network.rpc: hook preparation or RPC4::Signal installation failed";
-        return DS_PLUGIN_FAILED;
-    }
-    return DS_PLUGIN_FAILED_PARTIAL;
-}
-
+void NetworkRpcDummyShutdownCleanup() {}
 } // namespace
 
-extern "C" DS_PLUGIN_EXPORT uint32_t ds_plugin_sdk_version(void) {
-    return DS_PLUGIN_SDK_VERSION;
+extern "C" void DS_LUAJIT_SetNextRpcInfo_C(const int *prio, const int *rel, const int *ch);
+extern "C" void *DS_LUAJIT_EntityNetWorkExtension_Register(void *networkComponentLuaProxyPtr,
+                                                          int64_t networkid);
+
+DS_NATIVE_MODULE_DESCRIPTOR_3("network.rpc", "1.0.0",
+                              "NetworkRpcSdk", DS_NETWORK_RPC_SDK_DIGEST,
+                              "DstSDK", DST_SDK_CONTRACT_DIGEST,
+                              "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
+
+NATIVE_MODULE_INITIALIZE {
+    using namespace ds::native_host;
+    if (!function_relocation::init_ctx()) return false;
+    switch (GameNetWorkHookRpc4()) {
+    case NetworkRpcStart::Started:
+        break;
+    case NetworkRpcStart::FailedPartial:
+        fail_partial("network.rpc: entity serialization hook failed after RPC4::Signal was installed");
+        return false;
+    case NetworkRpcStart::Failed:
+    default:
+        set_error("network.rpc: hook preparation or RPC4::Signal installation failed");
+        return false;
+    }
+    return provide("network.rpc.register_entity", &DS_LUAJIT_EntityNetWorkExtension_Register) &&
+           provide("network.rpc.set_next_info", &DS_LUAJIT_SetNextRpcInfo_C);
 }
 
-extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *registration) {
-    if (!registration || !RegisterNetworkRpcHostServices(*registration)) {
-        return 0;
-    }
-#if defined(DS_SIG_HAVE_NETWORK_RPC)
-    ds::sig::ProviderV1 provider{};
-    if (!ds::sig::make_provider(&ds::network_rpc::signature_provider(), &provider) ||
-        !registration->add_signature_provider(registration->context, &provider)) {
-        return 0;
-    }
-#endif
-    return registration->set_start(registration->context, &start_network_rpc, nullptr);
-}
+NATIVE_MODULE_SHUTDOWN {}

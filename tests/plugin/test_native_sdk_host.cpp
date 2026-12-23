@@ -8,6 +8,7 @@
 //                  and linked on demand by the same ModuleRuntime.
 #include "NativeModuleHost.hpp"
 #include "PluginHost.hpp"
+#include "PluginServices.hpp"
 
 #include "TestAuxBindings.hpp"
 #include "TestAuxQuery.hpp"
@@ -25,10 +26,9 @@
 #include <string>
 #include <vector>
 
-#ifndef DS_NATIVE_SDK_EXPECT_TICK
-#  define DS_NATIVE_SDK_EXPECT_TICK 0x12345678LL
+#ifndef DS_NATIVE_SDK_EXPECT_BUILD_TYPE
+#  define DS_NATIVE_SDK_EXPECT_BUILD_TYPE "release"
 #endif
-static constexpr long long kFixtureStaticTick = 0x01020304LL;
 
 using namespace ds::plugin;
 
@@ -109,7 +109,12 @@ bool base_mode(const std::string &game_path, const std::string &consumer_path) {
         for (const auto &[path, detail] : result.rejected) std::cerr << "  rejected " << path << ": " << detail << "\n";
         return false;
     }
-    if (result.excluded.contains("base.consumer") || result.rejected.size() != 0) return false;
+    if (result.excluded.contains("base.consumer") || result.rejected.size() != 0) {
+        std::cerr << "base admission failed\n";
+        for (const auto &[id, detail] : result.excluded) std::cerr << "  excluded " << id << ": " << detail << "\n";
+        for (const auto &[path, detail] : result.rejected) std::cerr << "  rejected " << path << ": " << detail << "\n";
+        return false;
+    }
     const auto tick_fn = reinterpret_cast<long long (*)()>(
         host.module_symbol("base.consumer", "native_sdk_base_tick"));
     if (!tick_fn) {
@@ -117,19 +122,20 @@ bool base_mode(const std::string &game_path, const std::string &consumer_path) {
         return false;
     }
     const auto tick = tick_fn();
-    const auto expected = DS_NATIVE_SDK_EXPECT_TICK + kFixtureStaticTick;
-    if (tick != expected) {
-        std::cerr << "base tick mismatch: got " << tick << " expected " << expected << "\n";
+    const auto expected = reinterpret_cast<long long>(dlsym(loaded.handle, "fixture_lua_module"));
+    if (!expected || tick != expected) {
+        std::cerr << "base lua_module import mismatch: got " << tick << " expected " << expected << "\n";
         return false;
     }
     const auto build_type = reinterpret_cast<const char *(*)()>(
         host.module_symbol("base.consumer", "native_sdk_base_build_type"));
-    if (!build_type || std::strcmp(build_type(), "release") != 0) {
-        std::cerr << "build type mismatch: " << (build_type && build_type() ? build_type() : "<null>") << "\n";
+    if (!build_type || std::strcmp(build_type(), DS_NATIVE_SDK_EXPECT_BUILD_TYPE) != 0) {
+        std::cerr << "build type mismatch: " << (build_type && build_type() ? build_type() : "<null>")
+                  << " expected " << DS_NATIVE_SDK_EXPECT_BUILD_TYPE << "\n";
         return false;
     }
     if (!host.shutdown()) return false;
-    std::cout << "base mode ok: tick=" << tick << " build_type=release\n";
+    std::cout << "base mode ok: lua_module=" << tick << " build_type=" << DS_NATIVE_SDK_EXPECT_BUILD_TYPE << "\n";
     return true;
 }
 
@@ -150,8 +156,8 @@ bool attach_mode(const std::string &game_path, const std::string &consumer_path)
     }
     const auto tick_fn = reinterpret_cast<long long (*)()>(
         host.module_symbol("base.consumer", "native_sdk_base_tick"));
-    const auto expected = DS_NATIVE_SDK_EXPECT_TICK + kFixtureStaticTick;
-    if (!tick_fn || tick_fn() != expected) return false;
+    const auto expected = reinterpret_cast<long long>(dlsym(loaded.handle, "fixture_lua_module"));
+    if (!tick_fn || !expected || tick_fn() != expected) return false;
     return host.shutdown();
 }
 
@@ -182,7 +188,7 @@ bool host_mode(const std::string &game_path, const std::string &consumer_path) {
             published_types[1] = static_cast<unsigned>(types[1]);
         }
         if (fn) published_value = reinterpret_cast<int (*)(int)>(fn)(41);
-        return true;
+        return ds::plugin::register_service(name, types, count, fn);
     };
     NativeModuleHost host;
     const auto result = host.start(options, {consumer_path}, {"host.consumer"});
@@ -209,9 +215,9 @@ bool host_mode(const std::string &game_path, const std::string &consumer_path) {
     }
     const auto tick_fn = reinterpret_cast<long long (*)()>(
         host.module_symbol("host.consumer", "host_consumer_tick"));
-    const auto expected = DS_NATIVE_SDK_EXPECT_TICK + kFixtureStaticTick;
-    if (!tick_fn || tick_fn() != expected) {
-        std::cerr << "host consumer tick mismatch\n";
+    const auto expected = reinterpret_cast<long long>(dlsym(loaded.handle, "fixture_lua_module"));
+    if (!tick_fn || !expected || tick_fn() != expected) {
+        std::cerr << "host consumer lua_module mismatch\n";
         return false;
     }
     if (!host.shutdown()) return false;

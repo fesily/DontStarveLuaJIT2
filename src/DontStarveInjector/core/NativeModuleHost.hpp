@@ -28,7 +28,12 @@ struct NativeModuleHostCallbacks {
     std::function<bool(const char *name, const GiType *types, size_t count, void *fn,
                        ds_plugin_invoke_fn invoke)>
         publish_service;
+    std::function<bool(const std::string &module_id, const char *name, const GiType *types,
+                       size_t count, void *fn, ds_plugin_invoke_fn invoke)>
+        publish_module_service;
     std::function<void(int level, const char *message)> log;
+    std::function<void(const std::string &module_id, int level, const std::string &message)>
+        module_log;
 };
 
 struct NativeGameImage {
@@ -48,6 +53,10 @@ struct NativeHostOptions {
     std::map<std::string, const ConfigView *> module_configs;
     NativeModuleHostCallbacks callbacks;
     NativeGameImage game;
+    // Optional manifest-derived ModulePolicy map (service ordering / enabled).
+    std::map<std::string, native_sdk::host::ModulePolicy> module_policies;
+    // Services already available outside the SDK module set (e.g. host services).
+    std::set<std::string> available_services;
 };
 
 struct NativeModuleHostResult {
@@ -103,3 +112,11 @@ private:
 };
 
 } // namespace ds::plugin
+
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+namespace ds::plugin {
+DS_INJECTOR_CXX_API const char *resolve_dst_build_type_string();
+} // namespace ds::plugin
+#endif
+
+

@@ -5,7 +5,7 @@
 #include "config/ResolvedConfig.hpp"
 #include "config/ConfigSession.hpp"
 #include "DontStarveSignature.hpp"
-#include "CoreVmSignatures.hpp"
+#include "CoreVmRuntime.hpp"
 #include <spdlog/spdlog.h>
 
 using ds::core_vm::detail::CacheRuntimeSetup;

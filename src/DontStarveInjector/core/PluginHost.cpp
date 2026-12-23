@@ -2,6 +2,13 @@
 
 #include "PluginServiceGraph.hpp"
 #include "PluginServices.hpp"
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#  include "NativeModuleHost.hpp"
+#  include "PackagedModule.hpp"
+#  include "PluginPath.hpp"
+#  include <fstream>
+#  include <iterator>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -130,7 +137,102 @@ void PluginHost::set_provider_sink(std::function<void(const ds::sig::ProviderV1 
     provider_sink_ = std::move(sink);
 }
 
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+bool PluginHost::publish_native_module_service(const std::string &module_id, const char *name,
+                                               const GiType *types, size_t count, void *fn,
+                                               ds_plugin_invoke_fn invoke) {
+    if (!name || !types || count < 1 || count > kGiMaxTypes || !fn) return false;
+    const auto it = entries_.find(module_id);
+    if (it == entries_.end() || !it->second.spec.info.native) return false;
+    const auto &manifest = *it->second.spec.info.native;
+    if (std::ranges::find(manifest.provides_services, name) == manifest.provides_services.end())
+        return false;
+    const bool expose = std::ranges::find(manifest.provides_lua_services, name) !=
+                        manifest.provides_lua_services.end();
+    if (expose && types[0] != GiType::LuaCFunction && !invoke) return false;
+    if (!ds::plugin::register_service(name, types, count, fn)) return false;
+    if (expose && !register_game_injector_export(name, types, count, fn, invoke)) return false;
+    return true;
+}
+#endif
+
 LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load) {
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    if (native_sdk_starter_ && native_sdk_host_) {
+        auto &result = activation_.emplace();
+        std::set<std::string> roots;
+        std::map<std::string, native_sdk::host::ModulePolicy> policies;
+        std::vector<std::filesystem::path> files;
+        for (auto &[id, entry] : entries_) {
+            const auto &spec = entry.spec;
+            if (!spec.info.native || spec.module.empty()) continue;
+            const auto &manifest = *spec.info.native;
+            if (manifest.enabled_by) {
+                const auto option = spec.config.find(*manifest.enabled_by);
+                if (option == spec.config.end() || option->second.type != ConfigValueType::Bool ||
+                    !option->second.b) {
+                    entry.status = PluginStatus::Disabled;
+                    continue;
+                }
+            }
+            std::filesystem::path module = spec.module;
+            if (module.extension() == ".pkg") {
+                module.replace_extension();
+            }
+            (void)ds::packaged::exists_or_materialize(module);
+            files.push_back(module);
+            roots.insert(id);
+            native_sdk::host::ModulePolicy policy;
+            policy.enabled = true;
+            policy.provides_services = manifest.provides_services;
+            policy.requires_services = manifest.requires_services;
+            policy.sdk_exports_require_start = true;
+            policies.emplace(id, std::move(policy));
+        }
+        // Independent SDK providers live in <mod root>/sdk next to the plugin
+        // tree; the same ModuleRuntime discovers and links them on demand.
+        for (const auto &dir : default_plugin_search_dirs()) {
+            const auto sdk_dir = mod_root_from_plugins_dir(dir) / "sdk";
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(sdk_dir, ec), end;
+                 !ec && it != end; it.increment(ec)) {
+                std::error_code file_ec;
+                if (!it->is_regular_file(file_ec)) continue;
+                const auto ext = ds::util::path_to_utf8(it->path().extension());
+                if (ext == ".so" || ext == ".dll" || ext == ".dylib")
+                    files.push_back(it->path());
+            }
+        }
+        set_native_sdk_policies(std::move(policies));
+        std::set<std::string> available{"ds_lua_puc51_dump"};
+        set_native_sdk_available_services(std::move(available));
+        std::string detail;
+        const bool started = native_sdk_starter_(is_client, files, roots, detail);
+        const auto *runtime = native_sdk_host_->runtime();
+        const auto *plan = native_sdk_host_->plan();
+        for (const auto &id : roots) {
+            auto &entry = entries_.at(id);
+            const bool excluded = !started || !plan ||
+                                  plan->excluded().contains(id) ||
+                                  (runtime && runtime->failures().contains(id));
+            if (excluded) {
+                entry.status = PluginStatus::Failed;
+                result.ok = false;
+            } else {
+                entry.status = PluginStatus::Loaded;
+            }
+        }
+        if (plan) {
+            for (const auto &id : plan->startup_order()) result.loaded_order.push_back(id);
+            for (const auto &module : plan->links().modules) {
+                if (std::ranges::find(result.loaded_order, module.consumer) == result.loaded_order.end())
+                    result.loaded_order.push_back(module.consumer);
+            }
+        }
+        if (!started) result.ok = false;
+        return result;
+    }
+#endif
     if (activation_) {
         return *activation_;
     }

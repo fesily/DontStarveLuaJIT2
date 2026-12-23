@@ -45,9 +45,9 @@ endif()
 # the source is Windows-only).
 add_executable(test_net_stats_decode
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_net_stats_decode.cpp
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_stats/ClientPingDecode.cpp)
+    ${CMAKE_SOURCE_DIR}/sdk/providers/network_stats/ClientPingDecode.cpp)
 target_include_directories(test_net_stats_decode PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_stats
+    ${CMAKE_SOURCE_DIR}/sdk/providers/network_stats
     ${FUNCTION_RELOCATION_INCLUDE_DIR}
     ${FRIDA_GUM_INCLUDE_DIR})
 target_compile_features(test_net_stats_decode PRIVATE cxx_std_23)

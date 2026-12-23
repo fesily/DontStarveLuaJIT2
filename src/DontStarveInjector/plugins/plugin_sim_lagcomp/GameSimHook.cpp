@@ -1,5 +1,6 @@
 #include "config/InjectorHostConfig.hpp"
 #include "GameLua.hpp"
+#include "SimLagCompSdk.hpp"
 #include "plugins/plugin_core_vm/VmServices.hpp"
 
 #include <cstdint>
@@ -7,26 +8,11 @@
 #include <cstring>
 #include <chrono>
 
-// ---------------------------------------------------------------------------
-// Entity layout (Windows x64, confirmed via QueryPred::operator() analysis)
-// Source binary: dontstarve_steam_x64.exe (Windows x64)
-// Reference:     dontstarve_steam (macOS 32-bit, full symbols)
-//
-//   entity+0x1f0  float  worldPosX   (macOS 32-bit: +0xe8)
-//   entity+0x1f4  float  worldPosY   (macOS 32-bit: +0xec)
-//   entity+0x1f8  float  worldPosZ   (macOS 32-bit: +0xf0)
-//
-// inst.entity Lua unwrap (Lunar<EntityLuaProxy> full userdata):
-//   void* ud   = lua_touserdata(L, -1)  →  EntityLuaProxy**
-//   char* proxy = *(char**)ud            →  EntityLuaProxy*
-//   char* ent   = *(char**)proxy         →  cEntity* (proxy+0x00)
-// ---------------------------------------------------------------------------
+// Entity layout and Lua userdata unwrap are provided by SimLagCompSdk.
 
-#ifdef _WIN32
-
-static constexpr int ENTITY_WORLD_POS_X = 0x1f0;
-static constexpr int ENTITY_WORLD_POS_Y = 0x1f4;
-static constexpr int ENTITY_WORLD_POS_Z = 0x1f8;
+static SimLagCompSdk::ISimLagComp *sim_lagcomp() {
+    return SimLagCompSdk::GetSimLagComp();
+}
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -38,7 +24,7 @@ struct EntitySnapshot {
     Vec3   extrapolated;
     double last_time = 0.0;
     float  half_rtt  = 0.0f;
-    char*  entity    = nullptr;
+    void*  entity    = nullptr;
     bool   valid     = false;
 };
 
@@ -52,11 +38,9 @@ static double now_seconds() {
 
 static constexpr float MAX_EXTRAP_DIST = 1.5f;
 
-static char* UnwrapEntity(void* ud) {
-    if (!ud) return nullptr;
-    char* proxy = *reinterpret_cast<char**>(ud);
-    if (!proxy) return nullptr;
-    return *reinterpret_cast<char**>(proxy);
+static void* UnwrapEntity(void* ud) {
+    auto *api = sim_lagcomp();
+    return api ? api->UnwrapEntity(ud) : nullptr;
 }
 
 DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_entity_get_raw_ptr(lua_State* L) {
@@ -71,7 +55,7 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_entity_get_raw_ptr(lua_State* L) {
         return 1;
     }
     void* ud = api._lua_touserdata(L, 1);
-    char* ent = UnwrapEntity(ud);
+    void* ent = UnwrapEntity(ud);
     if (ent) {
         api._lua_pushlightuserdata(L, ent);
     } else {
@@ -95,12 +79,12 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_clear_slot(int slot) {
 DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_update_snapshot(
     void* entity_ptr, int slot, float half_rtt_s)
 {
-    auto ent = static_cast<char*>(entity_ptr);
-    if (!ent || !g_snapshots || slot < 0 || slot >= g_max_slots) return;
+    auto *ent = entity_ptr;
+    auto *api = sim_lagcomp();
+    if (!ent || !api || !g_snapshots || slot < 0 || slot >= g_max_slots) return;
 
-    const float cx = *reinterpret_cast<float*>(ent + ENTITY_WORLD_POS_X);
-    const float cy = *reinterpret_cast<float*>(ent + ENTITY_WORLD_POS_Y);
-    const float cz = *reinterpret_cast<float*>(ent + ENTITY_WORLD_POS_Z);
+    float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+    api->ReadWorldPos(ent, &cx, &cy, &cz);
 
     auto& snap = g_snapshots[slot];
     const double now = now_seconds();
@@ -124,7 +108,7 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_update_snapshot(
     const float dz = ez - cz;
     const float dist2 = dx * dx + dz * dz;
     if (dist2 > MAX_EXTRAP_DIST * MAX_EXTRAP_DIST) {
-        const float inv = MAX_EXTRAP_DIST / std::sqrtf(dist2);
+        const float inv = MAX_EXTRAP_DIST / std::sqrt(dist2);
         ex = cx + dx * inv;
         ez = cz + dz * inv;
     }
@@ -138,8 +122,8 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_apply_all() {
     for (int i = 0; i < g_max_slots; ++i) {
         auto& snap = g_snapshots[i];
         if (!snap.valid || !snap.entity) continue;
-        *reinterpret_cast<float*>(snap.entity + ENTITY_WORLD_POS_X) = snap.extrapolated.x;
-        *reinterpret_cast<float*>(snap.entity + ENTITY_WORLD_POS_Z) = snap.extrapolated.z;
+        if (auto *api = sim_lagcomp())
+            api->WriteWorldPosXZ(snap.entity, snap.extrapolated.x, snap.extrapolated.z);
     }
 }
 
@@ -148,10 +132,7 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_restore_all() {
     for (int i = 0; i < g_max_slots; ++i) {
         auto& snap = g_snapshots[i];
         if (!snap.valid || !snap.entity) continue;
-        *reinterpret_cast<float*>(snap.entity + ENTITY_WORLD_POS_X) = snap.pos.x;
-        *reinterpret_cast<float*>(snap.entity + ENTITY_WORLD_POS_Y) = snap.pos.y;
-        *reinterpret_cast<float*>(snap.entity + ENTITY_WORLD_POS_Z) = snap.pos.z;
+        if (auto *api = sim_lagcomp())
+            api->WriteWorldPos(snap.entity, snap.pos.x, snap.pos.y, snap.pos.z);
     }
 }
-
-#endif

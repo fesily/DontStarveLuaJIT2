@@ -1,14 +1,17 @@
-#include "core/PluginSdkBindings.hpp"
+#include "NativeModule.hpp"
+#include "NativeModuleDescriptor.hpp"
+#include "DstSdkDigest.hpp"
+#include "InjectorHostDigest.hpp"
 
 #include <cstdio>
 
-namespace {
-int start(const ds_plugin_start_context_v1 *, void *, const char **) {
+DS_NATIVE_MODULE_DESCRIPTOR_2("debug.dummy", "1.0.0",
+                              "DstSDK", DST_SDK_CONTRACT_DIGEST,
+                              "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
+
+NATIVE_MODULE_INITIALIZE {
     std::fprintf(stderr, "[plugin_dummy] dynamic plugin dummy load\n");
-    return DS_PLUGIN_STARTED;
-}
+    return true;
 }
 
-extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
-    return sdk->set_start(sdk->context, &start, nullptr);
-}
+NATIVE_MODULE_SHUTDOWN {}

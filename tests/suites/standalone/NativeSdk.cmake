@@ -116,6 +116,11 @@ ds_native_sdk_fixture_module(ds_native_sdk_base_consumer base_consumer
 target_include_directories(ds_native_sdk_base_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
 add_dependencies(ds_native_sdk_base_consumer DstSDK)
 
+ds_native_sdk_fixture_module(ds_native_sdk_base_consumer_alt base_consumer_alt
+    "${DS_NS_FIXTURE_SRC}/base_consumer.cpp")
+target_include_directories(ds_native_sdk_base_consumer_alt PRIVATE "${DS_DST_SDK_ALT_OUT}")
+add_dependencies(ds_native_sdk_base_consumer_alt ds_dst_sdk_alt_contract)
+
 ds_native_sdk_fixture_module(ds_native_sdk_host_consumer host_consumer
     "${DS_NS_FIXTURE_SRC}/host_consumer.cpp")
 target_include_directories(ds_native_sdk_host_consumer PRIVATE
@@ -142,16 +147,28 @@ target_include_directories(ds_native_sdk_ext_aux_consumer PRIVATE
     "${DS_TEST_AUX_OUT}" "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
 add_dependencies(ds_native_sdk_ext_aux_consumer ds_native_sdk_test_contracts)
 
+ds_native_sdk_fixture_module(ds_native_sdk_sim_consumer sim_consumer
+    "${DS_NS_FIXTURE_SRC}/sim_consumer.cpp")
+target_include_directories(ds_native_sdk_sim_consumer PRIVATE
+    "${CMAKE_BINARY_DIR}/generated/sdk-providers/SimLagCompSdk")
+add_dependencies(ds_native_sdk_sim_consumer ds_sdk_contract_SimLagCompSdk)
+
 # --- Host test executable (base contract and alternate binding rules) --------
 function(ds_native_sdk_test_target target generated_dst_dir)
     add_executable(${target}
         "${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_native_sdk_host.cpp"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeModuleHost.cpp"
-        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeElfLoader.cpp")
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeElfLoader.cpp"
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp"
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp"
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp"
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp")
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_include_directories(${target} PRIVATE
         "${generated_dst_dir}"
         "${DS_INJECTOR_HOST_OUTPUT}"
+        "${CMAKE_SOURCE_DIR}/sdk"
+        ${DS_SDK_PROVIDER_CONTRACT_DIRS}
         "${DS_TEST_EXT_OUT}"
         "${DS_TEST_AUX_OUT}"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
@@ -162,22 +179,54 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/elf"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/gum"
         "${PROJECT_SOURCE_DIR}/3rd/frida-gum/linux64/include")
+    target_compile_definitions(${target} PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
     target_link_libraries(${target} PRIVATE
         native_sdk_framework native_sdk_runtime native_sdk_elf native_sdk_gum_imports
         Frida::Gum ${CMAKE_DL_LIBS})
     add_dependencies(${target}
         DstSDK ds_injector_host_contract ds_native_sdk_test_contracts
-        ds_native_sdk_game_fixture ds_native_sdk_base_consumer
+        ds_native_sdk_game_fixture ds_native_sdk_base_consumer ds_native_sdk_base_consumer_alt
         ds_native_sdk_host_consumer ds_native_sdk_ext_provider
         ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer)
 endfunction()
 
 ds_native_sdk_test_target(test_native_sdk_host "${DS_DST_SDK_OUTPUT}")
-target_compile_definitions(test_native_sdk_host PRIVATE DS_NATIVE_SDK_EXPECT_TICK=0x12345678LL)
+target_compile_definitions(test_native_sdk_host PRIVATE DS_NATIVE_SDK_EXPECT_BUILD_TYPE="release")
 
 ds_native_sdk_test_target(test_native_sdk_host_alt "${DS_DST_SDK_ALT_OUT}")
-target_compile_definitions(test_native_sdk_host_alt PRIVATE DS_NATIVE_SDK_EXPECT_TICK=0x23456789LL)
+target_compile_definitions(test_native_sdk_host_alt PRIVATE DS_NATIVE_SDK_EXPECT_BUILD_TYPE="alt")
 add_dependencies(test_native_sdk_host_alt ds_dst_sdk_alt_contract)
+
+add_executable(test_native_sdk_provider
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_native_sdk_provider.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeModuleHost.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeElfLoader.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp")
+target_compile_features(test_native_sdk_provider PRIVATE cxx_std_23)
+target_compile_definitions(test_native_sdk_provider PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
+target_include_directories(test_native_sdk_provider PRIVATE
+    "${DS_DST_SDK_OUTPUT}"
+    "${DS_INJECTOR_HOST_OUTPUT}"
+    "${CMAKE_SOURCE_DIR}/sdk"
+    ${DS_SDK_PROVIDER_CONTRACT_DIRS}
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/framework/include"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/elf"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/gum"
+    "${PROJECT_SOURCE_DIR}/3rd/frida-gum/linux64/include")
+target_link_libraries(test_native_sdk_provider PRIVATE
+    native_sdk_framework native_sdk_runtime native_sdk_elf native_sdk_gum_imports
+    Frida::Gum ${CMAKE_DL_LIBS})
+add_dependencies(test_native_sdk_provider
+    DstSDK ds_injector_host_contract ds_sdk_provider_contracts
+    ds_native_sdk_sim_consumer ds_sdk_contract_SimLagCompSdk
+    ds_native_sdk_game_fixture sdk_sim_lagcomp plugin_dummy)
 
 set(_ds_native_sdk_test_args
     "$<TARGET_FILE:ds_native_sdk_game_fixture>"
@@ -192,6 +241,62 @@ foreach(_mode IN ITEMS base attach host provider)
         COMMAND $<TARGET_FILE:test_native_sdk_host> ${_mode} ${_ds_native_sdk_test_args})
     set_tests_properties(native_sdk_${_mode} PROPERTIES LABELS "plugin")
 endforeach()
+set(_ds_native_sdk_test_args_alt
+    "$<TARGET_FILE:ds_native_sdk_game_fixture>"
+    "$<TARGET_FILE:ds_native_sdk_base_consumer_alt>"
+    "$<TARGET_FILE:ds_native_sdk_host_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_ext_provider>"
+    "$<TARGET_FILE:ds_native_sdk_ext_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>")
 ds_add_test(offline_plugins native_sdk_alt_binding
-    COMMAND $<TARGET_FILE:test_native_sdk_host_alt> base ${_ds_native_sdk_test_args})
+    COMMAND $<TARGET_FILE:test_native_sdk_host_alt> base ${_ds_native_sdk_test_args_alt})
 set_tests_properties(native_sdk_alt_binding PROPERTIES LABELS "plugin")
+
+ds_add_test(offline_plugins native_sdk_production_provider
+    COMMAND $<TARGET_FILE:test_native_sdk_provider>
+        "$<TARGET_FILE:ds_native_sdk_game_fixture>"
+        "$<TARGET_FILE:sdk_sim_lagcomp>"
+        "$<TARGET_FILE:ds_native_sdk_sim_consumer>"
+        "$<TARGET_FILE:plugin_dummy>")
+set_tests_properties(native_sdk_production_provider PROPERTIES LABELS "plugin")
+
+# Compile-only contract verification for Windows-only plugin sources on Linux:
+# proves the business modules consume only generated SDK/provider contracts and
+# keep their platform-guarded code syntactically valid off Windows.
+add_library(ds_native_sdk_cross_platform_contract_check OBJECT
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_fps_render/plugin_fps_render.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_fps_render/FpsRenderApi.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_tick/plugin_network_tick.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_tick/NetworkTickApi.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_rpc/plugin_network_rpc.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_rpc/GameNetwork.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_sim/plugin_network_sim.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_sim/GameNetworkSim.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_render_vbpool/plugin_render_vbpool.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_render_vbpool/GameRenderHook.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_render_angle/plugin_render_angle.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_render_angle/GameOpenGl.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_sim_lagcomp/plugin_sim_lagcomp.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_sim_lagcomp/GameSimHook.cpp")
+target_compile_features(ds_native_sdk_cross_platform_contract_check PRIVATE cxx_std_23)
+target_link_libraries(ds_native_sdk_cross_platform_contract_check PRIVATE ds_native_sdk_product)
+target_include_directories(ds_native_sdk_cross_platform_contract_check PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_fps_render"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_tick"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_rpc"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_network_sim"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_render_vbpool"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_render_angle"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_sim_lagcomp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/io"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/signature_load"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
+    "${DONTSTARVEINJECTOR_UTIL_DIR}"
+    "${CMAKE_SOURCE_DIR}/3rd"
+    "${FRIDA_GUM_INCLUDE_DIR}"
+    "${FUNCTION_RELOCATION_INCLUDE_DIR}"
+    "${SOL2_INCLUDE_DIRS}"
+    "${PLF_HIVE_INCLUDE_DIRS}"
+    "${LUAJIT_INCLUDE_DIR}")
+add_dependencies(ds_native_sdk_cross_platform_contract_check ds_native_sdk_product)

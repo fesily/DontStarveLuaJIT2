@@ -4,12 +4,13 @@
 #include "InjectorHostQuery.hpp"
 #include "NativeModule.hpp"
 
+#include <cstdint>
+
 #include "DstSdkDigest.hpp"
 #include "InjectorHostDigest.hpp"
 
 #include <cstring>
 
-// Two contract records in one .natsdk section (DstSDK + InjectorHost).
 extern "C" NATIVE_SDK_SECTION constinit const struct {
     native_sdk::module::Bytes<112> header;
     native_sdk::module::Bytes<128> records[2];
@@ -36,8 +37,11 @@ extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     if (!host->PublishService("test.service", types, 2,
                               reinterpret_cast<void *>(&test_service_fn), nullptr))
         return false;
-    g_tick = static_cast<long long>(dst::GetStaticTick()) +
-             static_cast<long long>(dst::staticTick);
+    const unsigned char query_types[2] = {3, 3};
+    auto *service = reinterpret_cast<int (*)(int)>(
+        host->GetService("test.service", query_types, 2));
+    if (!service || service(41) != 42) return false;
+    g_tick = static_cast<long long>(reinterpret_cast<uintptr_t>(&dst::CoreVm::lua_module));
     return true;
 }
 

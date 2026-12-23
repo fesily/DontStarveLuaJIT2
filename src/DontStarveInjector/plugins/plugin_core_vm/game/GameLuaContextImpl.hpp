@@ -8,8 +8,8 @@
 #include "game/GameLuaInternal.hpp"
 #include "injector/PluginStageDispatch.hpp"
 #include "DontStarveSignature.hpp"
-#include "CoreVmSignatures.hpp"
-#include "core/SignatureResolveApi.hpp"
+#include "CoreVmRuntime.hpp"
+#include "CoreVmSdk.hpp"
 #include "util/inlinehook.hpp"
 #include "util/frida_gum_interceptor.hpp"
 #include "util/FastHook.hpp"
@@ -527,12 +527,13 @@ struct GameLuaContextImpl : GameLuaContext {
         // Replace the whole function with our own implementation (same observable contract,
         // no GC-layout read) via FastHook instead of writing a one-way `ret`.
         // Unconditional (every VM); there is deliberately no revert path.
-        ds::sig::ResolveReport getsize{};
-        if (ds::sig::host_resolve("core.vm.register_debug_getsize", &getsize) && getsize.target_va != 0) {
-            ds::core_vm::detail::hook_register_debug_getsize((void *) getsize.target_va);
+        auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
+        const auto getsize_target = core_vm_sdk ? core_vm_sdk->RegisterDebugGetsizeAddress() : 0;
+        if (getsize_target != 0) {
+            ds::core_vm::detail::hook_register_debug_getsize(
+                reinterpret_cast<void *>(static_cast<uintptr_t>(getsize_target)));
         } else {
-            spdlog::warn("register_debug_getsize signature not found ({}); getsize may still register",
-                         getsize.detail);
+            spdlog::warn("register_debug_getsize anchor not available; getsize may still register");
         }
 #endif
 
@@ -540,31 +541,33 @@ struct GameLuaContextImpl : GameLuaContext {
         // own error display reads its static message block / flag, so the VM's
         // lua_setexecutionerror / getexecutionerror / clearexecutionerror must write through
         // those same slots. Cross-platform note: those two slots are 64-bit engine globals,
-        // resolved from the definition in CoreVmSignatures.cpp (docs/engine-execerror-slots.md).
+        // resolved through the CoreVmSdk provider (DstSDK .bro execution_error rule).
         // A missing window or a VM without the exports keeps the VM's private storage, i.e.
         // the write-through stays disabled (hooks NULL).
-        ds::sig::ResolveReport execution_error{};
-        if (ds::sig::host_resolve("core.vm.execution_error", &execution_error) &&
-            execution_error.target_va != 0) {
-            const auto storage = ds::core_vm::detail::decode_execution_error_storage(
-                    execution_error.target_va);
+        const auto execution_error_target =
+            core_vm_sdk ? core_vm_sdk->ExecutionErrorAddress() : 0;
+        if (execution_error_target != 0) {
+            unsigned long long storage_flag = 0;
+            unsigned long long storage_buffer = 0;
+            const bool storage_ok = core_vm_sdk->DecodeExecutionErrorStorage(
+                execution_error_target, &storage_flag, &storage_buffer) &&
+                storage_flag != 0 && storage_buffer != 0;
             auto *const buffer = reinterpret_cast<char **>(
                     find_export_by_name(LuaModule, "extern_error_message_buffer"));
             auto *const flag = reinterpret_cast<const char ***>(
                     find_export_by_name(LuaModule, "extern_had_execution_error"));
-            if (storage && buffer != nullptr && flag != nullptr) {
-                *buffer = reinterpret_cast<char *>(storage.buffer);
-                *flag = reinterpret_cast<const char **>(storage.flag);
+            if (storage_ok && buffer != nullptr && flag != nullptr) {
+                *buffer = reinterpret_cast<char *>(static_cast<uintptr_t>(storage_buffer));
+                *flag = reinterpret_cast<const char **>(static_cast<uintptr_t>(storage_flag));
                 spdlog::info("execution-error storage published to VM: flag={:#x} buffer={:#x}",
-                             storage.flag, storage.buffer);
+                             storage_flag, storage_buffer);
             } else {
                 spdlog::warn(
                         "execution-error storage not published (storage={} buffer-export={} flag-export={})",
-                        static_cast<bool>(storage), buffer != nullptr, flag != nullptr);
+                        storage_ok, buffer != nullptr, flag != nullptr);
             }
         } else {
-            spdlog::warn("execution-error storage: pattern not resolved in {} ({}); nothing written", mainPath,
-                         execution_error.detail);
+            spdlog::warn("execution-error storage: anchor unavailable in {}; nothing written", mainPath);
         }
     }
 
