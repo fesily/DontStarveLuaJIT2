@@ -45,6 +45,7 @@ class NetworkComponent {
 
 class Replica3 {
     unsigned long long vtablePtr;
+    unsigned long long networkID;
 }
 
 class RPC4 {

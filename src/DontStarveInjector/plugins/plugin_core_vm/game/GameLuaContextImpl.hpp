@@ -520,6 +520,7 @@ struct GameLuaContextImpl : GameLuaContext {
     }
 
     virtual void HotfixApis(const std::string &mainPath) {
+        auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
 #if DEBUG_GETSIZE_PATCH
         // Game register_debug_getsize reads the Lua 5.1 GC layout
         // (L->base[1].value.gc->cl.c.f) -- invalid under LuaJIT/arenagc -- and it leaves the
@@ -527,7 +528,6 @@ struct GameLuaContextImpl : GameLuaContext {
         // Replace the whole function with our own implementation (same observable contract,
         // no GC-layout read) via FastHook instead of writing a one-way `ret`.
         // Unconditional (every VM); there is deliberately no revert path.
-        auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
         const auto getsize_target = core_vm_sdk ? core_vm_sdk->RegisterDebugGetsizeAddress() : 0;
         if (getsize_target != 0) {
             ds::core_vm::detail::hook_register_debug_getsize(

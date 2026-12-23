@@ -117,7 +117,31 @@ template <class R, class... Args>
 struct LuaInvoke<R (*)(Args...) noexcept> : LuaInvoke<R (*)(Args...)> {};
 } // namespace detail
 
+#if defined(__GNUC__) || defined(__clang__)
+#  define DS_HOST_SUPPORT_HIDDEN __attribute__((visibility("hidden")))
+#else
+#  define DS_HOST_SUPPORT_HIDDEN
+#endif
+
+// The NativeModuleInitialize/Shutdown calls run on the startup thread. Cache
+// the module's host capability there so callbacks on other threads do not
+// depend on the thread-local native_sdk::LookupService session.
+DS_HOST_SUPPORT_HIDDEN inline InjectorHost::IInjectorHost *&cached_host_slot() {
+    static InjectorHost::IInjectorHost *slot = nullptr;
+    return slot;
+}
+
+DS_HOST_SUPPORT_HIDDEN inline InjectorHost::IInjectorHost *bind_host() {
+    cached_host_slot() = native_sdk::query<InjectorHost::IInjectorHost>();
+    return cached_host_slot();
+}
+
+DS_HOST_SUPPORT_HIDDEN inline void clear_host() {
+    cached_host_slot() = nullptr;
+}
+
 inline InjectorHost::IInjectorHost *host() {
+    if (auto *cached = cached_host_slot()) return cached;
     return native_sdk::query<InjectorHost::IInjectorHost>();
 }
 

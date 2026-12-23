@@ -64,6 +64,7 @@ public:
     DS_PLUGIN_HOST_API std::optional<PluginPackageSpec> package(std::string_view id) const;
     DS_PLUGIN_HOST_API std::vector<std::string> package_ids() const;
     DS_PLUGIN_HOST_API PluginStatus status(std::string_view id) const;
+    const ConfigView *package_config(std::string_view id) const;
 
     using NativeSdkStarter = std::function<bool(
         bool is_client, const std::vector<std::filesystem::path> &files,
@@ -88,6 +89,10 @@ public:
     bool publish_native_module_service(const std::string &module_id, const char *name,
                                        const GiType *types, size_t count, void *fn,
                                        ds_plugin_invoke_fn invoke);
+    bool publish_native_module_services(
+        const std::string &module_id,
+        const std::vector<NativeModuleServicePublication> &publications);
+    std::map<std::string, const ConfigView *> native_sdk_module_configs() const;
 #endif
 
 private:

@@ -21,6 +21,7 @@ DS_NATIVE_MODULE_DESCRIPTOR_3("sim.lagcomp", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     using namespace ds::native_host;
     using namespace ds::core_vm;
     const auto get_context = get_service<GetGameLuaContextFn>(kGetGameLuaContextService);
@@ -36,4 +37,5 @@ NATIVE_MODULE_INITIALIZE {
 
 NATIVE_MODULE_SHUTDOWN {
     ds::core_vm::game_lua_context_fn_cache().store(nullptr, std::memory_order_release);
+    ds::native_host::clear_host();
 }

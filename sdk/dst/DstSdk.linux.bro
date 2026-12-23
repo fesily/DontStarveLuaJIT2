@@ -14,7 +14,7 @@ layout cEntity {
 }
 layout EntityLuaProxy { entity = 0; }
 layout NetworkComponent { vtablePtr = 0x20; }
-layout Replica3 { vtablePtr = 0; }
+layout Replica3 { vtablePtr = 0; networkID = 0x8; }
 
 // debug.profiler: FDE entry (GCC 9 splits Push into wrapper + .part.0 body).
 bind FrameProfiler::Push() = sig("F3 0F 1E FA 0F B6 47 20 84 C0 74 ?? E9").map(LinuxFdeEntry);

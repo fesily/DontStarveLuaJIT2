@@ -16,9 +16,12 @@ DS_NATIVE_MODULE_DESCRIPTOR_3("fps.render", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     using ds::native_host::provide;
     return provide("DS_LUAJIT_get_frame_time_s", &DS_LUAJIT_get_frame_time_s) &&
            provide("DS_LUAJIT_set_target_fps", &DS_LUAJIT_set_target_fps);
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}

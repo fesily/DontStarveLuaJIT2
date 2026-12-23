@@ -7,10 +7,10 @@
 #include <spdlog/spdlog.h>
 #include <plf_hive.h>
 #include <slikenet/RPC4Plugin.h>
-#include <slikenet/ReplicaManager3.h>
 #include <optional>
 #include <memory_resource>
 #include <cstdlib>
+
 static NetworkRpcSdk::INetworkRpc *network_rpc_sdk() {
     return NetworkRpcSdk::GetNetworkRpc();
 }
@@ -24,6 +24,7 @@ struct EntityNetWorkExtension {
     } extension_val;
     constexpr static auto LuaUdataTypeName = "Network";
     static constexpr auto RakNetChannelCount = 32 - 1;// 0 is reserved for default channel, so we use 1-32 for channels
+    static constexpr unsigned long long kUnassignedNetworkId = ~0ull;
     static void *get_vtb(void *network) {
         auto *sdk = network_rpc_sdk();
         return sdk ? sdk->GetComponentVtable(network) : nullptr;
@@ -80,13 +81,15 @@ struct EntityNetWorkExtension {
         }
         return reinterpret_cast<EntityNetWorkExtension *>(current_vtb);
     }
-    static EntityNetWorkExtensionVal *registerEntityNetworkComponent(void *networkcomponent, SLNet::NetworkID networkid) {
+    static EntityNetWorkExtensionVal *registerEntityNetworkComponent(void *networkcomponent,
+                                                                     unsigned long long networkid) {
         auto *sdk = network_rpc_sdk();
         if (!sdk) return nullptr;
-        auto *replica3 = static_cast<SLNet::Replica3 *>(sdk->Replica3Subobject(networkcomponent));
+        auto *replica3 = sdk->Replica3Subobject(networkcomponent);
         return registerReplica3(replica3, networkid);
     }
-    static EntityNetWorkExtensionVal *registerReplica3(SLNet::Replica3 *replica3, SLNet::NetworkID networkid = SLNet::UNASSIGNED_NETWORK_ID) {
+    static EntityNetWorkExtensionVal *registerReplica3(
+        void *replica3, unsigned long long networkid = kUnassignedNetworkId) {
         auto *sdk = network_rpc_sdk();
         auto network_vtb_ptr = (int64_t *) original_network_vtb_ptr;
         if (!sdk || !network_vtb_ptr) {
@@ -99,25 +102,29 @@ struct EntityNetWorkExtension {
         if (!current_vtb || *network_vtb_ptr != *current_vtb) {
             return nullptr;
         }
-        if (networkid != SLNet::UNASSIGNED_NETWORK_ID) {
-            assert(replica3->GetNetworkID() == networkid);
+        const unsigned long long actual_network_id = sdk->Replica3NetworkId(replica3);
+        if (networkid != kUnassignedNetworkId) {
+            assert(actual_network_id == networkid);
         } else {
-            networkid = replica3->GetNetworkID();
+            networkid = actual_network_id;
         }
 
         auto userdata = getHive().emplace();
 
         memset(userdata->hooked_vtb, 0xCC, sizeof(userdata->hooked_vtb));
         memcpy(userdata->hooked_vtb, network_vtb_ptr, vtb_length * sizeof(int64_t));
-        userdata->hooked_vtb[0] = (int64_t) +[](void *replica3, char a2) {
+        auto *original_dtor = sdk->DestructorVtableSlot(network_vtb_ptr);
+        if (!original_dtor) return nullptr;
+        sdk->SetDestructorVtableSlot(userdata->hooked_vtb, +[](void *replica3, char a2) {
             auto *sdk = network_rpc_sdk();
-            auto vtb_ptr = sdk ? (void **) original_network_vtb_ptr : nullptr;
-            auto userdata = EntityNetWorkExtension::getExtensionFromReplica3(replica3);
+            auto *vtb_ptr = sdk ? sdk->OriginalNetworkVtable() : nullptr;
+            auto *userdata = EntityNetWorkExtension::getExtensionFromReplica3(replica3);
             if (userdata) getHive().erase(getHive().get_iterator(userdata));
             set_vtb_replica3(replica3, vtb_ptr);
-            auto old_deconstructed_ptr = (void *(*) (void *, char) ) vtb_ptr[0];
-            return old_deconstructed_ptr(replica3, a2);
-        };
+            auto *old_destructor = sdk ? sdk->DestructorVtableSlot(vtb_ptr) : nullptr;
+            if (old_destructor)
+                return reinterpret_cast<void (*)(void *, char)>(old_destructor)(replica3, a2);
+        });
 
         userdata->extension_val.channel = (networkid % RakNetChannelCount) + 1;
         set_vtb_replica3(replica3, userdata->hooked_vtb);
@@ -147,10 +154,9 @@ DONTSTARVEINJECTOR_GAME_API EntityNetWorkExtension::EntityNetWorkExtensionVal *D
         spdlog::error("EntityNetWorkExtension: registerEntity failed, network is null");
         return 0;
     }
-    return EntityNetWorkExtension::registerEntityNetworkComponent(component, networkid);
+    return EntityNetWorkExtension::registerEntityNetworkComponent(
+        component, static_cast<unsigned long long>(networkid));
 }
-
-static_assert(sizeof(SLNet::RPC4) == 392);
 
 static std::optional<PacketPriority> next_packetPriority;
 static std::optional<PacketReliability> next_reliability;
@@ -196,52 +202,6 @@ static void ResetNextRpcInfo(GumInvocationContext *context) {
 static void GameWatcherEntityNetwork(GumInterceptor *interceptor) {
 }
 
-namespace SLNet {
-    struct SerializeParameters1 {
-        /// Write your output for serialization here
-        /// If nothing is written, the serialization will not occur
-        /// Write to any or all of the NUM_OUTPUT_BITSTREAM_CHANNELS channels available. Channels can hold independent data
-        SLNet::BitStream outputBitstream[1];
-
-        /// Last bitstream we sent for this replica to this system.
-        /// Read, but DO NOT MODIFY
-        SLNet::BitStream *lastSentBitstream[1];
-
-        /// Set to non-zero to transmit a timestamp with this message.
-        /// Defaults to 0
-        /// Use SLNet::GetTime() for this
-        SLNet::Time messageTimestamp;
-
-        /// Passed to RakPeerInterface::Send(). Defaults to ReplicaManager3::SetDefaultPacketPriority().
-        /// Passed to RakPeerInterface::Send(). Defaults to ReplicaManager3::SetDefaultPacketReliability().
-        /// Passed to RakPeerInterface::Send(). Defaults to ReplicaManager3::SetDefaultOrderingChannel().
-        PRO pro[1];
-
-        /// Passed to RakPeerInterface::Send().
-        SLNet::Connection_RM3 *destinationConnection;
-
-        /// For prior serializations this tick, for the same connection, how many bits have we written so far?
-        /// Use this to limit how many objects you send to update per-tick if desired
-        BitSize_t bitsWrittenSoFar;
-
-        /// When this object was last serialized to the connection
-        /// 0 means never
-        SLNet::Time whenLastSerialized;
-
-        /// Current time, in milliseconds.
-        /// curTime - whenLastSerialized is how long it has been since this object was last sent
-        SLNet::Time curTime;
-    };
-
-    /// \ingroup REPLICA_MANAGER_GROUP3
-    struct DeserializeParameters1 {
-        SLNet::BitStream serializationBitstream[1];
-        bool bitstreamWrittenTo[1];
-        SLNet::Time timeStamp;
-        SLNet::Connection_RM3 *sourceConnection;
-    };
-}// namespace SLNet
-
 NetworkRpcStart GameNetWorkHookRpc4() {
 #ifdef _WIN32
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
@@ -260,14 +220,12 @@ NetworkRpcStart GameNetWorkHookRpc4() {
         +[](GumInvocationContext *context, gpointer) { ResetNextRpcInfo(context); }, nullptr, nullptr);
     auto serialize_listener = gum_make_probe_listener(
         +[](GumInvocationContext *context, gpointer) {
-            // TODO: check this entity is player entity 
-            // rdi + 134 reliability
-            // rdi + 135 channel
-            auto sp = (SLNet::SerializeParameters1 *) context->cpu_context->rdi;
-
-            // rsi -> cNetWorkComponent
-            auto replica3 = (SLNet::Replica3 *) context->cpu_context->rsi;
-            auto extension = EntityNetWorkExtension::getExtensionFromReplica3((void*)replica3);
+            auto *sdk = network_rpc_sdk();
+            if (!sdk) return;
+            auto *sp = sdk->SerializeParametersFromContext(context->cpu_context);
+            auto *replica3 = sdk->Replica3FromSerializeContext(context->cpu_context);
+            if (!sp || !replica3) return;
+            auto *extension = EntityNetWorkExtension::getExtensionFromReplica3(replica3);
             EntityNetWorkExtension::EntityNetWorkExtensionVal *entityNetworkExtensionVal;
             if (!extension) {
                 entityNetworkExtensionVal = EntityNetWorkExtension::registerReplica3(replica3);
@@ -275,8 +233,8 @@ NetworkRpcStart GameNetWorkHookRpc4() {
                 entityNetworkExtensionVal = &extension->extension_val;
             }
             if (entityNetworkExtensionVal) {
-                assert(sp->pro->sendReceipt == 0);
-                sp->pro->orderingChannel = entityNetworkExtensionVal->channel;
+                assert(sdk->SerializeParametersSendReceipt(sp) == 0);
+                sdk->SetSerializeParametersOrderingChannel(sp, entityNetworkExtensionVal->channel);
             }
         }, nullptr, nullptr);
     // gum_interceptor_attach() takes the listener as `transfer none`: the

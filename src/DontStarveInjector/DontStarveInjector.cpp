@@ -204,6 +204,17 @@ namespace {
         return loader;
     }
 
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    ds::plugin::NativeModuleHost &native_module_host() {
+        static ds::plugin::NativeModuleHost host;
+        return host;
+    }
+
+    void shutdown_native_module_host() {
+        (void) native_module_host().shutdown();
+    }
+#endif
+
     // DS_ALLOC_SHIM_STATS: own/foreign counters plus the allocator's own stats.
     // mi_option_show_stats is never used: it would LoadLibrary("psapi.dll") during
     // DLL_PROCESS_DETACH.
@@ -524,10 +535,11 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         }
 
 #if defined(DS_NATIVE_SDK_HOST_ENABLED)
-        static NativeModuleHost native_sdk_host;
+        auto &native_sdk_host = native_module_host();
         NativeHostOptions native_options;
         native_options.is_client = isClient;
         native_options.config = &plugin_cfg;
+        native_options.module_configs = host.native_sdk_module_configs();
         native_options.callbacks.log = [](int level, const char *message) {
             const char *text = message ? message : "";
             std::fprintf(stderr, "[native-sdk] %s\n", text);
@@ -684,6 +696,9 @@ __attribute__((constructor)) void init() {
 
 __attribute__((destructor)) void fini() {
     ds::alloc::set_shutting_down();
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    shutdown_native_module_host();
+#endif
     if (!gum_initialized) {
         return;
     }
@@ -779,6 +794,9 @@ DONTSTARVEINJECTOR_API bool HookStartupEntry() {
 // release stays disabled from here on instead of touching a dying allocator.
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_DETACH) {
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        shutdown_native_module_host();
+#endif
         ds::alloc::set_shutting_down();
     }
     return TRUE;

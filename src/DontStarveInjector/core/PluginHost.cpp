@@ -151,8 +151,62 @@ bool PluginHost::publish_native_module_service(const std::string &module_id, con
                         manifest.provides_lua_services.end();
     if (expose && types[0] != GiType::LuaCFunction && !invoke) return false;
     if (!ds::plugin::register_service(name, types, count, fn)) return false;
-    if (expose && !register_game_injector_export(name, types, count, fn, invoke)) return false;
+    if (expose && !register_game_injector_export(name, types, count, fn, invoke)) {
+        ds::plugin::unregister_service(name);
+        return false;
+    }
     return true;
+}
+
+bool PluginHost::publish_native_module_services(
+    const std::string &module_id,
+    const std::vector<NativeModuleServicePublication> &publications) {
+    const auto it = entries_.find(module_id);
+    if (it == entries_.end() || !it->second.spec.info.native) return false;
+    const auto &manifest = *it->second.spec.info.native;
+    std::set<std::string> declared(manifest.provides_services.begin(),
+                                   manifest.provides_services.end());
+    std::set<std::string> seen;
+    for (const auto &pub : publications) {
+        if (!pub.name || !pub.name[0] || !pub.types || pub.count < 1 ||
+            pub.count > kGiMaxTypes || !pub.fn) return false;
+        if (!seen.emplace(pub.name).second) return false;
+        if (!declared.contains(pub.name)) return false;
+        if (ds::plugin::lookup_service(pub.name)) return false;
+        const bool expose = std::ranges::find(manifest.provides_lua_services, pub.name) !=
+                            manifest.provides_lua_services.end();
+        if (expose && pub.types[0] != GiType::LuaCFunction && !pub.invoke) return false;
+        if (expose && game_injector_export_exists(pub.name)) return false;
+    }
+    if (seen != declared) return false;
+    std::vector<std::string> committed;
+    std::vector<std::string> exported;
+    for (const auto &pub : publications) {
+        if (!ds::plugin::register_service(pub.name, pub.types, pub.count, pub.fn)) {
+            for (const auto &name : exported) unregister_game_injector_export(name.c_str());
+            for (const auto &name : committed) ds::plugin::unregister_service(name);
+            return false;
+        }
+        committed.emplace_back(pub.name);
+        const bool expose = std::ranges::find(manifest.provides_lua_services, pub.name) !=
+                            manifest.provides_lua_services.end();
+        if (expose && !register_game_injector_export(pub.name, pub.types, pub.count, pub.fn,
+                                                     pub.invoke)) {
+            for (const auto &name : exported) unregister_game_injector_export(name.c_str());
+            for (const auto &name : committed) ds::plugin::unregister_service(name);
+            return false;
+        }
+        if (expose) exported.emplace_back(pub.name);
+    }
+    return true;
+}
+
+std::map<std::string, const ConfigView *> PluginHost::native_sdk_module_configs() const {
+    std::map<std::string, const ConfigView *> result;
+    for (const auto &[id, entry] : entries_) {
+        if (entry.spec.info.native) result.emplace(id, &entry.spec.config);
+    }
+    return result;
 }
 #endif
 
@@ -212,10 +266,8 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
         const auto *plan = native_sdk_host_->plan();
         for (const auto &id : roots) {
             auto &entry = entries_.at(id);
-            const bool excluded = !started || !plan ||
-                                  plan->excluded().contains(id) ||
-                                  (runtime && runtime->failures().contains(id));
-            if (excluded) {
+            const bool failed = native_sdk_host_->module_failed(id);
+            if (failed) {
                 entry.status = PluginStatus::Failed;
                 result.ok = false;
             } else {
@@ -227,6 +279,10 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
             for (const auto &module : plan->links().modules) {
                 if (std::ranges::find(result.loaded_order, module.consumer) == result.loaded_order.end())
                     result.loaded_order.push_back(module.consumer);
+            }
+        } else if (native_sdk_host_) {
+            for (const auto &id : roots) {
+                if (!native_sdk_host_->module_failed(id)) result.loaded_order.push_back(id);
             }
         }
         if (!started) result.ok = false;
@@ -315,6 +371,11 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
 std::optional<PluginPackageSpec> PluginHost::package(std::string_view id) const {
     const auto it = entries_.find(id);
     return it == entries_.end() ? std::nullopt : std::optional{it->second.spec};
+}
+
+ const ConfigView *PluginHost::package_config(std::string_view id) const {
+    const auto it = entries_.find(id);
+    return it == entries_.end() ? nullptr : &it->second.spec.config;
 }
 
 std::vector<std::string> PluginHost::package_ids() const {

@@ -11,6 +11,7 @@ DS_NATIVE_MODULE_DESCRIPTOR_2("render.vbpool", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     using ds::native_host::provide;
     if (!provide("DS_LUAJIT_set_vbpool_enabled", &DS_LUAJIT_set_vbpool_enabled)) return false;
     if (ds::native_host::is_client()) {
@@ -19,4 +20,6 @@ NATIVE_MODULE_INITIALIZE {
     return true;
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}

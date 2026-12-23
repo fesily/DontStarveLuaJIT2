@@ -12,6 +12,7 @@ DS_NATIVE_MODULE_DESCRIPTOR_2("render.angle", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     using ds::native_host::provide;
     if (ds::native_host::is_client()) {
         InitGameOpenGl();
@@ -19,4 +20,6 @@ NATIVE_MODULE_INITIALIZE {
     return provide("DS_LUAJIT_get_render_backend_name", &DS_LUAJIT_get_render_backend_name);
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}

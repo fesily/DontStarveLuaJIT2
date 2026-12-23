@@ -7,6 +7,8 @@
 #include "NetworkRpcSdkDigest.hpp"
 
 #include <cstdint>
+#include <cstddef>
+#include <cstring>
 
 #ifdef _WIN32
 #  include "disasm.h"
@@ -111,8 +113,70 @@ public:
         if (!proxy) return nullptr;
         return *(proxy + 1);
     }
+    void *SerializeParametersFromContext(const void *cpu_context) const override {
+#ifdef _WIN32
+        if (!cpu_context) return nullptr;
+        auto *context = const_cast<GumCpuContext *>(static_cast<const GumCpuContext *>(cpu_context));
+        return gum_cpu_context_get_nth_argument(context, 0);
+#else
+        (void)cpu_context;
+        return nullptr;
+#endif
+    }
+    void *Replica3FromSerializeContext(const void *cpu_context) const override {
+#ifdef _WIN32
+        if (!cpu_context) return nullptr;
+        auto *context = const_cast<GumCpuContext *>(static_cast<const GumCpuContext *>(cpu_context));
+        return gum_cpu_context_get_nth_argument(context, 1);
+#else
+        (void)cpu_context;
+        return nullptr;
+#endif
+    }
+    unsigned int SerializeParametersSendReceipt(const void *params) const override {
+        if (!params) return 0;
+        return static_cast<const SerializeParametersView *>(params)->pro[0].sendReceipt;
+    }
+    void SetSerializeParametersOrderingChannel(void *params, int channel) const override {
+        if (!params) return;
+        static_cast<SerializeParametersView *>(params)->pro[0].orderingChannel =
+            static_cast<char>(channel);
+    }
+    unsigned long long Replica3NetworkId(const void *replica3) const override {
+        if (!replica3) return 0;
+        return static_cast<const dst::Replica3 *>(replica3)->networkID;
+    }
+    void *DestructorVtableSlot(const void *vtable) const override {
+        if (!vtable) return nullptr;
+        return reinterpret_cast<void *const *>(vtable)[0];
+    }
+    void SetDestructorVtableSlot(void *vtable,
+                                 NetworkRpcSdk::Replica3Destructor function) const override {
+        if (!vtable) return;
+        reinterpret_cast<void **>(vtable)[0] = reinterpret_cast<void *>(function);
+    }
 
 private:
+    struct SerializeProView {
+        std::int32_t priority;
+        std::int32_t reliability;
+        char orderingChannel;
+        std::uint8_t pad[3];
+        std::uint32_t sendReceipt;
+    };
+    struct SerializeParametersView {
+        dst::BitStream outputBitstream[1];
+        void *lastSentBitstream[1];
+        std::uint64_t messageTimestamp;
+        SerializeProView pro[1];
+        void *destinationConnection;
+        std::uint64_t bitsWrittenSoFar;
+        std::uint64_t whenLastSerialized;
+        std::uint64_t curTime;
+    };
+    static_assert(sizeof(SerializeProView) == 16);
+    static_assert(offsetof(SerializeParametersView, pro) == 304);
+    static_assert(offsetof(SerializeParametersView, bitsWrittenSoFar) == 328);
 #ifdef _WIN32
     static void *vtable() {
         static void *cached = nullptr;

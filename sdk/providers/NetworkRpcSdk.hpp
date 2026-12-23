@@ -1,4 +1,5 @@
 namespace NetworkRpcSdk {
+    using Replica3Destructor = void (*)(void* replica3, char);
     struct INetworkRpc {
         virtual unsigned long long Rpc4SignalAddress() const = 0;
         virtual unsigned long long ComponentSerializeAddress() const = 0;
@@ -12,6 +13,16 @@ namespace NetworkRpcSdk {
         virtual void* GetReplica3Vtable(const void* replica3) const = 0;
         virtual void SetReplica3Vtable(void* replica3, void* vtable) const = 0;
         virtual void* UnwrapNetworkComponentFromLuaProxy(void* luaProxyPtr) const = 0;
+
+        // Hook-context adapters: the provider owns the ABI register mapping and
+        // the engine's SerializeParameters/Replica3 field layout.
+        virtual void* SerializeParametersFromContext(const void* cpuContext) const = 0;
+        virtual void* Replica3FromSerializeContext(const void* cpuContext) const = 0;
+        virtual unsigned int SerializeParametersSendReceipt(const void* params) const = 0;
+        virtual void SetSerializeParametersOrderingChannel(void* params, int channel) const = 0;
+        virtual unsigned long long Replica3NetworkId(const void* replica3) const = 0;
+        virtual void* DestructorVtableSlot(const void* vtable) const = 0;
+        virtual void SetDestructorVtableSlot(void* vtable, Replica3Destructor function) const = 0;
     protected:
         ~INetworkRpc() = default;
     };

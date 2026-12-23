@@ -1,10 +1,11 @@
 // Business module consuming DstSDK native symbols and the typed host
 // InjectorHost extension through native_sdk::query<IInjectorHost>().
 #include "DstSdk.hpp"
-#include "InjectorHostQuery.hpp"
+#include "InjectorHostSupport.hpp"
 #include "NativeModule.hpp"
 
 #include <cstdint>
+#include <thread>
 
 #include "DstSdkDigest.hpp"
 #include "InjectorHostDigest.hpp"
@@ -24,7 +25,7 @@ static long long g_tick;
 static int test_service_fn(int value) { return value + 1; }
 
 extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
-    auto *host = native_sdk::query<InjectorHost::IInjectorHost>();
+    auto *host = ds::native_host::bind_host();
     if (!host || !host->IsClient()) return false;
     bool flag = false;
     double rate = 0.0;
@@ -41,10 +42,17 @@ extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     auto *service = reinterpret_cast<int (*)(int)>(
         host->GetService("test.service", query_types, 2));
     if (!service || service(41) != 42) return false;
+    bool thread_ok = false;
+    std::thread worker([&] { thread_ok = ds::native_host::get_bool("flag"); });
+    worker.join();
+    if (!thread_ok) return false;
     g_tick = static_cast<long long>(reinterpret_cast<uintptr_t>(&dst::CoreVm::lua_module));
     return true;
 }
 
-extern "C" NATIVE_SDK_ENTRY void NativeModuleShutdown() { g_tick = 0; }
+extern "C" NATIVE_SDK_ENTRY void NativeModuleShutdown() {
+    g_tick = 0;
+    ds::native_host::clear_host();
+}
 
 extern "C" long long host_consumer_tick() { return g_tick; }

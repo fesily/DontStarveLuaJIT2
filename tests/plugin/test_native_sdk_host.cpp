@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -165,9 +166,11 @@ bool host_mode(const std::string &game_path, const std::string &consumer_path) {
     LoadedGame loaded;
     if (!load_game(game_path, loaded)) return false;
     ConfigView config;
-    config["flag"] = ConfigValue::boolean(true);
-    config["rate"] = ConfigValue::number(2.5);
-    config["name"] = ConfigValue::string("native-sdk");
+    config["flag"] = ConfigValue::boolean(false);
+    ConfigView module_config;
+    module_config["flag"] = ConfigValue::boolean(true);
+    module_config["rate"] = ConfigValue::number(2.5);
+    module_config["name"] = ConfigValue::string("native-sdk");
     std::vector<std::string> logs;
     bool published = false;
     int published_value = 0;
@@ -176,6 +179,7 @@ bool host_mode(const std::string &game_path, const std::string &consumer_path) {
     NativeHostOptions options;
     options.game = game_image(game_path, loaded);
     options.config = &config;
+    options.module_configs["host.consumer"] = &module_config;
     options.callbacks.log = [&](int level, const char *message) {
         logs.push_back(std::to_string(level) + ":" + message);
     };
@@ -265,12 +269,166 @@ bool provider_mode(const std::string &game_path, const std::string &provider_pat
     return true;
 }
 
+bool rollback_mode(const std::string &game_path, const std::string &rollback_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    bool published = false;
+    options.callbacks.commit_module_services = [&](const std::string &,
+                                                   const std::vector<NativeModuleServicePublication> &) {
+        published = true;
+        return true;
+    };
+    NativeModuleHost host;
+    const auto result = host.start(options, {rollback_path}, {"rollback.consumer"});
+    if (result.ok || published || result.failures.find("rollback.consumer") == result.failures.end()) {
+        std::cerr << "rollback semantics failed: ok=" << result.ok << " published=" << published
+                  << " failures=" << result.failures.size() << "\n";
+        return false;
+    }
+    if (!host.shutdown() && host.running()) return false;
+    std::cout << "rollback mode ok: failed module publications were discarded\n";
+    return true;
+}
+
+bool isolation_mode(const std::string &game_path, const std::string &base_path,
+                    const std::string &host_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    NativeModuleHost module_host;
+    module_host.set_default_options(options);
+    PluginHost plugin_host;
+    module_host.attach(plugin_host);
+    auto add_package = [&](const std::string &id, const std::string &path) {
+        PluginModinfo info;
+        info.ok = true;
+        info.plugin_id = id;
+        info.native = PluginManifest{};
+        PluginPackageSpec spec;
+        spec.info = std::move(info);
+        spec.root = std::filesystem::path(path).parent_path();
+        spec.stem = id;
+        spec.module = path;
+        spec.lua_entry = std::filesystem::path{};
+        return plugin_host.register_package(std::move(spec));
+    };
+    if (!add_package("base.consumer", base_path) ||
+        !add_package("host.consumer", host_path)) {
+        std::cerr << "isolation package registration failed\n";
+        return false;
+    }
+    const auto result = plugin_host.activate_native(true, [](const PluginPackageSpec &, std::string &) {
+        return false;
+    });
+    const bool base_ok = plugin_host.status("base.consumer") == PluginStatus::Loaded;
+    const bool host_failed = plugin_host.status("host.consumer") == PluginStatus::Failed;
+    if (!base_ok || !host_failed || result.ok) {
+        std::cerr << "isolation statuses wrong: base="
+                  << static_cast<int>(plugin_host.status("base.consumer"))
+                  << " host=" << static_cast<int>(plugin_host.status("host.consumer"))
+                  << " result.ok=" << result.ok << "\n";
+        return false;
+    }
+    if (!module_host.shutdown()) return false;
+    std::cout << "isolation mode ok: failed optional root did not mark unrelated root failed\n";
+    return true;
+}
+
+bool config_mode(const std::string &game_path, const std::string &host_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    ConfigView global_config;
+    global_config["flag"] = ConfigValue::boolean(false);
+    ConfigView owner_config;
+    owner_config["flag"] = ConfigValue::boolean(true);
+    owner_config["rate"] = ConfigValue::number(2.5);
+    owner_config["name"] = ConfigValue::string("native-sdk");
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    options.config = &global_config;
+    NativeModuleHost module_host;
+    module_host.set_default_options(options);
+    PluginHost plugin_host;
+    module_host.attach(plugin_host);
+    PluginModinfo info;
+    info.ok = true;
+    info.plugin_id = "host.consumer";
+    info.native = PluginManifest{};
+    info.native->provides_services = {"test.service"};
+    PluginPackageSpec spec;
+    spec.info = std::move(info);
+    spec.root = std::filesystem::path(host_path).parent_path();
+    spec.stem = "host_consumer";
+    spec.module = host_path;
+    spec.config = owner_config;
+    if (!plugin_host.register_package(std::move(spec))) return false;
+    const auto result = plugin_host.activate_native(true, [](const PluginPackageSpec &, std::string &) {
+        return false;
+    });
+    if (!result.ok || plugin_host.status("host.consumer") != PluginStatus::Loaded) {
+        std::cerr << "owner config failed: result.ok=" << result.ok
+                  << " status=" << static_cast<int>(plugin_host.status("host.consumer"))
+                  << " loaded=" << result.loaded_order.size() << "\n";
+        return false;
+    }
+    if (!module_host.shutdown()) return false;
+    std::cout << "config mode ok: per-module owner config passed through PluginHost\n";
+    return true;
+}
+
+bool tls_mode(const std::string &game_path, const std::string &tls_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    NativeModuleHost host;
+    const auto result = host.start(options, {tls_path}, {"tls.consumer"});
+    if (!result.ok) {
+        std::cerr << "tls start failed: " << result.detail << "\n";
+        for (const auto &[id, detail] : result.failures) std::cerr << "  failure " << id << ": " << detail << "\n";
+        for (const auto &[id, detail] : result.excluded) std::cerr << "  excluded " << id << ": " << detail << "\n";
+        for (const auto &[path, detail] : result.rejected) std::cerr << "  rejected " << path << ": " << detail << "\n";
+        return false;
+    }
+    const auto probe = reinterpret_cast<int (*)()>(host.module_symbol("tls.consumer", "native_sdk_tls_probe"));
+    if (!probe || probe() != 42) {
+        std::cerr << "tls probe mismatch: " << (probe ? probe() : -1) << "\n";
+        return false;
+    }
+    if (!host.shutdown()) return false;
+
+    // A malformed ELF must be rejected during discovery without process-level faults.
+    const std::filesystem::path bad = std::filesystem::temp_directory_path() / "ds_native_sdk_bad_elf.so";
+    {
+        std::ofstream out(bad, std::ios::binary | std::ios::trunc);
+        const char bytes[] = "\x7f" "ELF\x02\x01\x01\x00not a real shared object";
+        out.write(bytes, sizeof(bytes) - 1);
+    }
+    NativeModuleHost bad_host;
+    const auto bad_result = bad_host.start(options, {bad}, {"corrupt.module"});
+    std::error_code erase_ec;
+    std::filesystem::remove(bad, erase_ec);
+    if (bad_result.ok || (bad_result.rejected.empty() && bad_result.excluded.empty())) {
+        std::cerr << "malformed ELF was not rejected (ok=" << bad_result.ok
+                  << " rejected=" << bad_result.rejected.size()
+                  << " excluded=" << bad_result.excluded.size()
+                  << " failures=" << bad_result.failures.size()
+                  << " detail=" << bad_result.detail << ")\n";
+        return false;
+    }
+    std::cout << "tls mode ok: PT_TLS + external TLS + throw/catch and corrupt ELF rejection\n";
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 8) {
+    if (argc < 8) {
         std::cerr << "usage: " << argv[0]
-                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so>\n";
+                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so]\n";
         return 2;
     }
     const std::string mode = argv[1];
@@ -279,6 +437,10 @@ int main(int argc, char **argv) {
     else if (mode == "attach") ok = attach_mode(argv[2], argv[3]);
     else if (mode == "host") ok = host_mode(argv[2], argv[4]);
     else if (mode == "provider") ok = provider_mode(argv[2], argv[5], argv[6], argv[7]);
+    else if (mode == "tls" && argc >= 9) ok = tls_mode(argv[2], argv[8]);
+    else if (mode == "rollback" && argc >= 10) ok = rollback_mode(argv[2], argv[9]);
+    else if (mode == "isolation" && argc >= 10) ok = isolation_mode(argv[2], argv[3], argv[4]);
+    else if (mode == "config") ok = config_mode(argv[2], argv[4]);
     else {
         std::cerr << "unknown mode: " << mode << "\n";
         return 2;

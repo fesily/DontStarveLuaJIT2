@@ -46,6 +46,7 @@ endif()
 if(TARGET luajit-5.1 AND TARGET ds_test_doctest)
     add_executable(test_injector_file_hijack_host
         plugin/injector_file_hijack_host.cpp
+        plugin/core_vm_sdk_test_provider.cpp
         ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/game/CfunctionHook.cpp
         ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/game/PrivateLuaRegistry.cpp
         ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/game/InjectorFileHijack.cpp)
@@ -58,8 +59,12 @@ if(TARGET luajit-5.1 AND TARGET ds_test_doctest)
         ${CMAKE_SOURCE_DIR}/src/FunctionRelocation
         ${PROJECT_SOURCE_DIR}/3rd/luajit/src
         ${CMAKE_BINARY_DIR}/3rd/luajit/variants/default
+        ${CMAKE_BINARY_DIR}/generated/sdk-providers/CoreVmSdk
         ${CMAKE_SOURCE_DIR}/3rd)
     target_compile_features(test_injector_file_hijack_host PRIVATE cxx_std_23)
+    if(TARGET ds_sdk_contract_CoreVmSdk)
+        add_dependencies(test_injector_file_hijack_host ds_sdk_contract_CoreVmSdk)
+    endif()
     target_link_libraries(test_injector_file_hijack_host PRIVATE ds_test_doctest spdlog::spdlog fast_assert fast_assert_owner Frida::Gum ${CMAKE_DL_LIBS})
     ds_add_test(offline_plugins plugin_injector_file_hijack
         COMMAND ${CMAKE_COMMAND} -E env

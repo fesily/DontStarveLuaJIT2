@@ -18,6 +18,7 @@
 #include "config/InjectorHostConfig.hpp"
 #include "DstSdk.hpp"
 #include "NetSimStats.hpp"
+#include "NetworkSimSdk.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@
 #include <random>
 #include <vector>
 #include <deque>
+#include <memory>
 #include <unordered_set>
 #include <algorithm>
 
@@ -41,15 +43,20 @@
 // Internal types
 // ---------------------------------------------------------------------------
 
-static constexpr size_t kSystemAddressSize = 0x14;
-
 // BitStream layout is owned by the generated DstSDK contract.
 using FakeBitStream = dst::BitStream;
+
+struct SystemAddressDeleter {
+    void operator()(void *copy) const {
+        if (!copy) return;
+        if (auto *sdk = NetworkSimSdk::GetNetworkSim()) sdk->DestroySystemAddress(copy);
+    }
+};
 
 struct QueuedPacket {
     void*                this_ptr;       // ReliabilityLayer* (connection tracking)
     void*                socket_ptr;     // RakNetSocket2* — kept as opaque pointer
-    std::vector<uint8_t> sys_addr;       // deep copy of current send-path SystemAddress (20 bytes)
+    std::unique_ptr<void, SystemAddressDeleter> sys_addr; // SDK-owned SystemAddress copy
     std::vector<uint8_t> bitstream_data; // deep copy of BitStream data buffer
     int32_t              bits_used;      // numberOfBitsUsed from original BitStream
     void*                rnr;            // RakNetRandom* — opaque
@@ -62,7 +69,7 @@ struct QueuedPacket {
 // Win x64 calling convention:
 //   rcx  = ReliabilityLayer* this
 //   rdx  = RakNetSocket2*
-//   r8   = SystemAddress& (passed by ref to the current 20-byte IPv4 record)
+//   r8   = SystemAddress& (SDK-owned opaque record passed by reference)
 //   r9   = BitStream*
 //   [rsp+0x28] = RakNetRandom*
 //   [rsp+0x30] = CCTimeType (uint64_t)
@@ -140,13 +147,14 @@ static void flush_packet(const QueuedPacket& pkt) {
     fbs.data = const_cast<uint8_t*>(pkt.bitstream_data.data());
     fbs.copyData = 0;
 
-    // Reconstruct SystemAddress: copy raw bytes into local buffer, pass by ptr
-    std::vector<uint8_t> sys_addr_local(pkt.sys_addr);
+    auto *sdk = NetworkSimSdk::GetNetworkSim();
+    if (!sdk) return;
+    void *sys_addr_local = sdk->ReplaySystemAddress(pkt.sys_addr.get());
 
     original_SendBitStream(
         pkt.this_ptr,
         pkt.socket_ptr,
-        static_cast<void*>(sys_addr_local.data()),
+        sys_addr_local,
         static_cast<void*>(&fbs),
         pkt.rnr,
         pkt.current_time
@@ -186,6 +194,11 @@ static void __fastcall hooked_SendBitStream(
         original_SendBitStream(self, socket, sysAddr, bitStream, rnr, current_time);
         return;
     }
+    auto *sdk = NetworkSimSdk::GetNetworkSim();
+    if (!sdk) {
+        original_SendBitStream(self, socket, sysAddr, bitStream, rnr, current_time);
+        return;
+    }
 
     // MH7: track this connection
     g_alive_instances.insert(self);
@@ -220,10 +233,11 @@ static void __fastcall hooked_SendBitStream(
         std::memcpy(bs_copy.data(), src_data, static_cast<size_t>(byte_count));
     }
 
-    // Deep-copy the current send-path SystemAddress record.
-    std::vector<uint8_t> sa_copy(kSystemAddressSize);
-    if (sysAddr != nullptr) {
-        std::memcpy(sa_copy.data(), sysAddr, kSystemAddressSize);
+    // Deep-copy the current send-path SystemAddress record through the SDK.
+    void *sa_copy = sdk->CloneSystemAddress(sysAddr);
+    if (!sa_copy) {
+        original_SendBitStream(self, socket, sysAddr, bitStream, rnr, current_time);
+        return;
     }
 
     // Calculate release time with jitter
@@ -249,7 +263,7 @@ static void __fastcall hooked_SendBitStream(
     QueuedPacket pkt;
     pkt.this_ptr      = self;
     pkt.socket_ptr    = socket;
-    pkt.sys_addr      = std::move(sa_copy);
+    pkt.sys_addr.reset(sa_copy);
     pkt.bitstream_data = std::move(bs_copy);
     pkt.bits_used     = bits_used;
     pkt.rnr           = rnr;
@@ -353,6 +367,10 @@ DONTSTARVEINJECTOR_GAME_API const NetSimStats* DS_LUAJIT_net_sim_get_stats() {
 // ---------------------------------------------------------------------------
 
 bool GameNetworkSimInstallHook(GumInterceptor* interceptor) {
+    if (!NetworkSimSdk::GetNetworkSim()) {
+        spdlog::error("[NetSim] NetworkSimSdk provider unavailable");
+        return false;
+    }
     // SendBitStream hook target from the generated DstSDK contract.
     const uintptr_t send_address =
         reinterpret_cast<uintptr_t>(&dst::ReliabilityLayer::SendBitStream);

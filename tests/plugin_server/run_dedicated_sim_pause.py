@@ -40,6 +40,7 @@ NATIVE_PLUGINS = (
 INJECT_LOG_MARKERS = (
     ("LG_INJECT_OK", ("[core.vm]", "signature + ReplaceLuaModule OK")),
     ("LG_PLUGINS_OK", ("[DynamicPluginLoader] loaded:", "plugin_core_vm")),
+    ("LG_PLUGINS_OK", ("[native-sdk] loaded module:", "core.vm")),
 )
 
 
@@ -108,7 +109,7 @@ def evaluate_scenario(scenario: str, log: str) -> bool:
         print("[lg] injector tables scrubbed (expected for a stock mod)")
 
     if scenario == "present":
-        if "[core.vm] module mapped:" not in log:
+        if "[core.vm] module mapped:" not in log and "[native-sdk] loaded module: core.vm" not in log:
             print("[lg] WARN: missing '[core.vm] module mapped' evidence")
         if not inject_ok or "LG_PLUGINS_OK" not in tokens:
             print("[lg] present: expected LG_INJECT_OK and LG_PLUGINS_OK", file=sys.stderr)

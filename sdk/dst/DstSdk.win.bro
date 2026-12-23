@@ -14,7 +14,7 @@ layout cEntity {
 }
 layout EntityLuaProxy { entity = 0; }
 layout NetworkComponent { vtablePtr = 0x20; }
-layout Replica3 { vtablePtr = 0; }
+layout Replica3 { vtablePtr = 0; networkID = 0x8; }
 
 bind FrameProfiler::Push() = sig("44 8B 9B 88 02 00 00").offset(-0x175);
 bind FrameProfiler::Pop() = sig("81 7F 1C 00 3C 00 00").offset(-0x7D);

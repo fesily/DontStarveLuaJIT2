@@ -31,6 +31,9 @@ struct NativeModuleHostCallbacks {
     std::function<bool(const std::string &module_id, const char *name, const GiType *types,
                        size_t count, void *fn, ds_plugin_invoke_fn invoke)>
         publish_module_service;
+    std::function<bool(const std::string &module_id,
+                       const std::vector<NativeModuleServicePublication> &publications)>
+        commit_module_services;
     std::function<void(int level, const char *message)> log;
     std::function<void(const std::string &module_id, int level, const std::string &message)>
         module_log;
@@ -104,6 +107,7 @@ public:
     void *module_symbol(std::string_view module_id, std::string_view export_name) const;
 
     bool running() const;
+    bool module_failed(std::string_view module_id) const;
     const native_sdk::host::ModuleRuntime *runtime() const;
     const native_sdk::host::ModulePlan *plan() const;
 

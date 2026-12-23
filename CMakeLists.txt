@@ -482,17 +482,26 @@ find_package(nlohmann_json CONFIG REQUIRED)
 add_subdirectory("src/FunctionRelocation")
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
 
-# Native SDK v6 host integration is Linux x64 only for scheme A. Other
-# platforms keep the existing build path untouched (the host sources carry
-# platform guards for later enablement).
+# Native SDK v6 host integration. Contracts, generated headers and the v6
+# loader route are enabled on every 64-bit target platform; only the resident
+# ELF backend (native_sdk_elf) is Linux-specific.
 set(DS_NATIVE_SDK_HOST_ENABLED OFF)
-if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    if(NOT DST_SDK_CLANG_ROOT AND EXISTS "/tmp/dst-native-sdk-clang-root/include/clang-c/Index.h")
-        set(DST_SDK_CLANG_ROOT "/tmp/dst-native-sdk-clang-root" CACHE PATH "LLVM root for Native SDK Clang analysis")
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        if(NOT DST_SDK_CLANG_ROOT AND EXISTS "/tmp/dst-native-sdk-clang-root/include/clang-c/Index.h")
+            set(DST_SDK_CLANG_ROOT "/tmp/dst-native-sdk-clang-root" CACHE PATH "LLVM root for Native SDK Clang analysis")
+        endif()
+    endif()
+    if(NOT DST_SDK_CLANG_ROOT)
+        message(FATAL_ERROR
+            "Native SDK contracts require DST_SDK_CLANG_ROOT (libclang + clang driver); "
+            "set -DDST_SDK_CLANG_ROOT=/path/to/llvm")
     endif()
     set(DST_SDK_BUILD_TOOLS ON CACHE BOOL "Build the Native SDK compiler" FORCE)
-    set(DST_SDK_GUM_IMPORTS ON CACHE BOOL "Build Native SDK Gum ELF import inspection" FORCE)
-    set(DST_SDK_GUM_ELF ON CACHE BOOL "Build Native SDK ELF backend" FORCE)
+    set(DST_SDK_GUM_IMPORTS ON CACHE BOOL "Build Native SDK Gum import inspection" FORCE)
+    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(DST_SDK_GUM_ELF ON CACHE BOOL "Build Native SDK ELF backend" FORCE)
+    endif()
     # 3rd/native-sdk registers its own CTest suite when BUILD_TESTING is on;
     # keep the SDK unit suite runnable standalone and out of the product
     # test matrix.
@@ -520,7 +529,7 @@ if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$
     endforeach()
     unset(_ds_sdk_tgt)
     add_subdirectory("sdk")
-    set(DS_NATIVE_SDK_HOST_ENABLED ON CACHE INTERNAL "Linux Native SDK host integration enabled")
+    set(DS_NATIVE_SDK_HOST_ENABLED ON CACHE INTERNAL "Native SDK host integration enabled")
 endif()
 
 # Shared, global-state-free signature-provider machinery (generic scan/select/
@@ -688,7 +697,7 @@ endif ()
 #   real → package root libInjector.so|.dylib
 #   Linux stub → package lib64/libInjector.so  (game PRELOAD path)
 #   macOS stub → package shell/libInjector.dylib
-if (GAME_DIR)
+if (DS_DEPLOY_AFTER_INSTALL AND GAME_DIR)
     if (WIN32)
         # Explicit shell only — never mirror the whole package into game bin64.
         # Winmm target is defined under src/DontStarveInjector/loader (WIN32).

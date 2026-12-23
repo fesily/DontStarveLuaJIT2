@@ -161,11 +161,13 @@ ds_sdk_provider_contract(NetworkTickSdk "${_ds_provider_headers_root}/NetworkTic
     DS_NETWORK_TICK_SDK_DIGEST NetworkTickSdkDigest.hpp)
 ds_sdk_provider_contract(SimLagCompSdk "${_ds_provider_headers_root}/SimLagCompSdk.hpp"
     DS_SIM_LAG_COMP_SDK_DIGEST SimLagCompSdkDigest.hpp)
+ds_sdk_provider_contract(NetworkSimSdk "${_ds_provider_headers_root}/NetworkSimSdk.hpp"
+    DS_NETWORK_SIM_SDK_DIGEST NetworkSimSdkDigest.hpp)
 
 get_property(_ds_all_provider_contract_targets GLOBAL PROPERTY DS_PROVIDER_CONTRACT_TARGETS)
 add_custom_target(ds_sdk_provider_contracts ALL DEPENDS ${_ds_all_provider_contract_targets})
 add_dependencies(ds_native_sdk_product ds_sdk_provider_contracts)
-foreach(_name IN ITEMS NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk)
+foreach(_name IN ITEMS NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk)
     get_property(_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${_name}")
     target_include_directories(ds_native_sdk_product INTERFACE "${_dir}")
 endforeach()
@@ -229,3 +231,6 @@ endif()
 
 ds_sdk_provider_module(sdk_sim_lagcomp sdk_sim_lagcomp SimLagCompSdk
     providers/sim_lagcomp/provider.cpp)
+
+ds_sdk_provider_module(sdk_network_sim sdk_network_sim NetworkSimSdk
+    providers/network_sim/provider.cpp)

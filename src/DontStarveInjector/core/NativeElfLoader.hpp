@@ -13,19 +13,48 @@ namespace ds::plugin {
 
 // Resident ELF image mapped by the host instead of the system dynamic loader.
 // SDK imports stay deferred until ModuleRuntime links approved needs; all
-// non-SDK relocations (libc/libstdc++/relative) are applied here.
+// non-SDK relocations (libc/libstdc++/relative/TLS) are applied here.
 struct LoadedNativeElf {
     native_sdk::elf::ResidentImage resident{};
     std::string soname;
     std::map<std::string, std::uintptr_t> exports;
     std::vector<std::uintptr_t> initializers;
+
+    struct SegmentProtection {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        int prot = 0;
+    };
+    std::vector<SegmentProtection> segments;
+    std::vector<native_sdk::host::ImageRange> relro_pages;
+    std::uint8_t *mapped_base = nullptr;
+    std::size_t mapped_size = 0;
+    std::size_t eh_frame = 0;
+    bool eh_frame_registered = false;
+    bool protected_pages = false;
+    std::size_t tls_modid = 0;
+
+    LoadedNativeElf() = default;
+    ~LoadedNativeElf();
+    LoadedNativeElf(const LoadedNativeElf &) = delete;
+    LoadedNativeElf &operator=(const LoadedNativeElf &) = delete;
+    LoadedNativeElf(LoadedNativeElf &&other) noexcept;
+    LoadedNativeElf &operator=(LoadedNativeElf &&other) noexcept;
+
+    void reset();
 };
 
 // Linux x86_64 only. `catalog` identifies SDK imports that must remain for the
 // link phase; every other undefined symbol is resolved through the process
-// dynamic scope (RTLD_DEFAULT).
+// dynamic scope (RTLD_DEFAULT) and the module's dependencies.
 bool load_native_elf(std::string_view bytes,
                      const native_sdk::ContractSymbols &catalog,
                      LoadedNativeElf &out, std::string &error);
+
+// Apply final PT_LOAD page protections and PT_GNU_RELRO read-only protection,
+// then register the module's .eh_frame with the libgcc unwinder. Must run after
+// all SDK binding and initialization-array writes are complete, before module
+// lifecycle callbacks run.
+bool protect_native_elf(LoadedNativeElf &elf, std::string &error);
 
 } // namespace ds::plugin

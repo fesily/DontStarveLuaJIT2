@@ -15,8 +15,11 @@ DS_NATIVE_MODULE_DESCRIPTOR_3("network.tick", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     return ds::native_host::provide("DS_LUAJIT_replace_network_tick",
                                     &DS_LUAJIT_replace_network_tick);
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}

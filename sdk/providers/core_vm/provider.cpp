@@ -11,6 +11,7 @@
 
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 DS_PROVIDER_MODULE_2("sdk.core_vm", "1.0.0",
@@ -141,6 +142,43 @@ public:
 #else
         return -1;
 #endif
+    }
+    unsigned long long ProbeClosureImplementationField(
+        const void *object, const void *expected, const void *alternate,
+        CoreVmSdk::ClosureReadback verify, void *context) const override {
+        if (!object || !expected || !alternate || !verify) return 0;
+        auto *base = static_cast<std::uint8_t *>(const_cast<void *>(object));
+        for (std::size_t word = 0; word < 8; ++word) {
+            const std::size_t candidate = word * sizeof(std::uintptr_t);
+            std::uintptr_t current = 0;
+            std::memcpy(&current, base + candidate, sizeof(current));
+            if (current != reinterpret_cast<std::uintptr_t>(expected)) continue;
+            const auto replacement = reinterpret_cast<std::uintptr_t>(alternate);
+            std::memcpy(base + candidate, &replacement, sizeof(replacement));
+            bool visible = false;
+            try {
+                visible = verify(context, alternate) != 0;
+            } catch (...) {
+                std::memcpy(base + candidate, &current, sizeof(current));
+                throw;
+            }
+            std::memcpy(base + candidate, &current, sizeof(current));
+            if (visible) return candidate;
+        }
+        return 0;
+    }
+    void WriteClosureImplementationField(void *object, unsigned long long offset,
+                                         const void *function) const override {
+        if (!object || !function || offset > 4096 || offset % sizeof(std::uintptr_t) != 0) return;
+        const auto value = reinterpret_cast<std::uintptr_t>(function);
+        std::memcpy(static_cast<std::uint8_t *>(object) + offset, &value, sizeof(value));
+    }
+    unsigned long long ReadClosureImplementationField(const void *object,
+                                                       unsigned long long offset) const override {
+        if (!object || offset > 4096 || offset % sizeof(std::uintptr_t) != 0) return 0;
+        std::uintptr_t value = 0;
+        std::memcpy(&value, static_cast<const std::uint8_t *>(object) + offset, sizeof(value));
+        return static_cast<unsigned long long>(value);
     }
 };
 

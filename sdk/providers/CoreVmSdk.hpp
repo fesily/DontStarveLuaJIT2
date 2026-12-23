@@ -1,4 +1,5 @@
 namespace CoreVmSdk {
+    using ClosureReadback = int (*)(void* context, const void* value);
     struct ICoreVm {
         virtual unsigned long long LuaModuleAddress() const = 0;
         virtual unsigned long long RegisterDebugGetsizeAddress() const = 0;
@@ -9,8 +10,15 @@ namespace CoreVmSdk {
                                                 unsigned long long* flag,
                                                 unsigned long long* buffer) const = 0;
         virtual long long ReadGameVersionFromMemory() const = 0;
-    protected:
-        ~ICoreVm() = default;
+        // C-closure implementation-word probing/writing. Scanning the closure
+        // header and raw field access stay in the SDK provider.
+        virtual unsigned long long ProbeClosureImplementationField(
+            const void* object, const void* expected, const void* alternate,
+            ClosureReadback verify, void* context) const = 0;
+        virtual void WriteClosureImplementationField(
+            void* object, unsigned long long offset, const void* function) const = 0;
+        virtual unsigned long long ReadClosureImplementationField(
+            const void* object, unsigned long long offset) const = 0;
     };
     ICoreVm* GetCoreVm();
 }

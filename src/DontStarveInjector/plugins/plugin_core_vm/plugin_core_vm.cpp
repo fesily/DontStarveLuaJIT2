@@ -206,6 +206,7 @@ DS_NATIVE_MODULE_DESCRIPTOR_3("core.vm", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     if (!function_relocation::init_ctx()) return false;
     std::fprintf(stderr, "[plugin_core_vm] core.vm EarlyNative load\n");
     auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
@@ -215,7 +216,9 @@ NATIVE_MODULE_INITIALIZE {
            provide("ds_register_lua_event_listener", &ds_register_lua_event_listener);
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}
 
 extern "C" DS_PLUGIN_EXPORT ds::core_vm::BootstrapVm
 ds_core_vm_run_signature_and_replace(const ds::core_vm::BootstrapArgs *args) {

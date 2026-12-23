@@ -91,6 +91,64 @@ add_custom_target(ds_dst_sdk_alt_contract ALL DEPENDS
     "${DS_DST_SDK_ALT_OUT}/DstSdkDigest.hpp"
     "${DS_DST_SDK_ALT_OUT}/NativeModule.hpp")
 
+# --- Cross-platform contract generation (win / imac) ------------------------
+# The Linux host verifies that the platform-specific .bro bindings still
+# generate real C++ contracts and that the generated headers remain
+# compilable, without pretending to run a PE/Mach-O loader in this test.
+foreach(_ds_cross IN ITEMS win imac)
+    if(_ds_cross STREQUAL "win")
+        set(_ds_cross_triple "x86_64-pc-windows-msvc")
+    else()
+        set(_ds_cross_triple "x86_64-apple-darwin")
+    endif()
+    set(_ds_cross_out "${CMAKE_BINARY_DIR}/generated/test-dst-sdk-${_ds_cross}")
+    file(MAKE_DIRECTORY "${_ds_cross_out}")
+    add_custom_command(OUTPUT
+            "${_ds_cross_out}/DstSdk.hpp"
+            "${_ds_cross_out}/DstBindings.hpp"
+            "${_ds_cross_out}/DstImports.hpp"
+        COMMAND $<TARGET_FILE:native-sdk> --emit-cpp "${_ds_cross_out}"
+            --product DstSDK dst 1 --target "${_ds_cross_triple}"
+            "${CMAKE_SOURCE_DIR}/sdk/dst/DstSdk.bro"
+            --bind ${_ds_cross} "${CMAKE_SOURCE_DIR}/sdk/dst/DstSdk.${_ds_cross}.bro"
+        DEPENDS native-sdk "${CMAKE_SOURCE_DIR}/sdk/dst/DstSdk.bro"
+            "${CMAKE_SOURCE_DIR}/sdk/dst/DstSdk.${_ds_cross}.bro" VERBATIM)
+    add_custom_command(OUTPUT
+            "${_ds_cross_out}/DstSdkDigest.hpp"
+            "${_ds_cross_out}/NativeModule.hpp"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${_ds_cross_out}" "-DOUTPUT=${_ds_cross_out}"
+            -Drequired_product=DstSDK -Drequired_triple=${_ds_cross_triple}
+            -DDIGEST_HEADER=DstSdkDigest.hpp -DDIGEST_MACRO=DST_SDK_CONTRACT_DIGEST
+            -P "${CMAKE_SOURCE_DIR}/3rd/native-sdk/cmake/GenerateModule.cmake"
+        DEPENDS
+            "${_ds_cross_out}/DstSdk.hpp"
+            "${_ds_cross_out}/DstImports.hpp"
+            "${CMAKE_SOURCE_DIR}/3rd/native-sdk/cmake/GenerateModule.cmake"
+            "${CMAKE_SOURCE_DIR}/3rd/native-sdk/cmake/NativeModule.hpp.in"
+        VERBATIM)
+    add_custom_target("ds_dst_sdk_${_ds_cross}_contract" ALL DEPENDS
+        "${_ds_cross_out}/DstSdk.hpp"
+        "${_ds_cross_out}/DstBindings.hpp"
+        "${_ds_cross_out}/DstImports.hpp"
+        "${_ds_cross_out}/DstSdkDigest.hpp"
+        "${_ds_cross_out}/NativeModule.hpp")
+    add_library("ds_native_sdk_${_ds_cross}_contract_check" OBJECT
+        "${CMAKE_CURRENT_SOURCE_DIR}/plugin/cross_platform_contract_check.cpp")
+    target_compile_features("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE cxx_std_20)
+    target_include_directories("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE
+        "${_ds_cross_out}"
+        "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include"
+        "${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime")
+    add_dependencies("ds_native_sdk_${_ds_cross}_contract_check" "ds_dst_sdk_${_ds_cross}_contract")
+    # The Windows header uses __declspec only when the compiler defines _WIN32;
+    # the Linux check deliberately includes the generated declaration under the
+    # host compiler while the .bro rules remain the Windows rule set.
+endforeach()
+unset(_ds_cross)
+unset(_ds_cross_triple)
+unset(_ds_cross_out)
+
 # --- Fake game image + business/SDK provider fixtures ------------------------
 add_library(ds_native_sdk_game_fixture SHARED "${DS_NS_FIXTURE_SRC}/NativeSdkGame.cpp")
 target_compile_features(ds_native_sdk_game_fixture PRIVATE cxx_std_17)
@@ -121,12 +179,32 @@ ds_native_sdk_fixture_module(ds_native_sdk_base_consumer_alt base_consumer_alt
 target_include_directories(ds_native_sdk_base_consumer_alt PRIVATE "${DS_DST_SDK_ALT_OUT}")
 add_dependencies(ds_native_sdk_base_consumer_alt ds_dst_sdk_alt_contract)
 
+# TLS + exception-unwinding fixture (allowed to throw/catch and use thread_local).
+add_library(ds_native_sdk_tls_consumer MODULE
+    "${DS_NS_FIXTURE_SRC}/tls_consumer.cpp")
+target_compile_features(ds_native_sdk_tls_consumer PRIVATE cxx_std_23)
+set_target_properties(ds_native_sdk_tls_consumer PROPERTIES
+    PREFIX "" OUTPUT_NAME "tls_consumer"
+    LIBRARY_OUTPUT_DIRECTORY "${DS_NS_FIXTURE_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${DS_NS_FIXTURE_DIR}")
+target_include_directories(ds_native_sdk_tls_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
+add_dependencies(ds_native_sdk_tls_consumer DstSDK)
+
 ds_native_sdk_fixture_module(ds_native_sdk_host_consumer host_consumer
     "${DS_NS_FIXTURE_SRC}/host_consumer.cpp")
 target_include_directories(ds_native_sdk_host_consumer PRIVATE
     "${DS_DST_SDK_OUTPUT}" "${DS_INJECTOR_HOST_OUTPUT}"
+    "${CMAKE_SOURCE_DIR}/sdk/injector_host"
     "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
 add_dependencies(ds_native_sdk_host_consumer DstSDK ds_injector_host_contract)
+
+ds_native_sdk_fixture_module(ds_native_sdk_rollback_consumer rollback_consumer
+    "${DS_NS_FIXTURE_SRC}/rollback_consumer.cpp")
+target_include_directories(ds_native_sdk_rollback_consumer PRIVATE
+    "${DS_DST_SDK_OUTPUT}" "${DS_INJECTOR_HOST_OUTPUT}"
+    "${CMAKE_SOURCE_DIR}/sdk/injector_host"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
+add_dependencies(ds_native_sdk_rollback_consumer DstSDK ds_injector_host_contract)
 
 ds_native_sdk_fixture_module(ds_native_sdk_ext_provider ext_provider
     "${DS_NS_FIXTURE_SRC}/ext_provider.cpp")
@@ -187,7 +265,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         DstSDK ds_injector_host_contract ds_native_sdk_test_contracts
         ds_native_sdk_game_fixture ds_native_sdk_base_consumer ds_native_sdk_base_consumer_alt
         ds_native_sdk_host_consumer ds_native_sdk_ext_provider
-        ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer)
+        ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer
+        ds_native_sdk_tls_consumer ds_native_sdk_rollback_consumer)
 endfunction()
 
 ds_native_sdk_test_target(test_native_sdk_host "${DS_DST_SDK_OUTPUT}")
@@ -234,9 +313,11 @@ set(_ds_native_sdk_test_args
     "$<TARGET_FILE:ds_native_sdk_host_consumer>"
     "$<TARGET_FILE:ds_native_sdk_ext_provider>"
     "$<TARGET_FILE:ds_native_sdk_ext_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>")
+    "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_tls_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_rollback_consumer>")
 
-foreach(_mode IN ITEMS base attach host provider)
+foreach(_mode IN ITEMS base attach host provider tls rollback isolation config)
     ds_add_test(offline_plugins native_sdk_${_mode}
         COMMAND $<TARGET_FILE:test_native_sdk_host> ${_mode} ${_ds_native_sdk_test_args})
     set_tests_properties(native_sdk_${_mode} PROPERTIES LABELS "plugin")
@@ -247,7 +328,9 @@ set(_ds_native_sdk_test_args_alt
     "$<TARGET_FILE:ds_native_sdk_host_consumer>"
     "$<TARGET_FILE:ds_native_sdk_ext_provider>"
     "$<TARGET_FILE:ds_native_sdk_ext_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>")
+    "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_tls_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_rollback_consumer>")
 ds_add_test(offline_plugins native_sdk_alt_binding
     COMMAND $<TARGET_FILE:test_native_sdk_host_alt> base ${_ds_native_sdk_test_args_alt})
 set_tests_properties(native_sdk_alt_binding PROPERTIES LABELS "plugin")
@@ -294,9 +377,34 @@ target_include_directories(ds_native_sdk_cross_platform_contract_check PRIVATE
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
     "${DONTSTARVEINJECTOR_UTIL_DIR}"
     "${CMAKE_SOURCE_DIR}/3rd"
+    "${CMAKE_SOURCE_DIR}/3rd/fast_assert/include"
     "${FRIDA_GUM_INCLUDE_DIR}"
     "${FUNCTION_RELOCATION_INCLUDE_DIR}"
     "${SOL2_INCLUDE_DIRS}"
     "${PLF_HIVE_INCLUDE_DIRS}"
     "${LUAJIT_INCLUDE_DIR}")
 add_dependencies(ds_native_sdk_cross_platform_contract_check ds_native_sdk_product)
+
+# The getsize patch is a compile-time option; keep the execution-error SDK
+# path compiling with DEBUG_GETSIZE_PATCH=0 as well.
+add_library(ds_native_sdk_debug_getsize_zero_check OBJECT
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugin/core_vm_debug_getsize_zero_check.cpp")
+target_compile_features(ds_native_sdk_debug_getsize_zero_check PRIVATE cxx_std_23)
+target_compile_definitions(ds_native_sdk_debug_getsize_zero_check PRIVATE
+    DS_NATIVE_SDK_HOST_ENABLED=1 DEBUG_GETSIZE_PATCH=0)
+target_link_libraries(ds_native_sdk_debug_getsize_zero_check PRIVATE ds_native_sdk_product)
+target_include_directories(ds_native_sdk_debug_getsize_zero_check PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/game"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/io"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_core_vm/signature_load"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
+    "${DONTSTARVEINJECTOR_UTIL_DIR}"
+    "${CMAKE_SOURCE_DIR}/3rd"
+    "${CMAKE_SOURCE_DIR}/3rd/fast_assert/include"
+    "${FRIDA_GUM_INCLUDE_DIR}"
+    "${FUNCTION_RELOCATION_INCLUDE_DIR}"
+    "${SOL2_INCLUDE_DIRS}"
+    "${PLF_HIVE_INCLUDE_DIRS}"
+    "${LUAJIT_INCLUDE_DIR}")
+add_dependencies(ds_native_sdk_debug_getsize_zero_check ds_native_sdk_product)

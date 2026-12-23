@@ -15,6 +15,7 @@ DS_NATIVE_MODULE_DESCRIPTOR_2("save.fork", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     using ds::native_host::provide;
     return provide("DS_LUAJIT_fork_save", &DS_LUAJIT_fork_save) &&
            provide("DS_LUAJIT_fork_save_exit", &DS_LUAJIT_fork_save_exit) &&
@@ -23,4 +24,6 @@ NATIVE_MODULE_INITIALIZE {
            provide("DS_LUAJIT_fork_save_poll", &DS_LUAJIT_fork_save_poll);
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}

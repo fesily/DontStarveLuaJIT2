@@ -23,6 +23,7 @@ DS_NATIVE_MODULE_DESCRIPTOR_3("network.rpc", "1.0.0",
                               "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
 
 NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
     using namespace ds::native_host;
     if (!function_relocation::init_ctx()) return false;
     switch (GameNetWorkHookRpc4()) {
@@ -40,4 +41,6 @@ NATIVE_MODULE_INITIALIZE {
            provide("network.rpc.set_next_info", &DS_LUAJIT_SetNextRpcInfo_C);
 }
 
-NATIVE_MODULE_SHUTDOWN {}
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
+}

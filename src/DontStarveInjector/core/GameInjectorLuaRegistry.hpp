@@ -33,6 +33,14 @@ enum class GiType : uint8_t {
 
 inline constexpr size_t kGiMaxTypes = 1 + 8; // ret + up to 8 args
 
+struct NativeModuleServicePublication {
+    const char *name = nullptr;
+    const GiType *types = nullptr;
+    size_t count = 0;
+    void *fn = nullptr;
+    ds_plugin_invoke_fn invoke = nullptr;
+};
+
 struct GameInjectorExport {
     const char *name = nullptr;
     GiType types[kGiMaxTypes]{};
