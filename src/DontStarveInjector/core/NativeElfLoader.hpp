@@ -19,6 +19,13 @@ struct LoadedNativeElf {
     std::string soname;
     std::map<std::string, std::uintptr_t> exports;
     std::vector<std::uintptr_t> initializers;
+    // Resident modules stay mapped for the process lifetime (NativeModuleHost
+    // shutdown stops callbacks but does not unload). When an owner destroys or
+    // fails a LoadedNativeElf, reset() runs DT_FINI_ARRAY in reverse then DT_FINI,
+    // deregisters .eh_frame/TLS, unmaps the image, and drops DT_NEEDED handles.
+    std::vector<std::uintptr_t> finalizers;
+    std::uintptr_t fini = 0;
+    std::vector<void *> dependency_handles;
 
     struct SegmentProtection {
         std::size_t begin = 0;

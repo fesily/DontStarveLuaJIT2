@@ -60,23 +60,23 @@ struct EntityNetWorkExtension {
     }
 
     static EntityNetWorkExtension *getExtensionFromNetworkComponent(void *network) {
-        auto network_vtb_ptr = (int64_t *) original_network_vtb_ptr;
-        if (!network_vtb_ptr) {
+        auto *sdk = network_rpc_sdk();
+        if (!sdk || !original_network_vtb_ptr) {
             return nullptr;
         }
-        auto current_vtb = (int64_t *) get_vtb(network);
-        if (!current_vtb || *network_vtb_ptr == *current_vtb) {
+        auto *current_vtb = get_vtb(network);
+        if (!current_vtb || !sdk->IsHookedVtable(current_vtb)) {
             return nullptr;
         }
         return reinterpret_cast<EntityNetWorkExtension *>(current_vtb);
     }
     static EntityNetWorkExtension *getExtensionFromReplica3(void *replica3) {
-        auto network_vtb_ptr = (int64_t *) original_network_vtb_ptr;
-        if (!network_vtb_ptr) {
+        auto *sdk = network_rpc_sdk();
+        if (!sdk || !original_network_vtb_ptr) {
             return nullptr;
         }
-        auto current_vtb = (int64_t *) get_vtb_replica3(replica3);
-        if (!current_vtb || *network_vtb_ptr == *current_vtb) {
+        auto *current_vtb = get_vtb_replica3(replica3);
+        if (!current_vtb || !sdk->IsHookedVtable(current_vtb)) {
             return nullptr;
         }
         return reinterpret_cast<EntityNetWorkExtension *>(current_vtb);
@@ -98,8 +98,8 @@ struct EntityNetWorkExtension {
         }
         const auto vtb_length = sdk->VtableLength();
         if (vtb_length == 0 || vtb_length > kMaxVtableSlots) return nullptr;
-        auto current_vtb = (int64_t *) get_vtb_replica3(replica3);
-        if (!current_vtb || *network_vtb_ptr != *current_vtb) {
+        auto *current_vtb = get_vtb_replica3(replica3);
+        if (!current_vtb || sdk->IsHookedVtable(current_vtb)) {
             return nullptr;
         }
         const unsigned long long actual_network_id = sdk->Replica3NetworkId(replica3);

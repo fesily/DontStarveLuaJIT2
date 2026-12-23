@@ -17,6 +17,7 @@ extern "C" NATIVE_SDK_SECTION constinit const struct {
      native_sdk::module::contract("InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST)}};
 
 static int staged_fn(int value) { return value + 1; }
+static int g_shutdown_calls = 0;
 
 extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     if (!ds::native_host::bind_host()) return false;
@@ -26,4 +27,9 @@ extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     return false;
 }
 
-extern "C" NATIVE_SDK_ENTRY void NativeModuleShutdown() { ds::native_host::clear_host(); }
+extern "C" NATIVE_SDK_ENTRY void NativeModuleShutdown() {
+    ++g_shutdown_calls;
+    ds::native_host::clear_host();
+}
+
+extern "C" int rollback_shutdown_calls() { return g_shutdown_calls; }

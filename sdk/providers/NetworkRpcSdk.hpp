@@ -6,6 +6,7 @@ namespace NetworkRpcSdk {
         virtual unsigned long long OrderedStreamsAddress() const = 0;
         virtual unsigned long long ComponentCtorAddress() const = 0;
         virtual void* OriginalNetworkVtable() const = 0;
+        virtual bool IsHookedVtable(const void* currentVtable) const = 0;
         virtual void* Replica3Subobject(void* component) const = 0;
         virtual unsigned int VtableLength() const = 0;
         virtual void* GetComponentVtable(const void* component) const = 0;

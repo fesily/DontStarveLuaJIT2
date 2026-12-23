@@ -7,8 +7,11 @@
 //   provider     - an independent multi-contract SDK provider .so discovered
 //                  and linked on demand by the same ModuleRuntime.
 #include "NativeModuleHost.hpp"
+#include "NativeElfLoader.hpp"
 #include "PluginHost.hpp"
 #include "PluginServices.hpp"
+#include "GameInjectorLuaRegistry.hpp"
+#include "GumImports.hpp"
 
 #include "TestAuxBindings.hpp"
 #include "TestAuxQuery.hpp"
@@ -16,7 +19,10 @@
 #include "TestExtQuery.hpp"
 
 #include <dlfcn.h>
+#include <elf.h>
+#include <frida-gum.h>
 #include <link.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -24,7 +30,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef DS_NATIVE_SDK_EXPECT_BUILD_TYPE
@@ -92,6 +100,109 @@ NativeGameImage game_image(const std::string &path, const LoadedGame &game) {
         return reinterpret_cast<std::uintptr_t>(dlsym(handle, name));
     };
     return image;
+}
+
+bool register_testext_contract(NativeModuleHost &host, std::string &detail) {
+    if (!host.register_contract("TestExt",
+                                std::string(native_sdk::generated::TestExt::Contract::digest),
+                                native_sdk::generated::TestExt::symbols(), nullptr, &detail))
+        return false;
+    return host.register_contract("TestAux",
+                                  std::string(native_sdk::generated::TestAux::Contract::digest),
+                                  native_sdk::generated::TestAux::symbols(), nullptr, &detail);
+}
+
+std::string maps_permissions(std::uintptr_t address) {
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        std::istringstream input(line);
+        std::string range, perms;
+        if (!(input >> range >> perms)) continue;
+        const auto dash = range.find('-');
+        if (dash == std::string::npos) continue;
+        const auto begin = std::stoull(range.substr(0, dash), nullptr, 16);
+        const auto end = std::stoull(range.substr(dash + 1), nullptr, 16);
+        if (address >= begin && address < end) return perms;
+    }
+    return {};
+}
+
+struct ElfView {
+    std::vector<std::uint8_t> bytes;
+    Elf64_Ehdr eh{};
+    std::vector<Elf64_Shdr> sections;
+    std::vector<std::string> names;
+};
+
+bool parse_elf_view(const std::string &path, ElfView &view) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return false;
+    view.bytes.assign(std::istreambuf_iterator<char>(input), {});
+    if (view.bytes.size() < sizeof(Elf64_Ehdr)) return false;
+    std::memcpy(&view.eh, view.bytes.data(), sizeof(view.eh));
+    if (view.eh.e_shoff == 0 || view.eh.e_shentsize != sizeof(Elf64_Shdr) ||
+        view.eh.e_shnum == 0 || view.eh.e_shstrndx >= view.eh.e_shnum)
+        return false;
+    view.sections.resize(view.eh.e_shnum);
+    std::memcpy(view.sections.data(), view.bytes.data() + view.eh.e_shoff,
+                view.sections.size() * sizeof(Elf64_Shdr));
+    const auto &str = view.sections[view.eh.e_shstrndx];
+    if (str.sh_offset + str.sh_size > view.bytes.size()) return false;
+    view.names.resize(view.sections.size());
+    for (std::size_t i = 0; i < view.sections.size(); ++i) {
+        const auto &sh = view.sections[i];
+        if (sh.sh_name >= str.sh_size) continue;
+        const char *start = reinterpret_cast<const char *>(view.bytes.data() + str.sh_offset + sh.sh_name);
+        const auto limit = str.sh_size - sh.sh_name;
+        const auto len = strnlen(start, limit);
+        if (len < limit) view.names[i].assign(start, len);
+    }
+    return true;
+}
+
+bool write_temporary_elf(const ElfView &view, const std::string &tag, std::filesystem::path &out) {
+    out = std::filesystem::temp_directory_path() / ("ds_native_sdk_" + tag + ".so");
+    std::ofstream file(out, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char *>(view.bytes.data()),
+               static_cast<std::streamsize>(view.bytes.size()));
+    return static_cast<bool>(file);
+}
+
+bool reject_malformed_elf(const ElfView &view, const std::string &tag,
+                          const std::string &expected_error) {
+    std::filesystem::path path;
+    if (!write_temporary_elf(view, tag, path)) return false;
+    bool discovery_ok = false;
+    try {
+        const auto inspected = native_sdk::inspect_module(path);
+        discovery_ok = !inspected.descriptor.empty();
+    } catch (const std::exception &error) {
+        std::cerr << "malformed fixture " << tag << " failed discovery: " << error.what() << "\n";
+        std::filesystem::remove(path);
+        return false;
+    }
+    if (!discovery_ok) {
+        std::filesystem::remove(path);
+        return false;
+    }
+    ds::plugin::LoadedNativeElf loaded;
+    std::string error;
+    const native_sdk::ContractSymbols empty;
+    std::ifstream input(path, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input), {}};
+    const bool accepted = ds::plugin::load_native_elf(bytes, empty, loaded, error);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    if (accepted) {
+        std::cerr << "malformed fixture " << tag << " was accepted\n";
+        return false;
+    }
+    if (error.find(expected_error) == std::string::npos) {
+        std::cerr << "malformed fixture " << tag << " rejected with unexpected error: " << error << "\n";
+        return false;
+    }
+    return true;
 }
 
 bool base_mode(const std::string &game_path, const std::string &consumer_path) {
@@ -225,6 +336,11 @@ bool host_mode(const std::string &game_path, const std::string &consumer_path) {
         return false;
     }
     if (!host.shutdown()) return false;
+    if (ds::plugin::lookup_service("test.service") != nullptr ||
+        game_injector_export_exists("test.service")) {
+        std::cerr << "host service was not revoked on shutdown\n";
+        return false;
+    }
     std::cout << "host mode ok: query=InjectorHost::IInjectorHost tick=" << expected << "\n";
     return true;
 }
@@ -288,7 +404,13 @@ bool rollback_mode(const std::string &game_path, const std::string &rollback_pat
         return false;
     }
     if (!host.shutdown() && host.running()) return false;
-    std::cout << "rollback mode ok: failed module publications were discarded\n";
+    const auto shutdown_probe = reinterpret_cast<int (*)()>(
+        host.module_symbol("rollback.consumer", "rollback_shutdown_calls"));
+    if (!shutdown_probe || shutdown_probe() != 0) {
+        std::cerr << "failed module shutdown callback was invoked\n";
+        return false;
+    }
+    std::cout << "rollback mode ok: failed module publications were discarded, shutdown not called\n";
     return true;
 }
 
@@ -358,6 +480,7 @@ bool config_mode(const std::string &game_path, const std::string &host_path) {
     info.plugin_id = "host.consumer";
     info.native = PluginManifest{};
     info.native->provides_services = {"test.service"};
+    info.native->provides_lua_services = {"test.service"};
     PluginPackageSpec spec;
     spec.info = std::move(info);
     spec.root = std::filesystem::path(host_path).parent_path();
@@ -374,7 +497,17 @@ bool config_mode(const std::string &game_path, const std::string &host_path) {
                   << " loaded=" << result.loaded_order.size() << "\n";
         return false;
     }
+    if (!ds::plugin::lookup_service("test.service") ||
+        !game_injector_export_exists("test.service")) {
+        std::cerr << "config mode did not publish both native service and Lua export\n";
+        return false;
+    }
     if (!module_host.shutdown()) return false;
+    if (ds::plugin::lookup_service("test.service") ||
+        game_injector_export_exists("test.service")) {
+        std::cerr << "config mode did not revoke native service and Lua export on shutdown\n";
+        return false;
+    }
     std::cout << "config mode ok: per-module owner config passed through PluginHost\n";
     return true;
 }
@@ -423,12 +556,261 @@ bool tls_mode(const std::string &game_path, const std::string &tls_path) {
     return true;
 }
 
+bool full_relro_mode(const std::string &game_path, const std::string &provider_path,
+                     const std::string &consumer_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    NativeModuleHost host;
+    std::string detail;
+    if (!register_testext_contract(host, detail)) {
+        std::cerr << "register TestExt failed: " << detail << "\n";
+        return false;
+    }
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    const auto result = host.start(options, {provider_path, consumer_path}, {"full.relro.consumer"});
+    if (!result.ok) {
+        std::cerr << "full relro start failed: " << result.detail << "\n";
+        for (const auto &[id, failure] : result.failures) std::cerr << "  failure " << id << ": " << failure << "\n";
+        for (const auto &[id, issue] : result.excluded) std::cerr << "  excluded " << id << ": " << issue << "\n";
+        for (const auto &[p, issue] : result.rejected) std::cerr << "  rejected " << p << ": " << issue << "\n";
+        return false;
+    }
+    const auto value = reinterpret_cast<int (*)()>(
+        host.module_symbol("full.relro.consumer", "full_relro_data_value"));
+    const auto data_addr = reinterpret_cast<void *(*)()>(
+        host.module_symbol("full.relro.consumer", "full_relro_data_address"));
+    const auto relro_addr = reinterpret_cast<void *(*)()>(
+        host.module_symbol("full.relro.consumer", "full_relro_relro_address"));
+    const auto write_data = reinterpret_cast<int (*)(int)>(
+        host.module_symbol("full.relro.consumer", "full_relro_write_data"));
+    const auto native_address = reinterpret_cast<void *(*)()>(
+        host.module_symbol("full.relro.consumer", "full_relro_native_address"));
+    const auto expected_native = dlsym(loaded.handle, "fixture_lua_module");
+    if (!value || !data_addr || !relro_addr || !write_data || !native_address ||
+        value() != 99 || write_data(123) != 123 || !expected_native ||
+        native_address() != expected_native) {
+        std::cerr << "full relro data/binding check failed\n";
+        return false;
+    }
+    const auto data_perms = maps_permissions(reinterpret_cast<std::uintptr_t>(data_addr()));
+    const auto relro_perms = maps_permissions(reinterpret_cast<std::uintptr_t>(relro_addr()));
+    if (data_perms.find('w') == std::string::npos ||
+        relro_perms.find('w') != std::string::npos ||
+        relro_perms.find('r') == std::string::npos) {
+        std::cerr << "full relro page permissions wrong: data=" << data_perms
+                  << " relro=" << relro_perms << "\n";
+        return false;
+    }
+    if (!host.shutdown()) return false;
+    std::cout << "full_relro mode ok: Native/Host/Export slots bound; relro=" << relro_perms
+              << " data=" << data_perms << "\n";
+    return true;
+}
+
+bool malformed_mode(const std::string &game_path, const std::string &tls_path) {
+    gum_init();
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    ElfView base;
+    if (!parse_elf_view(tls_path, base)) {
+        std::cerr << "cannot parse tls fixture ELF\n";
+        return false;
+    }
+    try {
+        const auto inspected = native_sdk::inspect_module(tls_path);
+        if (inspected.descriptor.empty()) return false;
+    } catch (const std::exception &error) {
+        std::cerr << "tls fixture discovery failed: " << error.what() << "\n";
+        return false;
+    }
+    // 1) .eh_frame points outside any readable PT_LOAD (into an unmapped hole).
+    {
+        ElfView view = base;
+        bool found = false;
+        for (std::size_t i = 0; i < view.sections.size(); ++i) {
+            if (view.names[i] != ".eh_frame") continue;
+            view.sections[i].sh_addr = 0x7fffffff0ull;
+            found = true;
+            break;
+        }
+        if (!found) return false;
+        std::memcpy(view.bytes.data() + view.eh.e_shoff, view.sections.data(),
+                    view.sections.size() * sizeof(Elf64_Shdr));
+        if (!reject_malformed_elf(view, "bad_eh_frame_hole", "eh_frame")) return false;
+    }
+    // 2) .eh_frame record length exceeds the section boundary.
+    {
+        ElfView view = base;
+        bool found = false;
+        for (std::size_t i = 0; i < view.sections.size(); ++i) {
+            if (view.names[i] != ".eh_frame") continue;
+            const auto &sh = view.sections[i];
+            if (sh.sh_offset + 4 > view.bytes.size()) return false;
+            const std::uint32_t bad_length = 0x100000u;
+            std::memcpy(view.bytes.data() + sh.sh_offset, &bad_length, sizeof(bad_length));
+            found = true;
+            break;
+        }
+        if (!found) return false;
+        if (!reject_malformed_elf(view, "bad_eh_frame_length", "eh_frame")) return false;
+    }
+    // 3) DTPOFF64 addend outside the target TLS block.
+    {
+        ElfView view = base;
+        bool found = false;
+        for (std::size_t si = 0; si < view.sections.size() && !found; ++si) {
+            const auto &sh = view.sections[si];
+            if (sh.sh_type != SHT_RELA || sh.sh_offset + sh.sh_size > view.bytes.size()) continue;
+            const auto count = sh.sh_size / sizeof(Elf64_Rela);
+            for (std::size_t i = 0; i < count; ++i) {
+                Elf64_Rela rela{};
+                std::memcpy(&rela, view.bytes.data() + sh.sh_offset + i * sizeof(Elf64_Rela),
+                            sizeof(rela));
+                if (ELF64_R_TYPE(rela.r_info) != R_X86_64_DTPOFF64) continue;
+                rela.r_addend = 1ll << 40;
+                std::memcpy(view.bytes.data() + sh.sh_offset + i * sizeof(Elf64_Rela), &rela,
+                            sizeof(rela));
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+        if (!reject_malformed_elf(view, "bad_dtpoff", "DTPOFF64")) return false;
+    }
+    // 4) TPOFF64 must be rejected (no static TLS guarantee for external/module TLS).
+    {
+        ElfView view = base;
+        bool found = false;
+        for (std::size_t si = 0; si < view.sections.size() && !found; ++si) {
+            const auto &sh = view.sections[si];
+            if (sh.sh_type != SHT_RELA || sh.sh_offset + sh.sh_size > view.bytes.size()) continue;
+            const auto count = sh.sh_size / sizeof(Elf64_Rela);
+            for (std::size_t i = 0; i < count; ++i) {
+                Elf64_Rela rela{};
+                std::memcpy(&rela, view.bytes.data() + sh.sh_offset + i * sizeof(Elf64_Rela),
+                            sizeof(rela));
+                if (ELF64_R_TYPE(rela.r_info) != R_X86_64_DTPOFF64) continue;
+                rela.r_info = ELF64_R_INFO(ELF64_R_SYM(rela.r_info), R_X86_64_TPOFF64);
+                std::memcpy(view.bytes.data() + sh.sh_offset + i * sizeof(Elf64_Rela), &rela,
+                            sizeof(rela));
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+        if (!reject_malformed_elf(view, "bad_tpoff", "TPOFF64")) return false;
+    }
+    std::cout << "malformed mode ok: eh_frame/TLS malformed fixtures rejected after discovery\n";
+    return true;
+}
+
+bool failpartial_mode(const std::string &game_path, const std::string &module_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        NativeHostOptions options;
+        options.game = game_image(game_path, loaded);
+        NativeModuleHost host;
+        (void)host.start(options, {module_path}, {"failpartial.consumer"});
+        _exit(0);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid) return false;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_FAILURE) {
+        std::cerr << "FailPartial exception path did not terminate with EXIT_FAILURE (status=" << status << ")\n";
+        return false;
+    }
+    std::cout << "failpartial mode ok: exception after FailPartial terminated with EXIT_FAILURE\n";
+    return true;
+}
+
+bool finalizer_mode(const std::string &game_path, const std::string &module_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    const auto marker = std::filesystem::temp_directory_path() / "ds_native_sdk_finalizer_marker";
+    std::error_code ec;
+    std::filesystem::remove(marker, ec);
+    setenv("DS_NATIVE_SDK_FINALIZER_FILE", marker.c_str(), 1);
+    {
+        NativeHostOptions options;
+        options.game = game_image(game_path, loaded);
+        NativeModuleHost host;
+        const auto result = host.start(options, {module_path}, {"finalizer.consumer"});
+        if (!result.ok) {
+            unsetenv("DS_NATIVE_SDK_FINALIZER_FILE");
+            std::cerr << "finalizer start failed: " << result.detail << "\n";
+            return false;
+        }
+        if (std::filesystem::exists(marker)) {
+            unsetenv("DS_NATIVE_SDK_FINALIZER_FILE");
+            std::cerr << "finalizer ran before host destruction\n";
+            return false;
+        }
+    }
+    unsetenv("DS_NATIVE_SDK_FINALIZER_FILE");
+    std::ifstream input(marker, std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>(input), {}};
+    std::filesystem::remove(marker, ec);
+    if (contents != "F") {
+        std::cerr << "finalizer marker missing: '" << contents << "'\n";
+        return false;
+    }
+    std::cout << "finalizer mode ok: DT_FINI_ARRAY ran before unmap\n";
+    return true;
+}
+
+bool shutdown_cross_mode(const std::string &game_path, const std::string &host_path,
+                         const std::string &rollback_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    ConfigView config;
+    config["flag"] = ConfigValue::boolean(true);
+    config["rate"] = ConfigValue::number(2.5);
+    config["name"] = ConfigValue::string("native-sdk");
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    options.config = &config;
+    options.callbacks.publish_service = [](const char *name, const GiType *types, size_t count,
+                                           void *fn, ds_plugin_invoke_fn) {
+        return ds::plugin::register_service(name, types, count, fn);
+    };
+    NativeModuleHost host;
+    const auto result = host.start(options, {host_path, rollback_path},
+                                   {"host.consumer", "rollback.consumer"});
+    if (result.ok || !result.failures.contains("rollback.consumer")) {
+        std::cerr << "cross-thread shutdown setup failed: ok=" << result.ok << " detail=" << result.detail << "\n";
+        return false;
+    }
+    bool shutdown_ok = false;
+    std::thread closer([&] { shutdown_ok = host.shutdown(); });
+    closer.join();
+    const auto tick = reinterpret_cast<long long (*)()>(
+        host.module_symbol("host.consumer", "host_consumer_tick"));
+    const auto rollback_shutdown = reinterpret_cast<int (*)()>(
+        host.module_symbol("rollback.consumer", "rollback_shutdown_calls"));
+    if (!shutdown_ok || host.running() || (tick && tick() != 0) ||
+        !rollback_shutdown || rollback_shutdown() != 0 ||
+        ds::plugin::lookup_service("test.service") != nullptr) {
+        std::cerr << "cross-thread shutdown failed: ok=" << shutdown_ok
+                  << " running=" << host.running()
+                  << " tick=" << (tick ? tick() : -1)
+                  << " rollback_shutdown=" << (rollback_shutdown ? rollback_shutdown() : -1)
+                  << " service=" << (ds::plugin::lookup_service("test.service") != nullptr) << "\n";
+        return false;
+    }
+    std::cout << "shutdown_cross mode ok: only actual Running module stopped, failed module untouched, service revoked\n";
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     if (argc < 8) {
         std::cerr << "usage: " << argv[0]
-                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so]\n";
+                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so] [full_relro.so] [failpartial.so] [finalizer.so]\n";
         return 2;
     }
     const std::string mode = argv[1];
@@ -441,6 +823,13 @@ int main(int argc, char **argv) {
     else if (mode == "rollback" && argc >= 10) ok = rollback_mode(argv[2], argv[9]);
     else if (mode == "isolation" && argc >= 10) ok = isolation_mode(argv[2], argv[3], argv[4]);
     else if (mode == "config") ok = config_mode(argv[2], argv[4]);
+    else if (mode == "full_relro" && argc >= 11) ok = full_relro_mode(argv[2], argv[5], argv[10]);
+    else if (mode == "malformed" && argc >= 9) ok = malformed_mode(argv[2], argv[8]);
+    else if (mode == "failpartial" && argc >= 12) ok = failpartial_mode(argv[2], argv[11]);
+    else if (mode == "shutdown_cross" && argc >= 10)
+        ok = shutdown_cross_mode(argv[2], argv[4], argv[9]);
+    else if (mode == "finalizer" && argc >= 13)
+        ok = finalizer_mode(argv[2], argv[12]);
     else {
         std::cerr << "unknown mode: " << mode << "\n";
         return 2;

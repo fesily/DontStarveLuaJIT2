@@ -197,6 +197,26 @@ target_include_directories(ds_native_sdk_host_consumer PRIVATE
     "${CMAKE_SOURCE_DIR}/sdk/injector_host"
     "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
 add_dependencies(ds_native_sdk_host_consumer DstSDK ds_injector_host_contract)
+ds_native_sdk_fixture_module(ds_native_sdk_full_relro_consumer full_relro_consumer
+    "${DS_NS_FIXTURE_SRC}/full_relro_consumer.cpp")
+target_include_directories(ds_native_sdk_full_relro_consumer PRIVATE
+    "${DS_DST_SDK_OUTPUT}" "${DS_INJECTOR_HOST_OUTPUT}" "${DS_TEST_EXT_OUT}"
+    "${CMAKE_SOURCE_DIR}/sdk/injector_host"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
+add_dependencies(ds_native_sdk_full_relro_consumer DstSDK ds_injector_host_contract ds_native_sdk_test_contracts)
+target_link_options(ds_native_sdk_full_relro_consumer PRIVATE "-Wl,-z,relro,-z,now")
+# -fno-plt keeps SDK calls in GLOB_DAT slots (the full RELRO linker merges
+# .got.plt into .got); this exercises all three SDK edge classes under RELRO.
+target_compile_options(ds_native_sdk_full_relro_consumer PRIVATE -fno-plt)
+
+ds_native_sdk_fixture_module(ds_native_sdk_failpartial_consumer failpartial_consumer
+    "${DS_NS_FIXTURE_SRC}/failpartial_consumer.cpp")
+target_include_directories(ds_native_sdk_failpartial_consumer PRIVATE
+    "${DS_DST_SDK_OUTPUT}" "${DS_INJECTOR_HOST_OUTPUT}"
+    "${CMAKE_SOURCE_DIR}/sdk/injector_host"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
+add_dependencies(ds_native_sdk_failpartial_consumer DstSDK ds_injector_host_contract)
+target_compile_options(ds_native_sdk_failpartial_consumer PRIVATE -fexceptions)
 
 ds_native_sdk_fixture_module(ds_native_sdk_rollback_consumer rollback_consumer
     "${DS_NS_FIXTURE_SRC}/rollback_consumer.cpp")
@@ -205,6 +225,11 @@ target_include_directories(ds_native_sdk_rollback_consumer PRIVATE
     "${CMAKE_SOURCE_DIR}/sdk/injector_host"
     "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
 add_dependencies(ds_native_sdk_rollback_consumer DstSDK ds_injector_host_contract)
+
+ds_native_sdk_fixture_module(ds_native_sdk_finalizer_consumer finalizer_consumer
+    "${DS_NS_FIXTURE_SRC}/finalizer_consumer.cpp")
+target_include_directories(ds_native_sdk_finalizer_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
+add_dependencies(ds_native_sdk_finalizer_consumer DstSDK)
 
 ds_native_sdk_fixture_module(ds_native_sdk_ext_provider ext_provider
     "${DS_NS_FIXTURE_SRC}/ext_provider.cpp")
@@ -266,7 +291,9 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         ds_native_sdk_game_fixture ds_native_sdk_base_consumer ds_native_sdk_base_consumer_alt
         ds_native_sdk_host_consumer ds_native_sdk_ext_provider
         ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer
-        ds_native_sdk_tls_consumer ds_native_sdk_rollback_consumer)
+        ds_native_sdk_tls_consumer ds_native_sdk_rollback_consumer
+        ds_native_sdk_full_relro_consumer ds_native_sdk_failpartial_consumer
+        ds_native_sdk_finalizer_consumer)
 endfunction()
 
 ds_native_sdk_test_target(test_native_sdk_host "${DS_DST_SDK_OUTPUT}")
@@ -315,9 +342,12 @@ set(_ds_native_sdk_test_args
     "$<TARGET_FILE:ds_native_sdk_ext_consumer>"
     "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>"
     "$<TARGET_FILE:ds_native_sdk_tls_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_rollback_consumer>")
+    "$<TARGET_FILE:ds_native_sdk_rollback_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_full_relro_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_failpartial_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>")
 
-foreach(_mode IN ITEMS base attach host provider tls rollback isolation config)
+foreach(_mode IN ITEMS base attach host provider tls rollback isolation config full_relro malformed failpartial shutdown_cross finalizer)
     ds_add_test(offline_plugins native_sdk_${_mode}
         COMMAND $<TARGET_FILE:test_native_sdk_host> ${_mode} ${_ds_native_sdk_test_args})
     set_tests_properties(native_sdk_${_mode} PROPERTIES LABELS "plugin")
@@ -330,7 +360,10 @@ set(_ds_native_sdk_test_args_alt
     "$<TARGET_FILE:ds_native_sdk_ext_consumer>"
     "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>"
     "$<TARGET_FILE:ds_native_sdk_tls_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_rollback_consumer>")
+    "$<TARGET_FILE:ds_native_sdk_rollback_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_full_relro_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_failpartial_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>")
 ds_add_test(offline_plugins native_sdk_alt_binding
     COMMAND $<TARGET_FILE:test_native_sdk_host_alt> base ${_ds_native_sdk_test_args_alt})
 set_tests_properties(native_sdk_alt_binding PROPERTIES LABELS "plugin")
@@ -408,3 +441,34 @@ target_include_directories(ds_native_sdk_debug_getsize_zero_check PRIVATE
     "${PLF_HIVE_INCLUDE_DIRS}"
     "${LUAJIT_INCLUDE_DIR}")
 add_dependencies(ds_native_sdk_debug_getsize_zero_check ds_native_sdk_product)
+
+
+# Compile the non-Linux host branch on the Linux host by forcing the platform
+# guard. This catches undeclared identifiers, missing includes and type drift
+# in the Windows/macOS/Mach-O/PE path without executing a foreign loader.
+add_library(ds_native_sdk_nonlinux_host_check OBJECT
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeModuleHost.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/NativeElfLoader.cpp")
+target_compile_features(ds_native_sdk_nonlinux_host_check PRIVATE cxx_std_23)
+target_compile_definitions(ds_native_sdk_nonlinux_host_check PRIVATE
+    DS_NATIVE_SDK_HOST_ENABLED=1 DS_NATIVE_SDK_FORCE_NONLINUX=1)
+target_include_directories(ds_native_sdk_nonlinux_host_check PRIVATE
+    "${DS_DST_SDK_OUTPUT}"
+    "${DS_INJECTOR_HOST_OUTPUT}"
+    "${CMAKE_SOURCE_DIR}/sdk"
+    ${DS_SDK_PROVIDER_CONTRACT_DIRS}
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/framework/include"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/elf"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/gum"
+    "${PROJECT_SOURCE_DIR}/3rd/frida-gum/linux64/include")
+add_dependencies(ds_native_sdk_nonlinux_host_check
+    DstSDK ds_injector_host_contract ds_sdk_provider_contracts)
+
+ds_add_test(offline_plugins native_sdk_nonlinux_host_compile
+    COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --config $<CONFIG>
+        --target ds_native_sdk_nonlinux_host_check)
+set_tests_properties(native_sdk_nonlinux_host_compile PROPERTIES LABELS "plugin")

@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
 #  include <dlfcn.h>
 #  include <elf.h>
 #  include <link.h>
@@ -27,7 +27,7 @@ namespace ds::plugin {
 
 namespace {
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
 
 constexpr std::size_t kPage = 4096;
 constexpr std::size_t kFirstSyntheticTlsModule = 0x40000000ull;
@@ -35,6 +35,11 @@ constexpr std::size_t kFirstSyntheticTlsModule = 0x40000000ull;
 std::size_t align_up(std::size_t value, std::size_t alignment) {
     if (alignment == 0) alignment = 1;
     return (value + alignment - 1) & ~(alignment - 1);
+}
+
+std::size_t align_down(std::size_t value, std::size_t alignment) {
+    if (alignment == 0) alignment = 1;
+    return value & ~(alignment - 1);
 }
 
 bool checked_add(std::uintptr_t a, std::uintptr_t b, std::uintptr_t &out) {
@@ -160,6 +165,10 @@ std::map<std::size_t, TlsAllocation> &thread_tls_blocks() {
     return blocks;
 }
 
+void forget_thread_tls_module(std::size_t id) {
+    if (id) thread_tls_blocks().erase(id);
+}
+
 void *host_tls_get_addr(void *raw_index) {
     if (!raw_index) return nullptr;
     const auto &index = *static_cast<const TlsIndex *>(raw_index);
@@ -213,6 +222,7 @@ int collect_resident_tls(dl_phdr_info *info, std::size_t, void *opaque) {
 struct TlsRef {
     std::size_t modid = 0;
     std::size_t offset = 0;
+    std::size_t size = 0;
 };
 
 bool find_external_tls_ref(std::uintptr_t address, TlsRef &out, std::string &error) {
@@ -231,6 +241,7 @@ bool find_external_tls_ref(std::uintptr_t address, TlsRef &out, std::string &err
         if (address >= begin && address < end) {
             out.modid = module.modid;
             out.offset = static_cast<std::size_t>(address - begin);
+            out.size = module.size;
             return true;
         }
     }
@@ -311,6 +322,92 @@ const Section *find_section(const ElfSections &sections, std::string_view name) 
     return nullptr;
 }
 
+bool validate_eh_frame(const std::uint8_t *base, std::size_t address, std::size_t size,
+                       std::string &error) {
+    if (!size) return true;
+    if (address > std::numeric_limits<std::size_t>::max() - size) {
+        error = ".eh_frame range overflow";
+        return false;
+    }
+    const std::uint8_t *frame = base + address;
+    struct Record {
+        std::size_t offset = 0;
+        std::size_t body = 0;
+        std::size_t end = 0;
+        std::uint32_t cie_pointer = 0;
+    };
+    std::vector<Record> records;
+    std::size_t pos = 0;
+    bool terminated = false;
+    while (pos < size) {
+        if (size - pos < 4) {
+            error = "truncated .eh_frame length";
+            return false;
+        }
+        std::uint32_t length = 0;
+        std::memcpy(&length, frame + pos, sizeof(length));
+        if (length == 0) {
+            terminated = true;
+            for (std::size_t rest = pos + 4; rest < size; ++rest) {
+                if (frame[rest] != 0) {
+                    error = ".eh_frame has non-zero bytes after terminator";
+                    return false;
+                }
+            }
+            break;
+        }
+        std::size_t header = 4;
+        std::size_t body_length = length;
+        if (length == 0xffffffffu) {
+            if (size - pos < 12) {
+                error = "truncated .eh_frame extended length";
+                return false;
+            }
+            std::uint64_t extended = 0;
+            std::memcpy(&extended, frame + pos + 4, sizeof(extended));
+            if (extended > std::numeric_limits<std::size_t>::max() ||
+                extended > std::numeric_limits<std::size_t>::max() - 12) {
+                error = ".eh_frame extended length overflow";
+                return false;
+            }
+            if (extended > size - pos - 12) {
+                error = ".eh_frame record extends past section";
+                return false;
+            }
+            header = 12;
+            body_length = static_cast<std::size_t>(extended);
+        } else if (length > size - pos - 4) {
+            error = ".eh_frame record extends past section";
+            return false;
+        }
+        const std::size_t body = pos + header;
+        if (body_length < 4 || body_length > size - body) {
+            error = "truncated .eh_frame record";
+            return false;
+        }
+        Record record{pos, body, body + body_length, 0};
+        std::memcpy(&record.cie_pointer, frame + body, sizeof(record.cie_pointer));
+        records.push_back(record);
+        pos = record.end;
+    }
+    if (!terminated) {
+        error = "unterminated .eh_frame section";
+        return false;
+    }
+    std::map<std::size_t, bool> starts;
+    for (const auto &record : records) starts.emplace(record.offset, record.cie_pointer == 0);
+    for (const auto &record : records) {
+        if (record.cie_pointer == 0) continue;
+        if (record.cie_pointer > record.body ||
+            !starts.contains(record.body - record.cie_pointer) ||
+            !starts.at(record.body - record.cie_pointer)) {
+            error = ".eh_frame FDE CIE pointer is outside a CIE";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool register_eh_frame(LoadedNativeElf &elf, std::string &error) {
     if (elf.eh_frame_registered) return true;
     if (!elf.eh_frame) return true;
@@ -329,7 +426,13 @@ bool register_eh_frame(LoadedNativeElf &elf, std::string &error) {
 } // namespace
 
 void LoadedNativeElf::reset() {
-#if defined(__linux__)
+    if (mapped_base) {
+        for (auto it = finalizers.rbegin(); it != finalizers.rend(); ++it) {
+            if (*it) reinterpret_cast<void (*)()>(*it)();
+        }
+        if (fini) reinterpret_cast<void (*)()>(fini)();
+    }
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
     if (eh_frame_registered && eh_frame && mapped_base) {
         const auto api = frame_api();
         if (api.dereg) api.dereg(mapped_base + eh_frame);
@@ -337,12 +440,19 @@ void LoadedNativeElf::reset() {
 #endif
     eh_frame_registered = false;
     if (tls_modid) {
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
+        forget_thread_tls_module(tls_modid);
         unregister_tls_module(tls_modid);
+#endif
         tls_modid = 0;
     }
-#if defined(__linux__)
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
     if (mapped_base && mapped_size) munmap(mapped_base, mapped_size);
+    for (auto it = dependency_handles.rbegin(); it != dependency_handles.rend(); ++it) {
+        if (*it) dlclose(*it);
+    }
 #endif
+    dependency_handles.clear();
     mapped_base = nullptr;
     mapped_size = 0;
     eh_frame = 0;
@@ -351,6 +461,8 @@ void LoadedNativeElf::reset() {
     soname.clear();
     exports.clear();
     initializers.clear();
+    finalizers.clear();
+    fini = 0;
     segments.clear();
     relro_pages.clear();
 }
@@ -370,6 +482,9 @@ LoadedNativeElf &LoadedNativeElf::operator=(LoadedNativeElf &&other) noexcept {
     soname = std::move(other.soname);
     exports = std::move(other.exports);
     initializers = std::move(other.initializers);
+    finalizers = std::move(other.finalizers);
+    fini = other.fini;
+    dependency_handles = std::move(other.dependency_handles);
     segments = std::move(other.segments);
     relro_pages = std::move(other.relro_pages);
     mapped_base = other.mapped_base;
@@ -388,12 +503,15 @@ LoadedNativeElf &LoadedNativeElf::operator=(LoadedNativeElf &&other) noexcept {
     other.soname.clear();
     other.exports.clear();
     other.initializers.clear();
+    other.finalizers.clear();
+    other.fini = 0;
+    other.dependency_handles.clear();
     other.segments.clear();
     other.relro_pages.clear();
     return *this;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
 
 bool load_native_elf(std::string_view bytes,
                      const native_sdk::ContractSymbols &catalog,
@@ -557,6 +675,15 @@ bool load_native_elf(std::string_view bytes,
     }
     out.resident.base = base;
     out.resident.size = span;
+    const auto readable_range = [&](std::size_t offset, std::size_t width) {
+        return range_contains(out.resident.readable, offset, width);
+    };
+    if (!readable_range(static_cast<std::size_t>(dynamic->p_vaddr),
+                        static_cast<std::size_t>(dynamic->p_memsz))) {
+        error = "PT_DYNAMIC outside readable PT_LOAD segment";
+        out.reset();
+        return false;
+    }
 
     std::size_t tls_id = 0;
     if (tls_phdr) {
@@ -580,8 +707,9 @@ bool load_native_elf(std::string_view bytes,
     std::uintptr_t symtab_addr = 0, strtab_addr = 0, rela_addr = 0, jmprel_addr = 0;
     std::uintptr_t hash_addr = 0, hash_size = 0;
     std::uintptr_t init_addr = 0, init_array_addr = 0;
+    std::uintptr_t fini_addr = 0, fini_array_addr = 0;
     std::size_t rela_size = 0, jmprel_size = 0, strsz = 0;
-    std::size_t init_array_size = 0;
+    std::size_t init_array_size = 0, fini_array_size = 0;
     std::vector<std::uintptr_t> needed_offsets;
     const auto dynamic_begin = static_cast<std::size_t>(dynamic->p_vaddr);
     const auto dynamic_end = dynamic_begin + static_cast<std::size_t>(dynamic->p_memsz);
@@ -608,6 +736,9 @@ bool load_native_elf(std::string_view bytes,
             case DT_INIT: init_addr = dyn.d_un.d_ptr; break;
             case DT_INIT_ARRAY: init_array_addr = dyn.d_un.d_ptr; break;
             case DT_INIT_ARRAYSZ: init_array_size = static_cast<std::size_t>(dyn.d_un.d_val); break;
+            case DT_FINI: fini_addr = dyn.d_un.d_ptr; break;
+            case DT_FINI_ARRAY: fini_array_addr = dyn.d_un.d_ptr; break;
+            case DT_FINI_ARRAYSZ: fini_array_size = static_cast<std::size_t>(dyn.d_un.d_val); break;
             case DT_NEEDED: needed_offsets.push_back(static_cast<std::uintptr_t>(dyn.d_un.d_val)); break;
             default: break;
         }
@@ -618,8 +749,8 @@ bool load_native_elf(std::string_view bytes,
         return false;
     }
     if (!symtab_addr || !strtab_addr || strsz == 0 ||
-        strtab_addr >= span || strsz > span - strtab_addr) {
-        error = "invalid dynamic symbol/string table bounds";
+        !readable_range(static_cast<std::size_t>(strtab_addr), strsz)) {
+        error = "dynamic string table outside readable PT_LOAD segment";
         out.reset();
         return false;
     }
@@ -636,9 +767,9 @@ bool load_native_elf(std::string_view bytes,
         std::memcpy(&nchain, base + hash_addr + 4, sizeof(nchain));
         sym_count = nchain;
     }
-    if (!sym_count || symtab_addr >= span ||
-        sym_count > (span - symtab_addr) / sizeof(Elf64_Sym)) {
-        error = "dynamic symbol table out of bounds";
+    if (!sym_count || !readable_range(static_cast<std::size_t>(symtab_addr),
+                                      sym_count * sizeof(Elf64_Sym))) {
+        error = "dynamic symbol table outside readable PT_LOAD segment";
         out.reset();
         return false;
     }
@@ -686,7 +817,6 @@ bool load_native_elf(std::string_view bytes,
         };
         dl_iterate_phdr(collect, &resident);
     }
-    std::vector<void *> dependency_handles;
     for (auto offset : needed_offsets) {
         const char *name = strtab + offset;
         if (!name[0]) continue;
@@ -698,7 +828,7 @@ bool load_native_elf(std::string_view bytes,
             }
         }
         if (!handle) handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-        if (handle) dependency_handles.push_back(handle);
+        if (handle) out.dependency_handles.push_back(handle);
     }
     const auto resolve_external = [&](const char *name) -> std::uintptr_t {
         if (!name || !name[0]) return 0;
@@ -708,7 +838,7 @@ bool load_native_elf(std::string_view bytes,
         if (void *address = dlsym(RTLD_DEFAULT, name)) {
             return reinterpret_cast<std::uintptr_t>(address);
         }
-        for (void *handle : dependency_handles) {
+        for (void *handle : out.dependency_handles) {
             if (void *address = dlsym(handle, name)) {
                 return reinterpret_cast<std::uintptr_t>(address);
             }
@@ -725,20 +855,20 @@ bool load_native_elf(std::string_view bytes,
         return find_external_tls_ref(address, ref, error);
     };
 
-    if (rela_addr && (rela_addr >= span || rela_size > span - rela_addr ||
-                      rela_size % sizeof(Elf64_Rela) != 0)) {
-        error = "invalid DT_RELA bounds";
+    if (rela_addr && (rela_size % sizeof(Elf64_Rela) != 0 ||
+                      !readable_range(static_cast<std::size_t>(rela_addr), rela_size))) {
+        error = "invalid DT_RELA bounds or unreadable table";
         out.reset();
         return false;
     }
-    if (jmprel_addr && (jmprel_addr >= span || jmprel_size > span - jmprel_addr ||
-                        jmprel_size % sizeof(Elf64_Rela) != 0)) {
-        error = "invalid DT_JMPREL bounds";
+    if (jmprel_addr && (jmprel_size % sizeof(Elf64_Rela) != 0 ||
+                        !readable_range(static_cast<std::size_t>(jmprel_addr), jmprel_size))) {
+        error = "invalid DT_JMPREL bounds or unreadable table";
         out.reset();
         return false;
     }
-    if (hash_addr && hash_size && (hash_addr >= span || hash_size > span - hash_addr)) {
-        error = "invalid DT_HASH bounds";
+    if (hash_addr && !readable_range(static_cast<std::size_t>(hash_addr), 8)) {
+        error = "DT_HASH outside readable PT_LOAD segment";
         out.reset();
         return false;
     }
@@ -747,9 +877,20 @@ bool load_native_elf(std::string_view bytes,
         out.reset();
         return false;
     }
-    if (init_array_addr && (init_array_addr >= span || init_array_size > span - init_array_addr ||
-                            init_array_size % sizeof(std::uintptr_t) != 0)) {
-        error = "invalid DT_INIT_ARRAY bounds";
+    if (init_array_addr && (init_array_size % sizeof(std::uintptr_t) != 0 ||
+                            !readable_range(static_cast<std::size_t>(init_array_addr), init_array_size))) {
+        error = "invalid DT_INIT_ARRAY bounds or unreadable table";
+        out.reset();
+        return false;
+    }
+    if (fini_addr && !executable_symbol(fini_addr)) {
+        error = "DT_FINI outside executable segment";
+        out.reset();
+        return false;
+    }
+    if (fini_array_addr && (fini_array_size % sizeof(std::uintptr_t) != 0 ||
+                            !readable_range(static_cast<std::size_t>(fini_array_addr), fini_array_size))) {
+        error = "invalid DT_FINI_ARRAY bounds or unreadable table";
         out.reset();
         return false;
     }
@@ -757,8 +898,8 @@ bool load_native_elf(std::string_view bytes,
     std::set<std::size_t> applied;
     auto apply_rela_table = [&](std::uintptr_t table, std::size_t size) -> bool {
         if (!table || size == 0) return true;
-        if (table >= span || size > span - table || size % sizeof(Elf64_Rela) != 0) {
-            error = "invalid ELF RELA table bounds";
+        if (size % sizeof(Elf64_Rela) != 0 || !readable_range(table, size)) {
+            error = "invalid or unreadable ELF RELA table";
             return false;
         }
         const std::size_t count = size / sizeof(Elf64_Rela);
@@ -876,6 +1017,8 @@ bool load_native_elf(std::string_view bytes,
                 }
                 case R_X86_64_DTPOFF64: {
                     std::size_t offset = 0;
+                    std::size_t target_size = 0;
+                    std::size_t symbol_size = 0;
                     if (undefined) {
                         if (!name) {
                             error = "DTPOFF64 undefined symbol has no name";
@@ -884,38 +1027,47 @@ bool load_native_elf(std::string_view bytes,
                         TlsRef ref;
                         if (!external_tls_ref(name, ref)) return false;
                         offset = ref.offset;
+                        target_size = ref.size;
+                        symbol_size = static_cast<std::size_t>(symbol.st_size);
                     } else if (sym_index == 0) {
+                        if (!tls_id) {
+                            error = "DTPOFF64 local relocation without module PT_TLS";
+                            return false;
+                        }
                         offset = 0;
+                        target_size = tls_phdr ? static_cast<std::size_t>(tls_phdr->p_memsz) : 0;
                     } else {
                         if (ELF64_ST_TYPE(symbol.st_info) != STT_TLS) {
                             error = "DTPOFF64 defined symbol is not TLS";
                             return false;
                         }
+                        if (!tls_id || !tls_phdr) {
+                            error = "DTPOFF64 references module without PT_TLS";
+                            return false;
+                        }
                         offset = static_cast<std::size_t>(symbol.st_value);
+                        target_size = static_cast<std::size_t>(tls_phdr->p_memsz);
+                        symbol_size = static_cast<std::size_t>(symbol.st_size);
                     }
-                    const std::uint64_t value = static_cast<std::uint64_t>(offset) +
-                                                static_cast<std::uint64_t>(rela.r_addend);
+                    if (!target_size || offset > target_size ||
+                        rela.r_addend > static_cast<Elf64_Sxword>(target_size) ||
+                        rela.r_addend < -static_cast<Elf64_Sxword>(offset)) {
+                        error = "DTPOFF64 TLS offset outside target TLS block";
+                        return false;
+                    }
+                    const auto signed_value = static_cast<std::int64_t>(offset) + rela.r_addend;
+                    if (signed_value < 0 || static_cast<std::uint64_t>(signed_value) >= target_size ||
+                        (symbol_size && symbol_size > target_size - static_cast<std::size_t>(signed_value))) {
+                        error = "DTPOFF64 TLS offset outside target TLS block";
+                        return false;
+                    }
+                    const std::uint64_t value = static_cast<std::uint64_t>(signed_value);
                     std::memcpy(location, &value, sizeof(value));
                     break;
                 }
                 case R_X86_64_TPOFF64: {
-                    if (!undefined) {
-                        error = "TPOFF64 for module-local TLS requires static TLS allocation";
-                        return false;
-                    }
-                    if (!name) {
-                        error = "TPOFF64 undefined symbol has no name";
-                        return false;
-                    }
-                    const auto address = resolve_external(name);
-                    if (!address) {
-                        error = std::string("unresolved external TLS symbol: ") + name;
-                        return false;
-                    }
-                    const auto tp = reinterpret_cast<std::uintptr_t>(__builtin_thread_pointer());
-                    const auto value = static_cast<std::int64_t>(address - tp) + rela.r_addend;
-                    std::memcpy(location, &value, sizeof(value));
-                    break;
+                    error = "TPOFF64 external/static TLS is unsupported";
+                    return false;
                 }
                 default:
                     error = "unsupported ELF relocation type " + std::to_string(type);
@@ -1000,9 +1152,29 @@ bool load_native_elf(std::string_view bytes,
             out.initializers.push_back(entry);
         }
     }
+    std::vector<std::uintptr_t> finalizers;
+    if (fini_array_addr && fini_array_size) {
+        const auto *array = reinterpret_cast<const std::uintptr_t *>(base + fini_array_addr);
+        for (std::size_t i = 0; i < fini_array_size / sizeof(std::uintptr_t); ++i) {
+            const auto entry = array[i];
+            if (!entry || entry == static_cast<std::uintptr_t>(-1)) continue;
+            if (entry < reinterpret_cast<std::uintptr_t>(base) ||
+                entry - reinterpret_cast<std::uintptr_t>(base) >= span ||
+                !executable_symbol(entry - reinterpret_cast<std::uintptr_t>(base))) {
+                error = "fini_array entry outside executable segment";
+                out.reset();
+                return false;
+            }
+            finalizers.push_back(entry);
+        }
+    }
     if (const auto *eh = find_section(sections, ".eh_frame")) {
-        if (eh->address >= span || eh->size > span - eh->address) {
-            error = ".eh_frame outside mapped image";
+        if (!readable_range(eh->address, eh->size)) {
+            error = ".eh_frame outside readable PT_LOAD segment";
+            out.reset();
+            return false;
+        }
+        if (!validate_eh_frame(base, eh->address, eh->size, error)) {
             out.reset();
             return false;
         }
@@ -1012,10 +1184,12 @@ bool load_native_elf(std::string_view bytes,
         const auto begin = static_cast<std::size_t>(relro_phdr->p_vaddr);
         const auto end = static_cast<std::size_t>(relro_phdr->p_vaddr + relro_phdr->p_memsz);
         out.resident.relro.push_back({begin, end});
-        out.relro_pages.push_back({
-            static_cast<std::size_t>(begin & ~(kPage - 1)),
-            static_cast<std::size_t>(align_up(end, kPage))});
+        const auto page_begin = align_down(begin, kPage);
+        const auto page_end = align_down(end, kPage);
+        if (page_begin < page_end) out.relro_pages.push_back({page_begin, page_end});
     }
+    out.finalizers = std::move(finalizers);
+    out.fini = fini_addr ? reinterpret_cast<std::uintptr_t>(base) + fini_addr : 0;
     out.soname.clear();
     out.mapped_base = base;
     out.mapped_size = span;

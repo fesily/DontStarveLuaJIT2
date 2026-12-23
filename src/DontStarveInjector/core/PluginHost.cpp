@@ -150,12 +150,11 @@ bool PluginHost::publish_native_module_service(const std::string &module_id, con
     const bool expose = std::ranges::find(manifest.provides_lua_services, name) !=
                         manifest.provides_lua_services.end();
     if (expose && types[0] != GiType::LuaCFunction && !invoke) return false;
-    if (!ds::plugin::register_service(name, types, count, fn)) return false;
-    if (expose && !register_game_injector_export(name, types, count, fn, invoke)) {
-        ds::plugin::unregister_service(name);
-        return false;
-    }
-    return true;
+    std::vector<NativeModuleServicePublication> publications{
+        {name, types, count, fn, invoke}};
+    std::vector<std::string> lua_exports;
+    if (expose) lua_exports.emplace_back(name);
+    return ds::plugin::commit_native_module_publications(publications, lua_exports);
 }
 
 bool PluginHost::publish_native_module_services(
@@ -167,38 +166,19 @@ bool PluginHost::publish_native_module_services(
     std::set<std::string> declared(manifest.provides_services.begin(),
                                    manifest.provides_services.end());
     std::set<std::string> seen;
+    std::vector<std::string> lua_exports;
     for (const auto &pub : publications) {
         if (!pub.name || !pub.name[0] || !pub.types || pub.count < 1 ||
             pub.count > kGiMaxTypes || !pub.fn) return false;
         if (!seen.emplace(pub.name).second) return false;
         if (!declared.contains(pub.name)) return false;
-        if (ds::plugin::lookup_service(pub.name)) return false;
         const bool expose = std::ranges::find(manifest.provides_lua_services, pub.name) !=
                             manifest.provides_lua_services.end();
         if (expose && pub.types[0] != GiType::LuaCFunction && !pub.invoke) return false;
-        if (expose && game_injector_export_exists(pub.name)) return false;
+        if (expose) lua_exports.emplace_back(pub.name);
     }
     if (seen != declared) return false;
-    std::vector<std::string> committed;
-    std::vector<std::string> exported;
-    for (const auto &pub : publications) {
-        if (!ds::plugin::register_service(pub.name, pub.types, pub.count, pub.fn)) {
-            for (const auto &name : exported) unregister_game_injector_export(name.c_str());
-            for (const auto &name : committed) ds::plugin::unregister_service(name);
-            return false;
-        }
-        committed.emplace_back(pub.name);
-        const bool expose = std::ranges::find(manifest.provides_lua_services, pub.name) !=
-                            manifest.provides_lua_services.end();
-        if (expose && !register_game_injector_export(pub.name, pub.types, pub.count, pub.fn,
-                                                     pub.invoke)) {
-            for (const auto &name : exported) unregister_game_injector_export(name.c_str());
-            for (const auto &name : committed) ds::plugin::unregister_service(name);
-            return false;
-        }
-        if (expose) exported.emplace_back(pub.name);
-    }
-    return true;
+    return ds::plugin::commit_native_module_publications(publications, lua_exports);
 }
 
 std::map<std::string, const ConfigView *> PluginHost::native_sdk_module_configs() const {

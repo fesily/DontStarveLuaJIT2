@@ -59,6 +59,10 @@ public:
         return nullptr;
 #endif
     }
+    bool IsHookedVtable(const void *currentVtable) const override {
+        const auto *original = OriginalNetworkVtable();
+        return original && currentVtable && currentVtable != original;
+    }
     void *Replica3Subobject(void *component) const override {
 #ifdef _WIN32
         if (!component) return nullptr;
@@ -116,8 +120,12 @@ public:
     void *SerializeParametersFromContext(const void *cpu_context) const override {
 #ifdef _WIN32
         if (!cpu_context) return nullptr;
-        auto *context = const_cast<GumCpuContext *>(static_cast<const GumCpuContext *>(cpu_context));
-        return gum_cpu_context_get_nth_argument(context, 0);
+        const auto *context = static_cast<const GumCpuContext *>(cpu_context);
+        // The configured anchor C7 87 34 01 00 00 03 00 00 00 is an in-function
+        // probe writing SerializeParameters + 0x134 through RDI. At this probe
+        // RDI holds SerializeParameters* and RSI holds Replica3*; the Windows
+        // entry-argument helpers would read unrelated RCX/RDX values.
+        return reinterpret_cast<void *>(context->rdi);
 #else
         (void)cpu_context;
         return nullptr;
@@ -126,8 +134,8 @@ public:
     void *Replica3FromSerializeContext(const void *cpu_context) const override {
 #ifdef _WIN32
         if (!cpu_context) return nullptr;
-        auto *context = const_cast<GumCpuContext *>(static_cast<const GumCpuContext *>(cpu_context));
-        return gum_cpu_context_get_nth_argument(context, 1);
+        const auto *context = static_cast<const GumCpuContext *>(cpu_context);
+        return reinterpret_cast<void *>(context->rsi);
 #else
         (void)cpu_context;
         return nullptr;

@@ -31,10 +31,12 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
 #  include "NativeElfLoader.hpp"
 #  include <frida-gum.h>
 #  include "GumElf.hpp"
@@ -43,8 +45,18 @@
 #  include <elf.h>
 #  include <sys/mman.h>
 #else
+#  include "GumImage.hpp"
 #  include "GumImports.hpp"
 #  include "ModuleDescriptor.hpp"
+#  include "ModuleLoader.hpp"
+#  include <frida-gum.h>
+#  if defined(__linux__)
+#    include <elf.h>
+#  endif
+#  if !defined(_WIN32)
+#    include <sys/mman.h>
+#    include <unistd.h>
+#  endif
 #  if defined(_WIN32)
 #    ifndef NOMINMAX
 #      define NOMINMAX
@@ -111,6 +123,7 @@ struct ModuleHostService final : InjectorHost::IInjectorHost {
         ds_plugin_invoke_fn invoke = nullptr;
     };
     std::vector<PendingService> pending;
+    std::vector<std::string> committed_services;
     bool fatal_partial = false;
 
     void *GetService(const char *name, const void *types, unsigned int count) override {
@@ -154,6 +167,8 @@ struct ModuleHostService final : InjectorHost::IInjectorHost {
         bool ok = false;
         if (callbacks.commit_module_services) {
             ok = callbacks.commit_module_services(module_id, publications);
+        } else if (!callbacks.publish_module_service && !callbacks.publish_service) {
+            ok = ds::plugin::commit_native_module_publications(publications, {});
         } else {
             ok = true;
             for (const auto &entry : pending) {
@@ -162,7 +177,7 @@ struct ModuleHostService final : InjectorHost::IInjectorHost {
                     accepted = callbacks.publish_module_service(module_id, entry.name.c_str(),
                                                                  entry.types.data(), entry.count,
                                                                  entry.fn, entry.invoke);
-                else if (callbacks.publish_service)
+                else
                     accepted = callbacks.publish_service(entry.name.c_str(), entry.types.data(),
                                                           entry.count, entry.fn, entry.invoke);
                 if (!accepted) {
@@ -174,10 +189,21 @@ struct ModuleHostService final : InjectorHost::IInjectorHost {
                 for (const auto &entry : pending) ds::plugin::unregister_service(entry.name);
             }
         }
+        if (ok) {
+            committed_services.clear();
+            for (const auto &entry : pending) committed_services.push_back(entry.name);
+        }
         pending.clear();
         return ok;
     }
     void discard_pending() { pending.clear(); }
+    void revoke_committed() {
+        for (const auto &name : committed_services) {
+            ds::plugin::unregister_service(name);
+            ds::plugin::unregister_game_injector_export(name.c_str());
+        }
+        committed_services.clear();
+    }
     void SetError(const char *detail) override {
         last_error = detail ? detail : "";
         Log(4, last_error.c_str());
@@ -211,6 +237,16 @@ private:
 };
 
 thread_local ModuleHostService *g_active_host_service = nullptr;
+
+[[noreturn]] void fatal_partial_exit(ModuleHostService *service) {
+    const auto detail = service->last_partial.empty()
+                            ? std::string("module requested fatal partial status")
+                            : service->last_partial;
+    std::fprintf(stderr, "[native-sdk] fatal partial initialization: %s: %s\n",
+                 service->module_id.c_str(), detail.c_str());
+    std::fflush(stderr);
+    std::exit(EXIT_FAILURE);
+}
 } // namespace
 
 } // namespace ds::plugin
@@ -223,7 +259,7 @@ IInjectorHost *GetInjectorHost() {
 
 namespace ds::plugin {
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
 
 namespace {
 
@@ -470,6 +506,8 @@ struct NativeModuleHost::Impl {
     bool started = false;
     bool shut_down = false;
     std::thread::id startup_thread{};
+    std::vector<std::string> mapped_order;
+    std::vector<std::string> started_ids;
 
     Impl() {
         catalog.add("DstSDK", DST_SDK_CONTRACT_DIGEST, native_sdk::generated::symbols());
@@ -702,6 +740,8 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
     impl.loaded.clear();
     impl.module_paths.clear();
     impl.services.clear();
+    impl.mapped_order.clear();
+    impl.started_ids.clear();
     impl.started = false;
     impl.shut_down = false;
 
@@ -819,6 +859,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
             throw std::runtime_error("native ELF load failed (" + error + "): " + ds::util::path_to_utf8(image.path));
         impl.module_paths[image.id] = image.path;
         impl.loaded.emplace(image.id, std::move(loaded));
+        impl.mapped_order.push_back(image.id);
     };
     config.backend.link = [this](const native_sdk::host::ApprovedModule &module)
         -> native_sdk::host::ModuleEntrypoints {
@@ -839,43 +880,43 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
         const auto &links = module.links();
         native_sdk::ModuleLinks native_links{image.id, {}};
         native_sdk::elf::ImportSlots native_slots;
+        std::map<std::size_t, std::uintptr_t> writes;
+        std::set<std::size_t> all_slots;
+        auto bindable = loaded.resident;
+        auto trim_relro = [&](std::size_t offset) {
+            const auto slot_end = offset + sizeof(std::uintptr_t);
+            std::vector<native_sdk::host::ImageRange> trimmed;
+            for (const auto range : bindable.relro) {
+                if (slot_end <= range.begin || offset >= range.end) {
+                    trimmed.push_back(range);
+                    continue;
+                }
+                if (range.begin < offset) trimmed.push_back({range.begin, offset});
+                if (slot_end < range.end) trimmed.push_back({slot_end, range.end});
+            }
+            bindable.relro = std::move(trimmed);
+        };
         for (const auto &[name, edge] : links.imports) {
             const auto slot_it = stored_image.slots.find(name);
             if (slot_it == stored_image.slots.end() || slot_it->second.empty())
                 throw std::runtime_error("missing native SDK relocation slot: " + name);
+            for (const auto offset : slot_it->second) {
+                if (!all_slots.insert(offset).second)
+                    throw std::runtime_error("duplicate SDK import slot: " + name);
+                trim_relro(offset);
+            }
             if (std::holds_alternative<native_sdk::NativeTarget>(edge.target) ||
                 std::holds_alternative<native_sdk::FieldTarget>(edge.target)) {
                 native_links.imports.emplace(name, edge);
                 native_slots.emplace(name, slot_it->second);
             }
         }
-        if (!native_links.imports.empty()) {
-            // GNU_RELRO commonly covers .got, which contains the GLOB_DAT slots
-            // used by SDK function-address imports. The system loader resolves
-            // these slots before locking RELRO; allow only the exact SDK slots
-            // during binding, then apply the complete RELRO protection below.
-            auto bindable = loaded.resident;
-            for (const auto &[name, offsets] : native_slots) {
-                (void)name;
-                for (const auto offset : offsets) {
-                    std::vector<native_sdk::host::ImageRange> trimmed;
-                    for (const auto range : bindable.relro) {
-                        const auto slot_end = offset + sizeof(std::uintptr_t);
-                        if (slot_end <= range.begin || offset >= range.end) {
-                            trimmed.push_back(range);
-                            continue;
-                        }
-                        if (range.begin < offset) trimmed.push_back({range.begin, offset});
-                        if (slot_end < range.end) trimmed.push_back({slot_end, range.end});
-                    }
-                    bindable.relro = std::move(trimmed);
-                }
-            }
-            native_sdk::elf::bind_native(native_sdk::ModuleArch::X64, native_links, native_slots,
-                                         bindable, impl.game_resident);
-        }
-        std::map<std::size_t, std::uintptr_t> writes;
         for (const auto &[name, edge] : links.imports) {
+            const auto slot_it = stored_image.slots.find(name);
+            for (const auto offset : slot_it->second) {
+                if (!slot_offset_valid(bindable, offset))
+                    throw std::runtime_error("invalid or protected SDK import slot: " + name);
+            }
             if (std::holds_alternative<native_sdk::NativeTarget>(edge.target) ||
                 std::holds_alternative<native_sdk::FieldTarget>(edge.target))
                 continue;
@@ -903,15 +944,14 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
             } else {
                 throw std::runtime_error("unsupported SDK binding target: " + name);
             }
-            const auto slot_it = stored_image.slots.find(name);
-            if (slot_it == stored_image.slots.end() || slot_it->second.empty())
-                throw std::runtime_error("missing SDK import slot: " + name);
             for (const auto offset : slot_it->second) {
-                if (!slot_offset_valid(loaded.resident, offset))
-                    throw std::runtime_error("invalid or protected SDK import slot: " + name);
                 if (!writes.emplace(offset, target).second)
                     throw std::runtime_error("duplicate SDK import slot: " + name);
             }
+        }
+        if (!native_links.imports.empty()) {
+            native_sdk::elf::bind_native(native_sdk::ModuleArch::X64, native_links, native_slots,
+                                         bindable, impl.game_resident);
         }
         for (const auto &[offset, target] : writes) {
             std::memcpy(loaded.resident.base + offset, &target, sizeof(target));
@@ -932,8 +972,10 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
         auto *service = impl.service_for(image.id);
         const auto initialize = reinterpret_cast<bool (*)()>(init_it->second);
         const auto shutdown_fn = reinterpret_cast<void (*)()>(shutdown_it->second);
+        const std::string module_id = image.id;
+        auto *host_impl = impl_.get();
         return {
-            [initialize, service]() -> bool {
+            [initialize, service, module_id, host_impl]() -> bool {
                 ModuleHostService *previous = g_active_host_service;
                 g_active_host_service = service;
                 service->pending.clear();
@@ -942,23 +984,16 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
                 try {
                     ok = initialize();
                 } catch (...) {
+                    if (service->fatal_partial) fatal_partial_exit(service);
                     service->discard_pending();
                     g_active_host_service = previous;
                     throw;
                 }
-                if (service->fatal_partial) {
-                    const auto detail = service->last_partial.empty()
-                                            ? std::string("module requested fatal partial status")
-                                            : service->last_partial;
-                    std::fprintf(stderr, "[native-sdk] fatal partial initialization: %s: %s\n",
-                                 service->module_id.c_str(), detail.c_str());
-                    std::fflush(stderr);
-                    g_active_host_service = previous;
-                    std::exit(EXIT_FAILURE);
-                }
+                if (service->fatal_partial) fatal_partial_exit(service);
                 if (ok) ok = service->commit_pending();
                 else service->discard_pending();
                 g_active_host_service = previous;
+                if (ok) host_impl->started_ids.push_back(module_id);
                 return ok;
             },
             [shutdown_fn, service]() {
@@ -967,10 +1002,12 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
                 try {
                     shutdown_fn();
                 } catch (...) {
+                    service->revoke_committed();
                     g_active_host_service = previous;
                     throw;
                 }
                 service->discard_pending();
+                service->revoke_committed();
                 g_active_host_service = previous;
             },
         };
@@ -1005,8 +1042,6 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
         result.rejected.emplace(ds::util::path_to_utf8(path), issue);
     for (const auto &[id, issue] : impl.runtime->excluded())
         result.excluded.emplace(id, issue.detail);
-    for (const auto &module : impl.runtime->plan().links().modules)
-        result.loaded_order.push_back(module.consumer);
     for (const auto &[key, request] : impl.runtime->plan().requests())
         result.requested_services.push_back(key.contract + ":" + key.type);
     impl.started = impl.runtime->start();
@@ -1030,6 +1065,12 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
         for (const auto &[id, issue] : impl.runtime->excluded())
             result.excluded.emplace(id, issue.detail);
     }
+    const std::set<std::string> started_ids(impl.started_ids.begin(), impl.started_ids.end());
+    const auto &link_only = impl.runtime->plan().link_only();
+    for (const auto &id : impl.mapped_order) {
+        if (started_ids.contains(id) || link_only.contains(id))
+            result.loaded_order.push_back(id);
+    }
     for (const auto &id : result.loaded_order) {
         std::fprintf(stderr, "[native-sdk] loaded module: %s\n", id.c_str());
     }
@@ -1042,6 +1083,7 @@ bool NativeModuleHost::shutdown() {
     if (!impl.runtime) return false;
     if (impl.shut_down) return true;
     bool ok = false;
+    const auto started = impl.started_ids;
     if (impl.startup_thread == std::this_thread::get_id()) {
         try {
             ok = impl.runtime->shutdown();
@@ -1049,12 +1091,10 @@ bool NativeModuleHost::shutdown() {
             ok = false;
         }
     } else {
-        // ModuleRuntime's session owns a thread_local active-session token.
-        // A process-exit destructor can run on another thread, so stop the
-        // already-loaded lifecycle entrypoints directly in reverse order.
-        const auto &order = impl.runtime->plan().startup_order();
+        std::fprintf(stderr, "[native-sdk] warning: cross-thread shutdown; closing actual Running modules only\n");
+        std::fflush(stderr);
         ok = true;
-        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        for (auto it = started.rbegin(); it != started.rend(); ++it) {
             const auto loaded = impl.loaded.find(*it);
             if (loaded == impl.loaded.end()) continue;
             const auto shutdown = loaded->second.exports.find("NativeModuleShutdown");
@@ -1067,9 +1107,15 @@ bool NativeModuleHost::shutdown() {
             } catch (...) {
                 ok = false;
             }
+            service->revoke_committed();
             g_active_host_service = previous;
         }
     }
+    for (const auto &id : started) {
+        if (auto it = impl.services.find(id); it != impl.services.end())
+            it->second->revoke_committed();
+    }
+    impl.started_ids.clear();
     impl.shut_down = true;
     impl.started = false;
     impl.services.clear();
@@ -1124,79 +1170,517 @@ native_sdk::ModuleArch native_module_arch() {
 #endif
 }
 
-void *system_load_module(const std::filesystem::path &path, std::string &error) {
+std::string make_synthetic_descriptor(const std::string &id, const std::string &version,
+                                      const std::string &contract_id, const std::string &digest) {
+    constexpr std::size_t header = 112, record = 128;
+    std::string descriptor(header + record, '\0');
+    static const unsigned char magic[11] = {'N', 'A', 'T', 'S', 'D', 'K', 6, 112, 128, 1, 0};
+    std::memcpy(descriptor.data(), magic, sizeof(magic));
 #if defined(_WIN32)
-    const UINT previous = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX |
-                                       SEM_NOGPFAULTERRORBOX);
-    SetLastError(0);
-    HMODULE handle = LoadLibraryExW(path.wstring().c_str(), nullptr,
-                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
-                                        LOAD_LIBRARY_SEARCH_USER_DIRS);
-    if (!handle) {
-        SetLastError(0);
-        handle = LoadLibraryW(path.wstring().c_str());
-    }
-    if (!handle) {
-        error = "load_failed(err=" + std::to_string(GetLastError()) + ")";
-        return nullptr;
-    }
-    SetErrorMode(previous);
-    return reinterpret_cast<void *>(handle);
+    descriptor[11] = 1;
+    descriptor[13] = 1;
+#elif defined(__APPLE__)
+    descriptor[11] = 3;
+    descriptor[13] = 2;
 #else
-    void *handle = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    descriptor[11] = 2;
+    descriptor[13] = 2;
+#endif
+    descriptor[12] = native_module_arch() == native_sdk::ModuleArch::Arm64 ? 2 : 1;
+    descriptor[15] = 1;
+    const auto put = [&](std::size_t offset, std::size_t capacity, std::string_view text) {
+        const auto count = std::min(text.size(), capacity);
+        std::memcpy(descriptor.data() + offset, text.data(), count);
+    };
+    put(16, 64, id);
+    put(80, 32, version);
+    put(header, 64, contract_id);
+    put(header + 64, 64, digest);
+    return descriptor;
+}
+
+std::string read_file_bytes(const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("cannot read " + ds::util::path_to_utf8(path));
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+bool build_native_image(const NativeGameImage &game, native_sdk::PluginFormat format,
+                        native_sdk::host::NativeImage &image, std::string &error) {
+    if (!game.base || !game.size) {
+        error = "native SDK host requires a game image base and size";
+        return false;
+    }
+    image.bytes = native_sdk::Image(game.base, game.size);
+    if (format == native_sdk::PluginFormat::Elf) {
+#if defined(__linux__)
+        const std::string bytes = read_file_bytes(game.path);
+        if (bytes.size() < sizeof(Elf64_Ehdr)) {
+            error = "truncated game ELF";
+            return false;
+        }
+        Elf64_Ehdr eh{};
+        std::memcpy(&eh, bytes.data(), sizeof(eh));
+        if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+            eh.e_phentsize != sizeof(Elf64_Phdr) ||
+            eh.e_phoff + static_cast<std::uint64_t>(eh.e_phnum) * sizeof(Elf64_Phdr) > bytes.size()) {
+            error = "invalid game ELF program headers";
+            return false;
+        }
+        for (std::uint16_t i = 0; i < eh.e_phnum; ++i) {
+            Elf64_Phdr ph{};
+            std::memcpy(&ph, bytes.data() + eh.e_phoff + i * sizeof(Elf64_Phdr), sizeof(ph));
+            if (ph.p_type != PT_LOAD || !ph.p_memsz) continue;
+            const auto end = static_cast<std::size_t>(ph.p_vaddr + ph.p_memsz);
+            if (end > game.size) continue;
+            const native_sdk::host::ImageRange range{static_cast<std::size_t>(ph.p_vaddr), end};
+            if (ph.p_flags & PF_R) image.readable.push_back(range);
+            if (ph.p_flags & PF_X) image.executable.push_back(range);
+        }
+#else
+        error = "ELF game image is unsupported on this platform";
+        return false;
+#endif
+    } else if (format == native_sdk::PluginFormat::Pe) {
+#if defined(_WIN32)
+        const std::string bytes = read_file_bytes(game.path);
+        if (bytes.size() < sizeof(IMAGE_DOS_HEADER)) {
+            error = "truncated game PE";
+            return false;
+        }
+        IMAGE_DOS_HEADER dos{};
+        std::memcpy(&dos, bytes.data(), sizeof(dos));
+        if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+            static_cast<std::size_t>(dos.e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > bytes.size()) {
+            error = "invalid game PE header";
+            return false;
+        }
+        IMAGE_NT_HEADERS64 nt{};
+        std::memcpy(&nt, bytes.data() + dos.e_lfanew, sizeof(nt));
+        if (nt.Signature != IMAGE_NT_SIGNATURE) {
+            error = "invalid game PE signature";
+            return false;
+        }
+        for (std::size_t i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+            const auto *sec = IMAGE_FIRST_SECTION(&nt) + i;
+            const auto begin = static_cast<std::size_t>(sec->VirtualAddress);
+            const auto size = static_cast<std::size_t>(sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData);
+            if (!size || begin >= game.size || size > game.size - begin) continue;
+            const native_sdk::host::ImageRange range{begin, begin + size};
+            if (sec->Characteristics & IMAGE_SCN_MEM_READ) image.readable.push_back(range);
+            if (sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) image.executable.push_back(range);
+        }
+#else
+        error = "PE game image is unsupported on this host";
+        return false;
+#endif
+    } else {
+#if defined(__APPLE__)
+        const auto file = game.path.c_str();
+        GError *gum_error = nullptr;
+        auto *module = gum_macho_module_new_from_file(file, GUM_NATIVE_CPU, gum_query_ptrauth_support(),
+                                                      GUM_MACHO_MODULE_FLAGS_NONE, &gum_error);
+        if (!module) {
+            error = gum_error ? gum_error->message : "cannot inspect game Mach-O";
+            if (gum_error) g_error_free(gum_error);
+            return false;
+        }
+        gum_macho_module_enumerate_sections(module, [](const GumMachoSectionDetails *details, gpointer data) -> gboolean {
+            auto &out = *static_cast<native_sdk::host::NativeImage *>(data);
+            const auto addr = static_cast<std::size_t>(details->vm_address);
+            if (addr >= out.bytes.size() || details->size > out.bytes.size() - addr) return TRUE;
+            const native_sdk::host::ImageRange range{addr, addr + static_cast<std::size_t>(details->size)};
+            if (details->protection & 1) out.readable.push_back(range);
+            if (details->protection & 4) out.executable.push_back(range);
+            return TRUE;
+        }, &image);
+        g_object_unref(module);
+#else
+        error = "Mach-O game image is unsupported on this host";
+        return false;
+#endif
+    }
+    if (image.readable.empty() || image.executable.empty()) {
+        error = "game image has no readable/executable ranges";
+        return false;
+    }
+    image.callbacks.filters["VerifyReleaseString"] = [](native_sdk::Image img, native_sdk::Candidate candidate) -> bool {
+        if (candidate.current + 7 > img.size()) return false;
+        const auto *bytes = img.data() + candidate.current;
+        if (!((bytes[0] == 0x48 && bytes[1] == 0x8B && bytes[2] == 0x05) ||
+              (bytes[0] == 0x48 && bytes[1] == 0x8D && bytes[2] == 0x05))) return false;
+        std::int32_t displacement{};
+        std::memcpy(&displacement, bytes + 3, sizeof(displacement));
+        const auto target = static_cast<std::int64_t>(candidate.current) + 7 + displacement;
+        if (target < 0 || static_cast<std::size_t>(target) >= img.size()) return false;
+        const auto offset = static_cast<std::size_t>(target);
+        return sizeof("release") - 1 <= img.size() - offset &&
+               std::memcmp(img.data() + offset, "release", sizeof("release") - 1) == 0;
+    };
+    image.callbacks.filters["FilteredLowest"] = image.callbacks.filters["VerifyReleaseString"];
+    image.callbacks.filters["VerifyExecutionErrorStorage"] = [](native_sdk::Image, native_sdk::Candidate) { return true; };
+    image.callbacks.filters["VerifyNotebookMode"] = [](native_sdk::Image, native_sdk::Candidate) { return true; };
+    image.callbacks.filters["VerifyMacosVersion"] = [](native_sdk::Image, native_sdk::Candidate) { return true; };
+    return true;
+}
+
+struct PlatformModule {
+    void *handle = nullptr;
+    std::uintptr_t base = 0;
+    std::map<std::string, std::uintptr_t> exports;
+    std::map<std::string, std::vector<std::uintptr_t>> import_slots;
+#if defined(_WIN32)
+    void *allocation = nullptr;
+    std::vector<std::tuple<std::uintptr_t, std::size_t, DWORD>> section_protections;
+#endif
+};
+
+#if defined(_WIN32)
+std::uintptr_t module_base_from_handle(void *handle) { return reinterpret_cast<std::uintptr_t>(handle); }
+
+bool map_pe_module(const std::filesystem::path &path, PlatformModule &out,
+                   const native_sdk::ContractSymbols &catalog, std::string &error) {
+    const std::string bytes = read_file_bytes(path);
+    if (bytes.size() < sizeof(IMAGE_DOS_HEADER)) {
+        error = "truncated PE module";
+        return false;
+    }
+    IMAGE_DOS_HEADER dos{};
+    std::memcpy(&dos, bytes.data(), sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+        static_cast<std::size_t>(dos.e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > bytes.size()) {
+        error = "invalid PE module header";
+        return false;
+    }
+    IMAGE_NT_HEADERS64 nt{};
+    std::memcpy(&nt, bytes.data() + dos.e_lfanew, sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        !(nt.FileHeader.Characteristics & IMAGE_FILE_DLL) ||
+        !nt.OptionalHeader.SizeOfImage) {
+        error = "expected Windows x64 DLL";
+        return false;
+    }
+    void *image = VirtualAlloc(nullptr, nt.OptionalHeader.SizeOfImage,
+                               MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!image) {
+        error = "VirtualAlloc failed mapping PE module";
+        return false;
+    }
+    out.allocation = image;
+    out.handle = image;
+    out.base = reinterpret_cast<std::uintptr_t>(image);
+    auto bytes_at = [&](std::size_t rva, std::size_t width, const void **ptr) -> bool {
+        if (rva > nt.OptionalHeader.SizeOfImage || width > nt.OptionalHeader.SizeOfImage - rva) return false;
+        *ptr = static_cast<std::uint8_t *>(image) + rva;
+        return true;
+    };
+    const std::size_t header_size = std::min<std::size_t>(nt.OptionalHeader.SizeOfHeaders, bytes.size());
+    std::memcpy(image, bytes.data(), header_size);
+    for (std::size_t i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+        const auto *sec = IMAGE_FIRST_SECTION(&nt) + i;
+        if (sec->VirtualAddress > nt.OptionalHeader.SizeOfImage ||
+            sec->SizeOfRawData > nt.OptionalHeader.SizeOfImage - sec->VirtualAddress) {
+            error = "PE section outside image";
+            return false;
+        }
+        if (sec->SizeOfRawData) {
+            if (sec->PointerToRawData > bytes.size() ||
+                sec->SizeOfRawData > bytes.size() - sec->PointerToRawData) {
+                error = "truncated PE section";
+                return false;
+            }
+            std::memcpy(static_cast<std::uint8_t *>(image) + sec->VirtualAddress,
+                        bytes.data() + sec->PointerToRawData, sec->SizeOfRawData);
+        }
+        DWORD prot = PAGE_NOACCESS;
+        const bool exec = sec->Characteristics & IMAGE_SCN_MEM_EXECUTE;
+        const bool read = sec->Characteristics & IMAGE_SCN_MEM_READ;
+        const bool write = sec->Characteristics & IMAGE_SCN_MEM_WRITE;
+        if (exec) prot = write ? PAGE_EXECUTE_READWRITE : read ? PAGE_EXECUTE_READ : PAGE_EXECUTE;
+        else prot = write ? PAGE_READWRITE : read ? PAGE_READONLY : PAGE_NOACCESS;
+        const auto size = static_cast<std::size_t>(sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData);
+        out.section_protections.emplace_back(reinterpret_cast<std::uintptr_t>(image) + sec->VirtualAddress,
+                                             size ? size : 1, prot);
+    }
+    const auto &reloc_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    if (reloc_dir.VirtualAddress && reloc_dir.Size) {
+        const void *reloc_ptr = nullptr;
+        if (!bytes_at(reloc_dir.VirtualAddress, reloc_dir.Size, &reloc_ptr)) {
+            error = "PE relocations outside image";
+            return false;
+        }
+        const auto delta = out.base - nt.OptionalHeader.ImageBase;
+        const auto *cursor = static_cast<const std::uint8_t *>(reloc_ptr);
+        const auto *end = cursor + reloc_dir.Size;
+        while (cursor + sizeof(IMAGE_BASE_RELOCATION) <= end) {
+            IMAGE_BASE_RELOCATION block{};
+            std::memcpy(&block, cursor, sizeof(block));
+            if (!block.SizeOfBlock || cursor + block.SizeOfBlock > end) break;
+            const auto count = (block.SizeOfBlock - sizeof(block)) / sizeof(WORD);
+            const auto *entries = reinterpret_cast<const WORD *>(cursor + sizeof(block));
+            for (std::size_t i = 0; i < count; ++i) {
+                const WORD type = entries[i] >> 12;
+                const WORD offset = entries[i] & 0x0fff;
+                if (type == IMAGE_REL_BASED_ABSOLUTE) continue;
+                if (type != IMAGE_REL_BASED_DIR64) {
+                    error = "unsupported PE relocation type";
+                    return false;
+                }
+                void *slot_ptr = nullptr;
+                if (!bytes_at(block.VirtualAddress + offset, sizeof(std::uint64_t),
+                              const_cast<const void **>(&slot_ptr)))
+                    return false;
+                std::uint64_t value = 0;
+                std::memcpy(&value, slot_ptr, sizeof(value));
+                value += delta;
+                std::memcpy(slot_ptr, &value, sizeof(value));
+            }
+            cursor += block.SizeOfBlock;
+        }
+    }
+    const auto &import_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (import_dir.VirtualAddress && import_dir.Size) {
+        const void *import_ptr = nullptr;
+        if (!bytes_at(import_dir.VirtualAddress, import_dir.Size, &import_ptr)) {
+            error = "PE import table outside image";
+            return false;
+        }
+        for (auto *desc = const_cast<IMAGE_IMPORT_DESCRIPTOR *>(
+                 static_cast<const IMAGE_IMPORT_DESCRIPTOR *>(import_ptr)); desc->Name; ++desc) {
+            const void *name_ptr = nullptr;
+            if (!bytes_at(desc->Name, 1, &name_ptr)) {
+                error = "PE import DLL name outside image";
+                return false;
+            }
+            const char *dll = static_cast<const char *>(name_ptr);
+            HMODULE dependency = nullptr;
+            bool dependency_loaded = false;
+            const DWORD first = desc->FirstThunk ? desc->FirstThunk : desc->OriginalFirstThunk;
+            const DWORD original = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
+            if (!first) continue;
+            for (std::size_t index = 0;; ++index) {
+                const void *lookup_ptr = nullptr;
+                if (!bytes_at(original + index * sizeof(std::uint64_t), sizeof(std::uint64_t), &lookup_ptr)) {
+                    error = "PE import thunk outside image";
+                    return false;
+                }
+                std::uint64_t thunk = 0;
+                std::memcpy(&thunk, lookup_ptr, sizeof(thunk));
+                if (!thunk) break;
+                if (thunk & (1ull << 63)) {
+                    error = "ordinal PE import is unsupported";
+                    return false;
+                }
+                const void *import_name_ptr = nullptr;
+                if (!bytes_at(static_cast<std::uint32_t>(thunk) + 2, 1, &import_name_ptr)) {
+                    error = "PE import name outside image";
+                    return false;
+                }
+                const char *name = static_cast<const char *>(import_name_ptr);
+                void *slot_ptr = nullptr;
+                if (!bytes_at(first + index * sizeof(std::uint64_t), sizeof(std::uint64_t),
+                              const_cast<const void **>(&slot_ptr))) {
+                    error = "PE import slot outside image";
+                    return false;
+                }
+                if (catalog.recognizes(name)) {
+                    out.import_slots[name].push_back(reinterpret_cast<std::uintptr_t>(slot_ptr));
+                    continue;
+                }
+                if (!dependency_loaded) {
+                    dependency = GetModuleHandleA(dll);
+                    if (!dependency) dependency = LoadLibraryA(dll);
+                    if (!dependency) {
+                        error = std::string("cannot load PE dependency: ") + dll;
+                        return false;
+                    }
+                    dependency_loaded = true;
+                }
+                FARPROC resolved = GetProcAddress(dependency, name);
+                if (!resolved) {
+                    error = std::string("unresolved PE import: ") + name;
+                    return false;
+                }
+                const auto value = reinterpret_cast<std::uintptr_t>(resolved);
+                std::memcpy(slot_ptr, &value, sizeof(value));
+            }
+        }
+    }
+    const auto &export_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (export_dir.VirtualAddress && export_dir.Size) {
+        const void *export_ptr = nullptr;
+        if (!bytes_at(export_dir.VirtualAddress, export_dir.Size, &export_ptr)) {
+            error = "PE export table outside image";
+            return false;
+        }
+        const auto *exports = static_cast<const IMAGE_EXPORT_DIRECTORY *>(export_ptr);
+        const auto *names = reinterpret_cast<const DWORD *>(
+            static_cast<const std::uint8_t *>(image) + exports->AddressOfNames);
+        const auto *ordinals = reinterpret_cast<const WORD *>(
+            static_cast<const std::uint8_t *>(image) + exports->AddressOfNameOrdinals);
+        const auto *functions = reinterpret_cast<const DWORD *>(
+            static_cast<const std::uint8_t *>(image) + exports->AddressOfFunctions);
+        for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
+            const char *name = reinterpret_cast<const char *>(
+                static_cast<const std::uint8_t *>(image) + names[i]);
+            const auto ordinal = ordinals[i];
+            if (ordinal >= exports->NumberOfFunctions) continue;
+            const auto rva = functions[ordinal];
+            if (rva < export_dir.VirtualAddress || rva >= export_dir.VirtualAddress + export_dir.Size)
+                out.exports.emplace(name, out.base + rva);
+        }
+    }
+    return true;
+}
+#else
+std::uintptr_t module_base_from_handle(void *handle) {
+    if (!handle) return 0;
+    Dl_info info{};
+    if (dladdr(handle, &info) && info.dli_fbase) return reinterpret_cast<std::uintptr_t>(info.dli_fbase);
+    return 0;
+}
+
+bool map_system_module(const std::filesystem::path &path, PlatformModule &out,
+                       const native_sdk::ContractSymbols &, std::string &error) {
+    void *handle = dlopen(path.c_str(), RTLD_LAZY | RTLD_LOCAL);
     if (!handle) {
         const char *message = dlerror();
         error = message ? message : "dlopen failed";
+        return false;
     }
-    return handle;
+    out.handle = handle;
+    out.base = module_base_from_handle(handle);
+    return true;
+}
 #endif
+
+void collect_platform_exports(PlatformModule &module, const native_sdk::ModuleSymbols &symbols) {
+    for (const auto &name : symbols.exports) {
+#if defined(_WIN32)
+        if (module.exports.contains(name)) continue;
+        if (auto *proc = GetProcAddress(static_cast<HMODULE>(module.handle), name.c_str()))
+            module.exports.emplace(name, reinterpret_cast<std::uintptr_t>(proc));
+#else
+        if (void *address = dlsym(module.handle, name.c_str()))
+            module.exports.emplace(name, reinterpret_cast<std::uintptr_t>(address));
+#endif
+    }
 }
 
-void *system_lookup_symbol(void *handle, const char *name) {
-#if defined(_WIN32)
-    return reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(handle), name));
-#else
-    return handle ? dlsym(handle, name) : nullptr;
+#if defined(__APPLE__)
+std::uintptr_t macho_bind_slot(const PlatformModule &module, const GumMachoBindDetails &details) {
+    const auto segment = static_cast<std::uintptr_t>(details.segment ? details.segment->vm_address : 0);
+    return module.base + segment + static_cast<std::uintptr_t>(details.offset);
+}
+
+bool collect_macho_slots(const std::filesystem::path &path, PlatformModule &module, std::string &error) {
+    const auto file = path.c_str();
+    GError *gum_error = nullptr;
+    auto *macho = gum_macho_module_new_from_file(file, GUM_NATIVE_CPU, gum_query_ptrauth_support(),
+                                                 GUM_MACHO_MODULE_FLAGS_NONE, &gum_error);
+    if (!macho) {
+        error = gum_error ? gum_error->message : "cannot inspect Mach-O imports";
+        if (gum_error) g_error_free(gum_error);
+        return false;
+    }
+    auto collect = [](const GumMachoBindDetails *details, gpointer data) -> gboolean {
+        auto &out = *static_cast<PlatformModule *>(data);
+        if (!details || !details->symbol_name) return TRUE;
+        const auto address = macho_bind_slot(out, *details);
+        if (address) out.import_slots[details->symbol_name].push_back(address);
+        return TRUE;
+    };
+    gum_macho_module_enumerate_binds(macho, collect, &module);
+    gum_macho_module_enumerate_lazy_binds(macho, collect, &module);
+    g_object_unref(macho);
+    return true;
+}
 #endif
+
+std::uintptr_t resolve_target(const native_sdk::LinkEdge &edge, const std::string &name,
+                              const native_sdk::host::ContractCatalog &catalog,
+                              const NativeGameImage &game,
+                              const std::map<std::string, PlatformModule> &modules,
+                              const std::map<std::string, std::uintptr_t> &host_exports) {
+    if (const auto *native = std::get_if<native_sdk::NativeTarget>(&edge.target)) {
+        if (!game.base || native->image_offset >= game.size)
+            throw std::runtime_error("native SDK target outside game image: " + name);
+        return reinterpret_cast<std::uintptr_t>(game.base) + native->image_offset;
+    }
+    if (const auto *field = std::get_if<native_sdk::FieldTarget>(&edge.target)) {
+        return reinterpret_cast<std::uintptr_t>(&field->offset);
+    }
+    if (const auto *export_target = std::get_if<native_sdk::ExportTarget>(&edge.target)) {
+        if (export_target->module_id == kInjectorHostModuleId) {
+            const auto it = host_exports.find(name);
+            if (it == host_exports.end())
+                throw std::runtime_error("missing host SDK export: " + name);
+            return it->second;
+        }
+        const auto provider = modules.find(export_target->module_id);
+        if (provider == modules.end())
+            throw std::runtime_error("missing SDK provider module: " + export_target->module_id);
+        const auto export_it = provider->second.exports.find(name);
+        if (export_it == provider->second.exports.end())
+            throw std::runtime_error("missing SDK provider export: " + name);
+        return export_it->second;
+    }
+    if (std::holds_alternative<native_sdk::HostTarget>(edge.target)) {
+        const auto lookup_it = catalog.table.find(native_sdk::service_lookup_key);
+        if (lookup_it == catalog.table.end() || lookup_it->second.link_name != name)
+            throw std::runtime_error("unsupported host SDK target: " + name);
+        return reinterpret_cast<std::uintptr_t>(&native_sdk::abi_v1::LookupService);
+    }
+    throw std::runtime_error("unsupported SDK binding target: " + name);
 }
 
 } // namespace
 
 struct NativeModuleHost::Impl {
     native_sdk::host::ContractCatalog catalog{native_module_format(), native_module_arch()};
+    std::unique_ptr<native_sdk::host::ModuleRuntime> runtime;
     NativeHostOptions options;
     NativeHostOptions default_options;
-    std::map<std::string, void *> handles;
-    std::map<std::string, std::map<std::string, std::uintptr_t>> exports;
+    native_sdk::host::NativeImage native_image{};
+    std::map<std::filesystem::path, std::string> inspected_bytes;
+    std::map<std::string, std::filesystem::path> module_paths;
+    std::map<std::string, PlatformModule> modules;
     std::map<std::string, std::unique_ptr<ModuleHostService>> services;
-    std::map<std::string, native_sdk::host::ModuleEntrypoints> module_entrypoints;
-    std::vector<std::string> started_ids;
+    std::map<std::string, native_sdk::host::ModuleEntrypoints> entrypoints;
     std::map<std::string, std::uintptr_t> host_exports;
-    std::map<std::string, std::string> failures;
-    std::map<std::string, std::string> excluded;
-    std::map<std::string, std::string> rejected;
-    std::vector<std::string> loaded_order;
+    std::vector<std::string> mapped_order;
+    std::vector<std::string> started_ids;
+    std::thread::id startup_thread{};
     bool started = false;
     bool shut_down = false;
 
     Impl() {
         catalog.add("DstSDK", DST_SDK_CONTRACT_DIGEST, native_sdk::generated::symbols());
-        catalog.add("InjectorHost", std::string(native_sdk::generated::InjectorHost::Contract::digest),
+        catalog.add("InjectorHost",
+                    std::string(native_sdk::generated::InjectorHost::Contract::digest),
                     native_sdk::generated::InjectorHost::symbols());
-        catalog.add("NetworkStatsSdk", std::string(native_sdk::generated::NetworkStatsSdk::Contract::digest),
+        catalog.add("NetworkStatsSdk",
+                    std::string(native_sdk::generated::NetworkStatsSdk::Contract::digest),
                     native_sdk::generated::NetworkStatsSdk::symbols());
-        catalog.add("CoreVmSdk", std::string(native_sdk::generated::CoreVmSdk::Contract::digest),
+        catalog.add("CoreVmSdk",
+                    std::string(native_sdk::generated::CoreVmSdk::Contract::digest),
                     native_sdk::generated::CoreVmSdk::symbols());
-        catalog.add("FpsRenderSdk", std::string(native_sdk::generated::FpsRenderSdk::Contract::digest),
+        catalog.add("FpsRenderSdk",
+                    std::string(native_sdk::generated::FpsRenderSdk::Contract::digest),
                     native_sdk::generated::FpsRenderSdk::symbols());
-        catalog.add("NetworkRpcSdk", std::string(native_sdk::generated::NetworkRpcSdk::Contract::digest),
+        catalog.add("NetworkRpcSdk",
+                    std::string(native_sdk::generated::NetworkRpcSdk::Contract::digest),
                     native_sdk::generated::NetworkRpcSdk::symbols());
-        catalog.add("NetworkTickSdk", std::string(native_sdk::generated::NetworkTickSdk::Contract::digest),
+        catalog.add("NetworkTickSdk",
+                    std::string(native_sdk::generated::NetworkTickSdk::Contract::digest),
                     native_sdk::generated::NetworkTickSdk::symbols());
-        catalog.add("SimLagCompSdk", std::string(native_sdk::generated::SimLagCompSdk::Contract::digest),
+        catalog.add("SimLagCompSdk",
+                    std::string(native_sdk::generated::SimLagCompSdk::Contract::digest),
                     native_sdk::generated::SimLagCompSdk::symbols());
-        catalog.add("NetworkSimSdk", std::string(native_sdk::generated::NetworkSimSdk::Contract::digest),
+        catalog.add("NetworkSimSdk",
+                    std::string(native_sdk::generated::NetworkSimSdk::Contract::digest),
                     native_sdk::generated::NetworkSimSdk::symbols());
         const auto &table = native_sdk::generated::InjectorHost::symbols();
         const auto it = table.find(kInjectorHostAccessorKey);
@@ -1219,7 +1703,40 @@ struct NativeModuleHost::Impl {
         services.emplace(id, std::move(service));
         return raw;
     }
+
+    std::string synthetic_descriptor() const {
+        return make_synthetic_descriptor(kInjectorHostModuleId, "1.0.0", "InjectorHost",
+                                         std::string(native_sdk::generated::InjectorHost::Contract::digest));
+    }
 };
+
+const char *resolve_dst_build_type_string() {
+    auto *module = gum_process_get_main_module();
+    auto *range = module ? gum_module_get_range(module) : nullptr;
+    const char *path = module ? gum_module_get_path(module) : nullptr;
+    if (!module || !range || !range->size || !path) return nullptr;
+    NativeGameImage game;
+    game.base = reinterpret_cast<std::uint8_t *>(range->base_address);
+    game.size = static_cast<std::size_t>(range->size);
+    game.path = path;
+    native_sdk::host::NativeImage image;
+    std::string error;
+    if (!build_native_image(game, native_module_format(), image, error)) return nullptr;
+    const auto &table = native_sdk::generated::symbols();
+    const auto it = table.find("CoreVm::build_type(void*)");
+    if (it == table.end()) return nullptr;
+    const std::string platform = native_module_format() == native_sdk::PluginFormat::Pe
+                                     ? "win"
+                                     : native_module_format() == native_sdk::PluginFormat::MachO ? "imac" : "linux";
+    const auto rule = it->second.rules.find(platform);
+    if (rule == it->second.rules.end()) return nullptr;
+    const auto result = native_sdk::resolve(rule->second, image.bytes, image.callbacks);
+    const auto target = result.target();
+    if (!target) return nullptr;
+    const auto address = reinterpret_cast<uintptr_t>(game.base) + *target;
+    using GetBuildTypeFn = const char *(*)(void *);
+    return reinterpret_cast<GetBuildTypeFn>(address)(nullptr);
+}
 
 NativeModuleHost::NativeModuleHost() : impl_(std::make_unique<Impl>()) {}
 NativeModuleHost::~NativeModuleHost() = default;
@@ -1266,10 +1783,8 @@ void NativeModuleHost::attach(PluginHost &host) {
                     return host.publish_native_module_services(module_id, publications);
                 };
         }
-        auto result = start(options, files, roots);
-        if (!result.ok) {
-            detail = result.detail.empty() ? "native SDK startup failed" : result.detail;
-        }
+        const auto result = start(options, files, roots);
+        if (!result.ok) detail = result.detail.empty() ? "native SDK startup failed" : result.detail;
         return result.ok;
     });
 }
@@ -1279,197 +1794,291 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
                                                const std::set<std::string> &roots) {
     NativeModuleHostResult result;
     auto &impl = *impl_;
-    if (impl.started || !impl.loaded_order.empty()) {
+    if (impl.runtime) {
         result.detail = "native SDK runtime already started";
         return result;
     }
     impl.options = options;
+    impl.startup_thread = std::this_thread::get_id();
+    impl.native_image = {};
+    impl.inspected_bytes.clear();
+    impl.module_paths.clear();
+    impl.modules.clear();
+    impl.services.clear();
+    impl.entrypoints.clear();
+    impl.mapped_order.clear();
+    impl.started_ids.clear();
     impl.started = false;
     impl.shut_down = false;
-    impl.handles.clear();
-    impl.exports.clear();
-    impl.services.clear();
-    impl.module_entrypoints.clear();
-    impl.started_ids.clear();
-    impl.loaded_order.clear();
-    impl.failures.clear();
-    impl.excluded.clear();
-    impl.rejected.clear();
-
-    std::vector<native_sdk::DiscoveredModule> modules;
-    for (const auto &path : candidates) {
-        try {
-            const auto inspection = native_sdk::inspect_module(path, &impl.catalog.symbols);
-            auto module = native_sdk::decode_module(path, inspection, impl.catalog.symbols);
-            if (module.format != impl.catalog.target.format ||
-                module.architecture != impl.catalog.target.architecture) {
-                impl.rejected.emplace(path, "SDK target or architecture mismatch");
-                continue;
-            }
-            bool contracts_ok = !module.contracts.empty();
-            for (const auto &[name, digest] : module.contracts) {
-                const auto expected = impl.catalog.target.digests.find(name);
-                if (expected == impl.catalog.target.digests.end() || expected->second != digest) {
-                    contracts_ok = false;
-                    break;
-                }
-            }
-            if (!contracts_ok) {
-                impl.rejected.emplace(path, "unknown or incompatible SDK contract");
-                continue;
-            }
-            modules.push_back(std::move(module));
-        } catch (const std::exception &error) {
-            impl.rejected.emplace(path, error.what());
+    gum_init();
+    std::string image_error;
+    if (!build_native_image(options.game, native_module_format(), impl.native_image, image_error)) {
+        result.detail = image_error;
+        return result;
+    }
+    const std::string platform = native_module_format() == native_sdk::PluginFormat::Pe
+                                     ? "win"
+                                     : native_module_format() == native_sdk::PluginFormat::MachO ? "imac" : "linux";
+    native_sdk::host::LoaderConfig config{{native_module_format(), native_module_arch()}, {}, {}};
+    config.options.platform = platform;
+    config.options.policies = options.module_policies;
+    config.options.available_services = options.available_services;
+    config.options.files = candidates;
+    config.options.files.emplace_back(kInjectorHostModulePath);
+    config.options.roots = roots;
+    config.options.authorize = [](const native_sdk::DiscoveredModule &module) {
+        return [exports = module.symbols.exports](std::string_view, const native_sdk::BindingEntry &entry) {
+            return exports.contains(entry.link_name) ? native_sdk::ProviderCheck::Verified
+                                                     : native_sdk::ProviderCheck::Missing;
+        };
+    };
+    config.catalog = impl.catalog;
+    auto &backend = config.backend;
+    backend.native = impl.native_image;
+    backend.bindings = {native_sdk::host::BindingCapability::Native,
+                        native_sdk::host::BindingCapability::Provider,
+                        native_sdk::host::BindingCapability::Host,
+                        native_sdk::host::BindingCapability::Data,
+                        native_sdk::host::BindingCapability::FieldOffset};
+    backend.inspect = [this](const std::filesystem::path &path,
+                             const native_sdk::ContractSymbols *symbols) -> native_sdk::ModuleInspection {
+        auto &impl = *impl_;
+        if (path == kInjectorHostModulePath) {
+            native_sdk::ModuleInspection inspection{};
+            inspection.format = native_module_format();
+            inspection.architecture = native_module_arch();
+            inspection.descriptor = impl.synthetic_descriptor();
+            const auto &table = native_sdk::generated::InjectorHost::symbols();
+            const auto it = table.find(kInjectorHostAccessorKey);
+            if (it == table.end()) throw std::runtime_error("missing InjectorHost accessor");
+            inspection.symbols.exports.insert(it->second.link_name);
+            inspection.file_sha256 = std::string(64, '0');
+            return inspection;
         }
-    }
-    if (!impl.rejected.empty() && modules.empty()) {
-        result.detail = util::path_to_utf8(impl.rejected.begin()->first) + ": " +
-                        impl.rejected.begin()->second;
-    }
-    std::set<std::string> selected_roots = roots;
-    auto load_one = [&](const native_sdk::DiscoveredModule &module) -> bool {
+        const std::string bytes = read_file_bytes(path);
+        auto inspection = native_sdk::inspect_module(path, symbols);
+        impl.inspected_bytes.insert_or_assign(path, bytes);
+        return inspection;
+    };
+    backend.map = [this](const native_sdk::host::ApprovedModule &module) {
+        auto &impl = *impl_;
+        const auto &image = module.image();
+        if (image.path == kInjectorHostModulePath) return;
+        const auto stored = impl.inspected_bytes.find(image.path);
+        if (stored == impl.inspected_bytes.end())
+            throw std::runtime_error("module was not inspected: " + ds::util::path_to_utf8(image.path));
+        if (read_file_bytes(image.path) != stored->second)
+            throw std::runtime_error("module changed after inspection: " + ds::util::path_to_utf8(image.path));
+        PlatformModule platform_module;
         std::string error;
-        void *handle = system_load_module(module.path, error);
-        if (!handle) {
-            impl.failures[module.id] = error;
-            return false;
+#if defined(_WIN32)
+        if (!map_pe_module(image.path, platform_module, impl.catalog.symbols, error))
+            throw std::runtime_error("native PE load failed (" + error + "): " + ds::util::path_to_utf8(image.path));
+#else
+        if (!map_system_module(image.path, platform_module, impl.catalog.symbols, error))
+            throw std::runtime_error("native module load failed (" + error + "): " + ds::util::path_to_utf8(image.path));
+#endif
+        collect_platform_exports(platform_module, image.symbols);
+        impl.module_paths[image.id] = image.path;
+        impl.modules.emplace(image.id, std::move(platform_module));
+        impl.mapped_order.push_back(image.id);
+    };
+    backend.link = [this](const native_sdk::host::ApprovedModule &module)
+        -> native_sdk::host::ModuleEntrypoints {
+        auto &impl = *impl_;
+        const auto &image = module.image();
+        if (image.path == kInjectorHostModulePath) {
+            if (module.links().imports.empty()) return {};
+            throw std::runtime_error("synthetic host module has imports");
         }
-        impl.handles[module.id] = handle;
-        auto &entries = impl.exports[module.id];
-        for (const auto &name : module.symbols.exports) {
-            if (void *address = system_lookup_symbol(handle, name.c_str()))
-                entries.emplace(name, reinterpret_cast<std::uintptr_t>(address));
+        const auto module_it = impl.modules.find(image.id);
+        if (module_it == impl.modules.end())
+            throw std::runtime_error("module was not loaded: " + image.id);
+        auto &platform_module = module_it->second;
+#if defined(__APPLE__)
+        if (platform_module.base == 0 && !platform_module.exports.empty()) {
+            Dl_info info{};
+            if (dladdr(reinterpret_cast<void *>(platform_module.exports.begin()->second), &info) &&
+                info.dli_fbase)
+                platform_module.base = reinterpret_cast<std::uintptr_t>(info.dli_fbase);
         }
-        if (module.plugin_lifecycle) {
-            auto init = entries.find("NativeModuleInitialize");
-            auto shutdown = entries.find("NativeModuleShutdown");
-            if (init == entries.end() || shutdown == entries.end()) {
-                impl.failures[module.id] = "missing SDK lifecycle entrypoint";
-                return false;
+        std::string slot_error;
+        if (!module.links().imports.empty() && !collect_macho_slots(image.path, platform_module, slot_error))
+            throw std::runtime_error("native Mach-O import scan failed: " + slot_error);
+#endif
+        for (const auto &[name, edge] : module.links().imports) {
+            const auto target = resolve_target(edge, name, impl.catalog, impl.options.game,
+                                               impl.modules, impl.host_exports);
+            const auto slots = platform_module.import_slots.find(name);
+            if (slots == platform_module.import_slots.end() || slots->second.empty())
+                throw std::runtime_error("missing native SDK relocation slot: " + name);
+            for (const auto slot : slots->second) {
+#if defined(_WIN32)
+                DWORD old_protect = 0;
+                if (!VirtualProtect(reinterpret_cast<void *>(slot), sizeof(std::uintptr_t),
+                                    PAGE_READWRITE, &old_protect))
+                    throw std::runtime_error("VirtualProtect failed for SDK import slot: " + name);
+                std::memcpy(reinterpret_cast<void *>(slot), &target, sizeof(target));
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(slot), sizeof(target));
+#else
+                void *page = reinterpret_cast<void *>(slot & ~static_cast<std::uintptr_t>(4095));
+                if (mprotect(page, 4096, PROT_READ | PROT_WRITE) != 0)
+                    throw std::runtime_error("mprotect failed for SDK import slot: " + name);
+                std::memcpy(reinterpret_cast<void *>(slot), &target, sizeof(target));
+#endif
             }
-            auto *service = impl.service_for(module.id);
-            const auto initialize = reinterpret_cast<bool (*)()>(init->second);
-            const auto shutdown_fn = reinterpret_cast<void (*)()>(shutdown->second);
-            module_entrypoints.emplace(module.id, ModuleEntrypoints{
-                [initialize, shutdown_fn, service]() -> bool {
-                    ModuleHostService *previous = g_active_host_service;
-                    g_active_host_service = service;
-                    service->pending.clear();
-                    service->fatal_partial = false;
-                    bool ok = false;
-                    try {
-                        ok = initialize();
-                    } catch (...) {
-                        service->discard_pending();
-                        g_active_host_service = previous;
-                        throw;
-                    }
-                    if (service->fatal_partial) {
-                        const auto detail = service->last_partial.empty()
-                                                ? std::string("module requested fatal partial status")
-                                                : service->last_partial;
-                        std::fprintf(stderr, "[native-sdk] fatal partial initialization: %s: %s\n",
-                                     service->module_id.c_str(), detail.c_str());
-                        std::fflush(stderr);
-                        g_active_host_service = previous;
-                        std::exit(EXIT_FAILURE);
-                    }
-                    if (ok) ok = service->commit_pending();
-                    else service->discard_pending();
-                    g_active_host_service = previous;
-                    return ok;
-                },
-                [shutdown_fn, service]() {
-                    ModuleHostService *previous = g_active_host_service;
-                    g_active_host_service = service;
-                    try {
-                        shutdown_fn();
-                    } catch (...) {
-                        g_active_host_service = previous;
-                        throw;
-                    }
+        }
+#if defined(_WIN32)
+        for (const auto &[address, size, protection] : platform_module.section_protections) {
+            DWORD old = 0;
+            VirtualProtect(reinterpret_cast<void *>(address), size, protection, &old);
+        }
+#endif
+        if (!image.plugin_lifecycle) return {};
+        const auto init_it = platform_module.exports.find("NativeModuleInitialize");
+        const auto shutdown_it = platform_module.exports.find("NativeModuleShutdown");
+        if (init_it == platform_module.exports.end() || shutdown_it == platform_module.exports.end())
+            throw std::runtime_error("missing SDK lifecycle entrypoint: " + image.id);
+        auto *service = impl.service_for(image.id);
+        auto initialize = reinterpret_cast<bool (*)()>(init_it->second);
+        auto shutdown_fn = reinterpret_cast<void (*)()>(shutdown_it->second);
+        const std::string module_id = image.id;
+        auto *host_impl = impl_.get();
+        native_sdk::host::ModuleEntrypoints entries{
+            [initialize, service, module_id, host_impl]() -> bool {
+                ModuleHostService *previous = g_active_host_service;
+                g_active_host_service = service;
+                service->pending.clear();
+                service->fatal_partial = false;
+                bool ok = false;
+                try {
+                    ok = initialize();
+                } catch (...) {
+                    if (service->fatal_partial) fatal_partial_exit(service);
                     service->discard_pending();
                     g_active_host_service = previous;
-                }});
-        }
-        impl.loaded_order.push_back(module.id);
-        return true;
+                    throw;
+                }
+                if (service->fatal_partial) fatal_partial_exit(service);
+                if (ok) ok = service->commit_pending();
+                else service->discard_pending();
+                g_active_host_service = previous;
+                if (ok) host_impl->started_ids.push_back(module_id);
+                return ok;
+            },
+            [shutdown_fn, service]() {
+                ModuleHostService *previous = g_active_host_service;
+                g_active_host_service = service;
+                try {
+                    shutdown_fn();
+                } catch (...) {
+                    service->revoke_committed();
+                    g_active_host_service = previous;
+                    throw;
+                }
+                service->discard_pending();
+                service->revoke_committed();
+                g_active_host_service = previous;
+            }};
+        impl.entrypoints[module_id] = entries;
+        return entries;
     };
-    // Providers are loaded before consumers so the system loader can resolve
-    // provider exports on platforms using normal dynamic linking.
-    std::vector<const native_sdk::DiscoveredModule *> ordered;
-    for (const auto &module : modules)
-        if (!module.symbols.exports.empty() && !module.plugin_lifecycle) ordered.push_back(&module);
-    for (const auto &module : modules)
-        if (!( !module.symbols.exports.empty() && !module.plugin_lifecycle)) ordered.push_back(&module);
-    for (auto *module : ordered) {
-        if (!selected_roots.empty() && !selected_roots.contains(module->id) &&
-            module->symbols.exports.empty() && module->plugin_lifecycle) continue;
-        if (!load_one(*module)) {
-            if (selected_roots.contains(module->id)) {
-                impl.excluded[module->id] = impl.failures[module->id];
-            }
-        } else if (selected_roots.contains(module->id)) {
-            selected_roots.erase(module->id);
+    backend.accessor = [this](const native_sdk::host::ApprovedModule &module,
+                              const std::string &name) -> native_sdk::ServiceAccessor {
+        auto &impl = *impl_;
+        if (module.image().id == kInjectorHostModuleId) {
+            const auto it = impl.host_exports.find(name);
+            if (it == impl.host_exports.end())
+                throw std::runtime_error("missing host SDK accessor: " + name);
+            return reinterpret_cast<native_sdk::ServiceAccessor>(it->second);
+        }
+        const auto loaded = impl.modules.find(module.image().id);
+        if (loaded == impl.modules.end())
+            throw std::runtime_error("provider module not mapped: " + module.image().id);
+        const auto export_it = loaded->second.exports.find(name);
+        if (export_it == loaded->second.exports.end())
+            throw std::runtime_error("missing SDK service accessor: " + name);
+        return reinterpret_cast<native_sdk::ServiceAccessor>(export_it->second);
+    };
+    try {
+        impl.runtime = std::make_unique<native_sdk::host::ModuleRuntime>(
+            config.catalog, std::move(config.options), std::move(backend));
+    } catch (const std::exception &error) {
+        result.detail = error.what();
+        return result;
+    }
+    impl.runtime->plan();
+    for (const auto &[path, issue] : impl.runtime->rejected())
+        result.rejected.emplace(ds::util::path_to_utf8(path), issue);
+    for (const auto &[id, issue] : impl.runtime->excluded())
+        result.excluded.emplace(id, issue.detail);
+    for (const auto &[key, request] : impl.runtime->plan().requests())
+        result.requested_services.push_back(key.contract + ":" + key.type);
+    impl.started = impl.runtime->start();
+    if (!impl.started) {
+        if (!impl.runtime->failures().empty()) {
+            const auto &[id, failure] = *impl.runtime->failures().begin();
+            result.detail = id + ": " + failure.detail;
+        } else if (!impl.runtime->rejected().empty()) {
+            result.detail = ds::util::path_to_utf8(impl.runtime->rejected().begin()->first) + ": " +
+                            impl.runtime->rejected().begin()->second;
+        } else if (!impl.runtime->excluded().empty()) {
+            result.detail = impl.runtime->excluded().begin()->first + ": " +
+                            impl.runtime->excluded().begin()->second.detail;
+        } else {
+            result.detail = "native SDK startup failed";
         }
     }
-    for (const auto &id : selected_roots) impl.excluded[id] = "unknown SDK root";
-    // Start lifecycle modules in loaded order; failures stay isolated per module.
-    std::vector<std::string> started;
-    for (const auto &id : impl.loaded_order) {
-        auto it = module_entrypoints.find(id);
-        if (it == module_entrypoints.end()) continue;
-        try {
-            if (!it->second.initialize()) {
-                impl.failures[id] = "NativeModuleInitialize returned false";
-                continue;
-            }
-        } catch (const std::exception &error) {
-            impl.failures[id] = error.what();
-            continue;
-        } catch (...) {
-            impl.failures[id] = "NativeModuleInitialize threw";
-            continue;
-        }
-        started.push_back(id);
+    for (const auto &[id, failure] : impl.runtime->failures()) result.failures.emplace(id, failure.detail);
+    result.ok = impl.started && result.failures.empty() && result.excluded.empty() &&
+                result.rejected.empty();
+    if (result.excluded.empty()) {
+        for (const auto &[id, issue] : impl.runtime->excluded()) result.excluded.emplace(id, issue.detail);
     }
-    impl.started = !started.empty();
-    result.loaded_order = started;
-    result.failures = impl.failures;
-    result.excluded = impl.excluded;
-    result.rejected = impl.rejected;
-    result.ok = !impl.loaded_order.empty() && impl.failures.empty() && impl.excluded.empty() &&
-                impl.rejected.empty();
-    if (!result.ok && result.detail.empty()) {
-        if (!impl.failures.empty()) result.detail = impl.failures.begin()->first + ": " + impl.failures.begin()->second;
-        else if (!impl.excluded.empty()) result.detail = impl.excluded.begin()->first + ": " + impl.excluded.begin()->second;
-        else if (!impl.rejected.empty()) result.detail = util::path_to_utf8(impl.rejected.begin()->first) + ": " + impl.rejected.begin()->second;
-        else result.detail = "native SDK startup failed";
+    const std::set<std::string> started(impl.started_ids.begin(), impl.started_ids.end());
+    const auto &link_only = impl.runtime->plan().link_only();
+    for (const auto &id : impl.mapped_order) {
+        if (started.contains(id) || link_only.contains(id)) result.loaded_order.push_back(id);
     }
-    impl.started_ids = std::move(started);
+    for (const auto &id : result.loaded_order)
+        std::fprintf(stderr, "[native-sdk] loaded module: %s\n", id.c_str());
+    if (!result.loaded_order.empty()) std::fflush(stderr);
     return result;
 }
 
 bool NativeModuleHost::shutdown() {
     auto &impl = *impl_;
+    if (!impl.runtime) return false;
     if (impl.shut_down) return true;
-    bool ok = true;
-    for (auto it = impl.started_ids.rbegin(); it != impl.started_ids.rend(); ++it) {
-        const auto entry = module_entrypoints.find(*it);
-        if (entry == module_entrypoints.end()) continue;
+    bool ok = false;
+    const auto started = impl.started_ids;
+    if (impl.startup_thread == std::this_thread::get_id()) {
         try {
-            entry->second.shutdown();
-        } catch (...) {
+            ok = impl.runtime->shutdown();
+        } catch (const std::exception &) {
             ok = false;
         }
+    } else {
+        std::fprintf(stderr, "[native-sdk] warning: cross-thread shutdown; closing actual Running modules only\n");
+        std::fflush(stderr);
+        ok = true;
+        for (auto it = started.rbegin(); it != started.rend(); ++it) {
+            auto entry = impl.entrypoints.find(*it);
+            if (entry == impl.entrypoints.end()) continue;
+            try {
+                entry->second.shutdown();
+            } catch (...) {
+                ok = false;
+            }
+        }
+    }
+    for (const auto &id : started) {
+        if (auto it = impl.services.find(id); it != impl.services.end()) it->second->revoke_committed();
     }
     impl.started_ids.clear();
-    impl.handles.clear();
-    impl.exports.clear();
-    impl.services.clear();
     impl.started = false;
     impl.shut_down = true;
+    impl.services.clear();
     return ok;
 }
 
@@ -1479,20 +2088,25 @@ void *NativeModuleHost::module_symbol(std::string_view module_id, std::string_vi
         const auto it = impl.host_exports.find(std::string(export_name));
         return it == impl.host_exports.end() ? nullptr : reinterpret_cast<void *>(it->second);
     }
-    const auto loaded = impl.exports.find(std::string(module_id));
-    if (loaded == impl.exports.end()) return nullptr;
-    const auto it = loaded->second.find(std::string(export_name));
-    return it == loaded->second.end() ? nullptr : reinterpret_cast<void *>(it->second);
+    const auto loaded = impl.modules.find(std::string(module_id));
+    if (loaded == impl.modules.end()) return nullptr;
+    const auto it = loaded->second.exports.find(std::string(export_name));
+    return it == loaded->second.exports.end() ? nullptr : reinterpret_cast<void *>(it->second);
 }
 
 bool NativeModuleHost::running() const { return impl_->started; }
 bool NativeModuleHost::module_failed(std::string_view module_id) const {
+    const auto &impl = *impl_;
+    if (!impl.runtime) return true;
     const std::string id(module_id);
-    return impl_->failures.contains(id) || impl_->excluded.contains(id) ||
-           std::ranges::find(impl_->loaded_order, id) == impl_->loaded_order.end();
+    const auto *plan = &impl.runtime->plan();
+    return plan->excluded().contains(id) || impl.runtime->failures().contains(id) ||
+           impl.runtime->blocked().contains(id) || !plan->initial().contains(id);
 }
-const native_sdk::host::ModuleRuntime *NativeModuleHost::runtime() const { return nullptr; }
-const native_sdk::host::ModulePlan *NativeModuleHost::plan() const { return nullptr; }
+const native_sdk::host::ModuleRuntime *NativeModuleHost::runtime() const { return impl_->runtime.get(); }
+const native_sdk::host::ModulePlan *NativeModuleHost::plan() const {
+    return impl_->runtime ? &impl_->runtime->plan() : nullptr;
+}
 
 #endif
 

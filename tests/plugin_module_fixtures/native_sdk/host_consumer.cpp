@@ -23,6 +23,7 @@ extern "C" NATIVE_SDK_SECTION constinit const struct {
 static long long g_tick;
 
 static int test_service_fn(int value) { return value + 1; }
+static void test_service_invoke(void *, const unsigned long long *, unsigned long long *) {}
 
 extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     auto *host = ds::native_host::bind_host();
@@ -36,7 +37,8 @@ extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     host->Log(1, "host consumer init");
     const unsigned char types[2] = {3, 3}; // GiType::I32 return, I32 arg
     if (!host->PublishService("test.service", types, 2,
-                              reinterpret_cast<void *>(&test_service_fn), nullptr))
+                              reinterpret_cast<void *>(&test_service_fn),
+                              reinterpret_cast<void *>(&test_service_invoke)))
         return false;
     const unsigned char query_types[2] = {3, 3};
     auto *service = reinterpret_cast<int (*)(int)>(
