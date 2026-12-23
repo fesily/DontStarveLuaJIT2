@@ -774,8 +774,9 @@ bool shutdown_cross_mode(const std::string &game_path, const std::string &host_p
     options.game = game_image(game_path, loaded);
     options.config = &config;
     options.callbacks.publish_service = [](const char *name, const GiType *types, size_t count,
-                                           void *fn, ds_plugin_invoke_fn) {
-        return ds::plugin::register_service(name, types, count, fn);
+                                           void *fn, ds_plugin_invoke_fn invoke) {
+        return ds::plugin::register_service(name, types, count, fn) &&
+               ds::plugin::register_game_injector_export(name, types, count, fn, invoke);
     };
     NativeModuleHost host;
     const auto result = host.start(options, {host_path, rollback_path},
@@ -784,24 +785,129 @@ bool shutdown_cross_mode(const std::string &game_path, const std::string &host_p
         std::cerr << "cross-thread shutdown setup failed: ok=" << result.ok << " detail=" << result.detail << "\n";
         return false;
     }
-    bool shutdown_ok = false;
-    std::thread closer([&] { shutdown_ok = host.shutdown(); });
-    closer.join();
     const auto tick = reinterpret_cast<long long (*)()>(
         host.module_symbol("host.consumer", "host_consumer_tick"));
     const auto rollback_shutdown = reinterpret_cast<int (*)()>(
         host.module_symbol("rollback.consumer", "rollback_shutdown_calls"));
+    if (!host.running() || !tick || tick() == 0 ||
+        !ds::plugin::lookup_service("test.service") ||
+        !game_injector_export_exists("test.service") ||
+        !rollback_shutdown) {
+        std::cerr << "cross-thread shutdown initial state wrong\n";
+        return false;
+    }
+    bool wrong_thread_result = true;
+    std::thread closer([&] { wrong_thread_result = host.shutdown(); });
+    closer.join();
+    if (wrong_thread_result) {
+        std::cerr << "cross-thread shutdown was not rejected\n";
+        return false;
+    }
+    if (!host.running() || tick() == 0 ||
+        !ds::plugin::lookup_service("test.service") ||
+        !game_injector_export_exists("test.service")) {
+        std::cerr << "rejected cross-thread shutdown damaged the running host\n";
+        return false;
+    }
+    const bool shutdown_ok = host.shutdown();
     if (!shutdown_ok || host.running() || (tick && tick() != 0) ||
-        !rollback_shutdown || rollback_shutdown() != 0 ||
-        ds::plugin::lookup_service("test.service") != nullptr) {
-        std::cerr << "cross-thread shutdown failed: ok=" << shutdown_ok
+        rollback_shutdown() != 0 ||
+        ds::plugin::lookup_service("test.service") != nullptr ||
+        game_injector_export_exists("test.service")) {
+        std::cerr << "same-thread shutdown failed: ok=" << shutdown_ok
                   << " running=" << host.running()
                   << " tick=" << (tick ? tick() : -1)
                   << " rollback_shutdown=" << (rollback_shutdown ? rollback_shutdown() : -1)
-                  << " service=" << (ds::plugin::lookup_service("test.service") != nullptr) << "\n";
+                  << " service=" << (ds::plugin::lookup_service("test.service") != nullptr)
+                  << " lua=" << game_injector_export_exists("test.service") << "\n";
         return false;
     }
-    std::cout << "shutdown_cross mode ok: only actual Running module stopped, failed module untouched, service revoked\n";
+    // Prove the startup thread's thread_local ModuleSession was closed and
+    // clear: start a brand-new host in a fresh scope on the same thread.
+    {
+        NativeModuleHost second;
+        const auto second_result = second.start(options, {host_path}, {"host.consumer"});
+        if (!second_result.ok || !second.running() ||
+            !ds::plugin::lookup_service("test.service") ||
+            !game_injector_export_exists("test.service")) {
+            std::cerr << "second host failed to start on the same thread: ok=" << second_result.ok
+                      << " detail=" << second_result.detail << "\n";
+            return false;
+        }
+        if (!second.shutdown() || second.running() ||
+            ds::plugin::lookup_service("test.service") ||
+            game_injector_export_exists("test.service")) {
+            std::cerr << "second host shutdown failed on same thread\n";
+            return false;
+        }
+    }
+    std::cout << "shutdown_cross mode ok: cross-thread rejected; same-thread shutdown closed session, revoked services/Lua and reopened host\n";
+    return true;
+}
+
+bool uninit_no_fini_mode(const std::string &game_path, const std::string &module_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    const auto marker = std::filesystem::temp_directory_path() / "ds_native_sdk_uninit_marker";
+    std::error_code ec;
+    std::filesystem::remove(marker, ec);
+    setenv("DS_NATIVE_SDK_UNINIT_FILE", marker.c_str(), 1);
+    bool failed_at_link = false;
+    {
+        NativeHostOptions options;
+        options.game = game_image(game_path, loaded);
+        NativeModuleHost host;
+        const auto result = host.start(options, {module_path}, {"uninit.consumer"});
+        failed_at_link = !result.ok &&
+                         (result.detail.find("missing native SDK relocation slot") != std::string::npos ||
+                          result.failures.contains("uninit.consumer"));
+        if (result.ok) {
+            unsetenv("DS_NATIVE_SDK_UNINIT_FILE");
+            std::cerr << "uninit fixture unexpectedly started\n";
+            return false;
+        }
+        if (std::filesystem::exists(marker)) {
+            unsetenv("DS_NATIVE_SDK_UNINIT_FILE");
+            std::cerr << "uninit fixture constructor ran despite link failure\n";
+            return false;
+        }
+    }
+    unsetenv("DS_NATIVE_SDK_UNINIT_FILE");
+    std::ifstream input(marker, std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>(input), {}};
+    std::filesystem::remove(marker, ec);
+    if (!failed_at_link || !contents.empty()) {
+        std::cerr << "uninit_no_fini failed: link_failed=" << failed_at_link
+                  << " marker='" << contents << "'\n";
+        return false;
+    }
+    std::cout << "uninit_no_fini mode ok: link failure before init_array did not run constructor or destructor\n";
+    return true;
+}
+
+bool link_only_failure_mode(const std::string &game_path, const std::string &provider_path,
+                            const std::string &consumer_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    NativeModuleHost host;
+    std::string detail;
+    if (!register_testext_contract(host, detail)) {
+        std::cerr << "register TestExt failed: " << detail << "\n";
+        return false;
+    }
+    NativeHostOptions options;
+    options.game = game_image(game_path, loaded);
+    const auto result = host.start(options, {provider_path, consumer_path}, {"ext.consumer"});
+    if (result.ok || !result.failures.contains("ext.provider")) {
+        std::cerr << "link-only failure setup wrong: ok=" << result.ok << " detail=" << result.detail << "\n";
+        return false;
+    }
+    if (std::find(result.loaded_order.begin(), result.loaded_order.end(), "ext.provider") !=
+        result.loaded_order.end()) {
+        std::cerr << "failed link-only provider was reported as loaded\n";
+        return false;
+    }
+    std::cout << "link_only_failure mode ok: map-only failed provider was not reported as loaded\n";
     return true;
 }
 
@@ -810,7 +916,7 @@ bool shutdown_cross_mode(const std::string &game_path, const std::string &host_p
 int main(int argc, char **argv) {
     if (argc < 8) {
         std::cerr << "usage: " << argv[0]
-                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so] [full_relro.so] [failpartial.so] [finalizer.so]\n";
+                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so] [full_relro.so] [failpartial.so] [finalizer.so] [uninit.so] [broken_provider.so]\n";
         return 2;
     }
     const std::string mode = argv[1];
@@ -830,6 +936,10 @@ int main(int argc, char **argv) {
         ok = shutdown_cross_mode(argv[2], argv[4], argv[9]);
     else if (mode == "finalizer" && argc >= 13)
         ok = finalizer_mode(argv[2], argv[12]);
+    else if (mode == "uninit_no_fini" && argc >= 14)
+        ok = uninit_no_fini_mode(argv[2], argv[13]);
+    else if (mode == "link_only_failure" && argc >= 15)
+        ok = link_only_failure_mode(argv[2], argv[14], argv[6]);
     else {
         std::cerr << "unknown mode: " << mode << "\n";
         return 2;

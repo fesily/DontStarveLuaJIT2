@@ -2,6 +2,8 @@
 ds_add_dynamic_plugin(plugin_fps_render
     plugin_fps_render.cpp
     FpsRenderApi.cpp)
+ds_sdk_link_contracts(plugin_fps_render DstSDK InjectorHost FpsRenderSdk)
+
 target_link_libraries(plugin_fps_render PRIVATE
     spdlog::spdlog
     function_relocation)

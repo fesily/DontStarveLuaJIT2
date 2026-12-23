@@ -2,6 +2,8 @@
 ds_add_dynamic_plugin(plugin_network_tick
     plugin_network_tick.cpp
     NetworkTickApi.cpp)
+ds_sdk_link_contracts(plugin_network_tick DstSDK InjectorHost NetworkTickSdk)
+
 target_link_libraries(plugin_network_tick PRIVATE
     spdlog::spdlog
     function_relocation)

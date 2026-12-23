@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.21)
+if(NOT INPUT OR NOT OUTPUT OR NOT CONTRACT)
+    message(FATAL_ERROR "GenerateSdkContractStubDef requires INPUT, OUTPUT and CONTRACT")
+endif()
+if(NOT EXISTS "${INPUT}")
+    message(FATAL_ERROR "Missing generated contract definition: ${INPUT}")
+endif()
+file(STRINGS "${INPUT}" lines)
+set(exports "")
+foreach(line IN LISTS lines)
+    string(STRIP "${line}" entry)
+    if(entry STREQUAL "" OR entry MATCHES "^;" OR entry STREQUAL "EXPORTS" OR entry MATCHES "^LIBRARY[ \t]+")
+        continue()
+    endif()
+    string(REGEX REPLACE "[ \t]+DATA$" "" symbol "${entry}")
+    string(STRIP "${symbol}" symbol)
+    if(symbol STREQUAL "")
+        continue()
+    endif()
+    string(APPEND exports "    ${symbol}=ds_sdk_contract_stub\n")
+endforeach()
+if(exports STREQUAL "")
+    message(FATAL_ERROR "Generated contract definition has no exports: ${INPUT}")
+endif()
+file(WRITE "${OUTPUT}"
+    "; Generated Windows contract trap stub.\n"
+    "LIBRARY ${CONTRACT}.dll\n"
+    "EXPORTS\n"
+    "${exports}"
+    "    ds_sdk_contract_stub\n")

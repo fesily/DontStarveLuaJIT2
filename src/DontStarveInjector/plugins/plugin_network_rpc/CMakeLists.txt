@@ -2,6 +2,8 @@
 ds_add_dynamic_plugin(plugin_network_rpc
     plugin_network_rpc.cpp
     GameNetwork.cpp)
+ds_sdk_link_contracts(plugin_network_rpc DstSDK InjectorHost NetworkRpcSdk)
+
 target_link_libraries(plugin_network_rpc PRIVATE
     spdlog::spdlog
     SLikeNet

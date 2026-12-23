@@ -231,6 +231,30 @@ ds_native_sdk_fixture_module(ds_native_sdk_finalizer_consumer finalizer_consumer
 target_include_directories(ds_native_sdk_finalizer_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
 add_dependencies(ds_native_sdk_finalizer_consumer DstSDK)
 
+# Constructor/destructor marker fixture that maps successfully but fails link
+# because an SDK symbol is present in .dynsym without a relocation slot.
+ds_native_sdk_fixture_module(ds_native_sdk_uninit_consumer uninit_consumer
+    "${DS_NS_FIXTURE_SRC}/uninit_consumer.cpp")
+target_include_directories(ds_native_sdk_uninit_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
+add_dependencies(ds_native_sdk_uninit_consumer DstSDK)
+add_custom_command(TARGET ds_native_sdk_uninit_consumer POST_BUILD
+    COMMAND "${PYTHON_EXECUTABLE_NAME}"
+        "${DS_NS_FIXTURE_SRC}/make_wx_fixture.py" "$<TARGET_FILE:ds_native_sdk_uninit_consumer>"
+    VERBATIM)
+
+# A provider whose executable PT_LOAD is made W+X: map succeeds, link fails.
+# Used to verify failed link-only providers are not reported in loaded_order.
+ds_native_sdk_fixture_module(ds_native_sdk_broken_provider broken_provider
+    "${DS_NS_FIXTURE_SRC}/ext_provider.cpp")
+target_include_directories(ds_native_sdk_broken_provider PRIVATE
+    "${DS_TEST_EXT_OUT}" "${DS_TEST_AUX_OUT}"
+    "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
+add_dependencies(ds_native_sdk_broken_provider ds_native_sdk_test_contracts)
+add_custom_command(TARGET ds_native_sdk_broken_provider POST_BUILD
+    COMMAND "${PYTHON_EXECUTABLE_NAME}"
+        "${DS_NS_FIXTURE_SRC}/make_wx_fixture.py" "$<TARGET_FILE:ds_native_sdk_broken_provider>"
+    VERBATIM)
+
 ds_native_sdk_fixture_module(ds_native_sdk_ext_provider ext_provider
     "${DS_NS_FIXTURE_SRC}/ext_provider.cpp")
 target_include_directories(ds_native_sdk_ext_provider PRIVATE
@@ -293,7 +317,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer
         ds_native_sdk_tls_consumer ds_native_sdk_rollback_consumer
         ds_native_sdk_full_relro_consumer ds_native_sdk_failpartial_consumer
-        ds_native_sdk_finalizer_consumer)
+        ds_native_sdk_finalizer_consumer ds_native_sdk_uninit_consumer
+        ds_native_sdk_broken_provider)
 endfunction()
 
 ds_native_sdk_test_target(test_native_sdk_host "${DS_DST_SDK_OUTPUT}")
@@ -345,9 +370,11 @@ set(_ds_native_sdk_test_args
     "$<TARGET_FILE:ds_native_sdk_rollback_consumer>"
     "$<TARGET_FILE:ds_native_sdk_full_relro_consumer>"
     "$<TARGET_FILE:ds_native_sdk_failpartial_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>")
+    "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_uninit_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_broken_provider>")
 
-foreach(_mode IN ITEMS base attach host provider tls rollback isolation config full_relro malformed failpartial shutdown_cross finalizer)
+foreach(_mode IN ITEMS base attach host provider tls rollback isolation config full_relro malformed failpartial shutdown_cross finalizer uninit_no_fini link_only_failure)
     ds_add_test(offline_plugins native_sdk_${_mode}
         COMMAND $<TARGET_FILE:test_native_sdk_host> ${_mode} ${_ds_native_sdk_test_args})
     set_tests_properties(native_sdk_${_mode} PROPERTIES LABELS "plugin")
@@ -363,7 +390,9 @@ set(_ds_native_sdk_test_args_alt
     "$<TARGET_FILE:ds_native_sdk_rollback_consumer>"
     "$<TARGET_FILE:ds_native_sdk_full_relro_consumer>"
     "$<TARGET_FILE:ds_native_sdk_failpartial_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>")
+    "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_uninit_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_broken_provider>")
 ds_add_test(offline_plugins native_sdk_alt_binding
     COMMAND $<TARGET_FILE:test_native_sdk_host_alt> base ${_ds_native_sdk_test_args_alt})
 set_tests_properties(native_sdk_alt_binding PROPERTIES LABELS "plugin")
@@ -442,6 +471,32 @@ target_include_directories(ds_native_sdk_debug_getsize_zero_check PRIVATE
     "${LUAJIT_INCLUDE_DIR}")
 add_dependencies(ds_native_sdk_debug_getsize_zero_check ds_native_sdk_product)
 
+
+# Platform-independent PE64/Mach-O layout helper tests (synthetic PE headers,
+# section/import bounds rejection, nonzero Mach-O preferred base, underscore
+# normalization). Covers the pure logic used by the Windows/macOS backends.
+add_executable(test_native_platform_layout
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_native_platform_layout.cpp")
+target_compile_features(test_native_platform_layout PRIVATE cxx_std_20)
+target_include_directories(test_native_platform_layout PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core")
+ds_add_test(offline_plugins native_sdk_platform_layout
+    COMMAND $<TARGET_FILE:test_native_platform_layout>)
+set_tests_properties(native_sdk_platform_layout PROPERTIES LABELS "plugin")
+
+# Validate the per-contract Windows .def/.lib/stub-def generation chain on the
+# Linux host (base + InjectorHost + seven extension contracts).
+find_program(DS_TEST_LLVM_DLLTOOL NAMES llvm-dlltool)
+ds_add_test(offline_plugins native_sdk_windows_contract_layout
+    COMMAND ${CMAKE_COMMAND}
+        "-DNATIVE_SDK=$<TARGET_FILE:native-sdk>"
+        "-DDST_WIN_OUT=${CMAKE_BINARY_DIR}/generated/test-dst-sdk-win"
+        "-DPROJECT_ROOT=${CMAKE_SOURCE_DIR}"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/windows_contract_layout"
+        "-DDLLTOOL=${DS_TEST_LLVM_DLLTOOL}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/plugin/check_windows_contract_layout.cmake")
+set_tests_properties(native_sdk_windows_contract_layout PROPERTIES LABELS "plugin")
+add_dependencies(test_native_sdk_host ds_dst_sdk_win_contract)
 
 # Compile the non-Linux host branch on the Linux host by forcing the platform
 # guard. This catches undeclared identifiers, missing includes and type drift

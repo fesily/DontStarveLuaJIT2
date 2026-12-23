@@ -3,6 +3,8 @@ ds_add_dynamic_plugin(plugin_debug_profiler
     plugin_debug_profiler.cpp
     ProfilerApi.cpp
     FullGcPolicy.cpp)
+ds_sdk_link_contracts(plugin_debug_profiler DstSDK InjectorHost)
+
 target_link_libraries(plugin_debug_profiler PRIVATE
     spdlog::spdlog
     function_relocation

@@ -54,10 +54,14 @@ native_sdk_bindings(DstSDK
 
 set(_ds_host_ext_in "${CMAKE_CURRENT_SOURCE_DIR}/injector_host/injector_host.hpp")
 set(_ds_host_ext_out "${DS_INJECTOR_HOST_OUTPUT}")
-add_custom_command(OUTPUT
-        "${_ds_host_ext_out}/InjectorHost.hpp"
-        "${_ds_host_ext_out}/InjectorHostImports.hpp"
-        "${_ds_host_ext_out}/InjectorHostBindings.hpp"
+set(_ds_host_ext_outputs
+    "${_ds_host_ext_out}/InjectorHost.hpp"
+    "${_ds_host_ext_out}/InjectorHostImports.hpp"
+    "${_ds_host_ext_out}/InjectorHostBindings.hpp")
+if(DS_NATIVE_SDK_TRIPLE STREQUAL "x86_64-pc-windows-msvc")
+    list(APPEND _ds_host_ext_outputs "${_ds_host_ext_out}/InjectorHost.def")
+endif()
+add_custom_command(OUTPUT ${_ds_host_ext_outputs}
     COMMAND native-sdk --extension InjectorHost "${_ds_host_ext_in}"
         --target "${DS_NATIVE_SDK_TRIPLE}" --emit-cpp "${_ds_host_ext_out}"
     DEPENDS native-sdk "${_ds_host_ext_in}" VERBATIM)
@@ -80,9 +84,7 @@ add_custom_command(OUTPUT
         "${PROJECT_SOURCE_DIR}/3rd/native-sdk/common/include/NativeService.hpp"
     VERBATIM)
 add_custom_target(ds_injector_host_contract ALL DEPENDS
-    "${_ds_host_ext_out}/InjectorHost.hpp"
-    "${_ds_host_ext_out}/InjectorHostImports.hpp"
-    "${_ds_host_ext_out}/InjectorHostBindings.hpp"
+    ${_ds_host_ext_outputs}
     "${_ds_host_ext_out}/InjectorHostQuery.hpp"
     "${_ds_host_ext_out}/InjectorHostDigest.hpp"
     "${_ds_host_ext_out}/NativeModule.hpp")
@@ -109,10 +111,14 @@ set(_ds_provider_headers_root "${CMAKE_CURRENT_SOURCE_DIR}/providers")
 function(ds_sdk_provider_contract name header digest_macro digest_header)
     set(out "${CMAKE_BINARY_DIR}/generated/sdk-providers/${name}")
     file(MAKE_DIRECTORY "${out}")
-    add_custom_command(OUTPUT
-            "${out}/${name}.hpp"
-            "${out}/${name}Imports.hpp"
-            "${out}/${name}Bindings.hpp"
+    set(_contract_outputs
+        "${out}/${name}.hpp"
+        "${out}/${name}Imports.hpp"
+        "${out}/${name}Bindings.hpp")
+    if(DS_NATIVE_SDK_TRIPLE STREQUAL "x86_64-pc-windows-msvc")
+        list(APPEND _contract_outputs "${out}/${name}.def")
+    endif()
+    add_custom_command(OUTPUT ${_contract_outputs}
         COMMAND $<TARGET_FILE:native-sdk> --extension ${name} "${header}"
             --target "${DS_NATIVE_SDK_TRIPLE}" --emit-cpp "${out}"
         DEPENDS native-sdk "${header}" VERBATIM)
@@ -136,9 +142,7 @@ function(ds_sdk_provider_contract name header digest_macro digest_header)
             "${PROJECT_SOURCE_DIR}/3rd/native-sdk/common/include/NativeService.hpp"
         VERBATIM)
     add_custom_target("ds_sdk_contract_${name}" ALL DEPENDS
-        "${out}/${name}.hpp"
-        "${out}/${name}Imports.hpp"
-        "${out}/${name}Bindings.hpp"
+        ${_contract_outputs}
         "${out}/${name}Query.hpp"
         "${out}/${digest_header}"
         "${out}/NativeModule.hpp"
@@ -174,11 +178,10 @@ endforeach()
 unset(_name)
 unset(_dir)
 
-# --- Windows import libraries ------------------------------------------------
-# Plugins and providers link against a logical DstSDK.dll import library that
-# covers the base contract plus every extension accessor. The host PE backend
-# maps modules itself, binds SDK imports from the ModuleRuntime plan, and never
-# loads DstSDK.dll from disk.
+# --- Windows per-contract import libraries, stubs and provider exports ------
+# Each contract owns <Contract>.lib and a minimal <Contract>.dll stub exporting
+# every contract symbol as a trap. Plugins/providers link only the contract .lib
+# they consume; strict GumImports checks then map <Contract>.dll to that owner.
 if(WIN32)
     find_program(DS_LLVM_DLLTOOL NAMES llvm-dlltool
         HINTS "${DST_SDK_CLANG_ROOT}/bin" "${CMAKE_BINARY_DIR}/llvm/bin")
@@ -187,52 +190,113 @@ if(WIN32)
         find_program(DS_MSVC_LIB NAMES lib.exe HINTS "${_ds_cl_dir}")
     endif()
     if(NOT DS_LLVM_DLLTOOL AND NOT DS_MSVC_LIB)
-        message(FATAL_ERROR "Windows Native SDK import library requires llvm-dlltool or MSVC lib.exe")
+        message(FATAL_ERROR "Windows Native SDK import libraries require llvm-dlltool or MSVC lib.exe")
     endif()
-    set(_ds_win_import_dir "${CMAKE_BINARY_DIR}/generated/dst-sdk-windows")
-    set(_ds_win_def "${_ds_win_import_dir}/DstSDK.def")
-    set(_ds_win_lib "${_ds_win_import_dir}/DstSDK.lib")
-    set(_ds_win_headers
-        "${DS_INJECTOR_HOST_OUTPUT}/InjectorHostImports.hpp")
-    foreach(_name IN ITEMS NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk)
-        get_property(_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${_name}")
-        list(APPEND _ds_win_headers "${_dir}/${_name}Imports.hpp")
+    set(_ds_win_contract_dir "${CMAKE_BINARY_DIR}/generated/dst-sdk-windows")
+    file(MAKE_DIRECTORY "${_ds_win_contract_dir}")
+    set(_ds_win_stub_archive_dir "${_ds_win_contract_dir}/stub-archive")
+    set(DS_SDK_WINDOWS_STUB_DIR "${_ds_win_contract_dir}" CACHE INTERNAL "")
+    set(_ds_win_contracts
+        DstSDK InjectorHost
+        NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk)
+    set(_ds_win_artifact_outputs)
+    set(_ds_win_stub_targets)
+    set(_ds_win_stub_files)
+    foreach(_contract IN LISTS _ds_win_contracts)
+        if(_contract STREQUAL "DstSDK")
+            set(_def "${DS_DST_SDK_OUTPUT}/DstSDK.def")
+            set(_contract_dep DstSDK)
+        elseif(_contract STREQUAL "InjectorHost")
+            set(_def "${DS_INJECTOR_HOST_OUTPUT}/InjectorHost.def")
+            set(_contract_dep ds_injector_host_contract)
+        else()
+            get_property(_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${_contract}")
+            set(_def "${_dir}/${_contract}.def")
+            set(_contract_dep "ds_sdk_contract_${_contract}")
+        endif()
+        set(_lib "${_ds_win_contract_dir}/${_contract}.lib")
+        set(_stub_def "${_ds_win_contract_dir}/${_contract}.stub.def")
+        if(DS_LLVM_DLLTOOL)
+            set(_import_cmd "${DS_LLVM_DLLTOOL}" -m i386:x86-64 -d "${_def}" -l "${_lib}")
+        else()
+            set(_import_cmd "${DS_MSVC_LIB}" /nologo /machine:x64 "/def:${_def}" "/out:${_lib}")
+        endif()
+        add_custom_command(
+            OUTPUT "${_lib}"
+            COMMAND ${_import_cmd}
+            DEPENDS "${_def}" VERBATIM)
+        add_custom_command(
+            OUTPUT "${_stub_def}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DINPUT=${_def}" "-DOUTPUT=${_stub_def}" "-DCONTRACT=${_contract}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/GenerateSdkContractStubDef.cmake"
+            DEPENDS "${_def}" "${PROJECT_SOURCE_DIR}/cmake/GenerateSdkContractStubDef.cmake"
+            VERBATIM)
+        add_library("ds_sdk_stub_${_contract}" MODULE
+            "${PROJECT_SOURCE_DIR}/cmake/SdkContractStub.cpp"
+            "${_stub_def}")
+        target_link_options("ds_sdk_stub_${_contract}" PRIVATE "/NOENTRY")
+        set_target_properties("ds_sdk_stub_${_contract}" PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "${_contract}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_ds_win_stub_archive_dir}"
+            LIBRARY_OUTPUT_DIRECTORY "${_ds_win_contract_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${_ds_win_contract_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${_ds_win_stub_archive_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${_ds_win_stub_archive_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_win_stub_archive_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_win_contract_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_win_contract_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_win_contract_dir}")
+        add_dependencies("ds_sdk_stub_${_contract}" ${_contract_dep})
+        set(DS_SDK_WINDOWS_LIB_${_contract} "${_lib}" CACHE INTERNAL "")
+        list(APPEND _ds_win_artifact_outputs "${_lib}")
+        list(APPEND _ds_win_stub_targets "ds_sdk_stub_${_contract}")
+        list(APPEND _ds_win_stub_files "$<TARGET_FILE:ds_sdk_stub_${_contract}>")
+        install(TARGETS "ds_sdk_stub_${_contract}"
+            RUNTIME DESTINATION deps
+            LIBRARY DESTINATION deps
+            COMPONENT deps)
     endforeach()
-    if(DS_LLVM_DLLTOOL)
-        set(_ds_win_import_command "${DS_LLVM_DLLTOOL}" -m i386:x86-64 -d "${_ds_win_def}" -l "${_ds_win_lib}")
-    else()
-        set(_ds_win_import_command "${DS_MSVC_LIB}" /nologo /machine:x64 "/def:${_ds_win_def}" "/out:${_ds_win_lib}")
-    endif()
-    add_custom_command(
-        OUTPUT "${_ds_win_def}" "${_ds_win_lib}"
-        COMMAND "${CMAKE_COMMAND}"
-            "-DINPUT=${DS_DST_SDK_OUTPUT}/DstSDK.def"
-            "-DOUTPUT=${_ds_win_def}"
-            "-DIMPORT_HEADERS=${_ds_win_headers}"
-            -P "${PROJECT_SOURCE_DIR}/cmake/CombineSdkWindowsDef.cmake"
-        COMMAND ${_ds_win_import_command}
-        DEPENDS
-            "${DS_DST_SDK_OUTPUT}/DstSDK.def"
-            ${_ds_win_headers}
-            "${PROJECT_SOURCE_DIR}/cmake/CombineSdkWindowsDef.cmake"
-            "${DS_INJECTOR_HOST_OUTPUT}/InjectorHostImports.hpp"
-        VERBATIM)
-    add_custom_target(ds_sdk_windows_import_lib ALL DEPENDS
-        "${_ds_win_def}" "${_ds_win_lib}")
-    add_dependencies(ds_sdk_windows_import_lib
-        DstSDK ds_injector_host_contract ds_sdk_provider_contracts)
-    set(DS_SDK_WINDOWS_IMPORT_LIB "${_ds_win_lib}" CACHE INTERNAL "")
-    unset(_ds_win_import_dir)
-    unset(_ds_win_def)
-    unset(_ds_win_lib)
-    unset(_ds_win_headers)
-    unset(_ds_win_import_command)
+    add_custom_target(ds_sdk_windows_contract_artifacts ALL
+        DEPENDS ${_ds_win_artifact_outputs})
+    add_dependencies(ds_sdk_windows_contract_artifacts ${_ds_win_stub_targets})
+    set(DS_SDK_WINDOWS_STUBS "${_ds_win_stub_files}" CACHE INTERNAL "")
     unset(_ds_cl_dir)
-    unset(_name)
+    unset(_contract)
+    unset(_def)
+    unset(_contract_dep)
     unset(_dir)
+    unset(_lib)
+    unset(_stub_def)
+    unset(_import_cmd)
+    unset(_ds_win_contract_dir)
+    unset(_ds_win_stub_archive_dir)
+    unset(_ds_win_contracts)
+    unset(_ds_win_artifact_outputs)
+    unset(_ds_win_stub_targets)
+    unset(_ds_win_stub_files)
 endif()
 
-# --- Independent provider modules (.so) -------------------------------------
+function(ds_sdk_link_contract target contract)
+    if(WIN32)
+        if(NOT DEFINED DS_SDK_WINDOWS_LIB_${contract})
+            message(FATAL_ERROR "Missing Windows Native SDK contract library for ${contract}")
+        endif()
+        target_link_libraries(${target} PRIVATE "${DS_SDK_WINDOWS_LIB_${contract}}")
+        if(TARGET ds_sdk_windows_contract_artifacts)
+            add_dependencies(${target} ds_sdk_windows_contract_artifacts)
+        endif()
+    endif()
+endfunction()
+
+function(ds_sdk_link_contracts target)
+    foreach(_contract IN LISTS ARGN)
+        ds_sdk_link_contract(${target} ${_contract})
+    endforeach()
+endfunction()
+
+# --- Independent provider modules (.so/.dll) ---------------------------------
 function(ds_sdk_provider_module target output_name contract_name)
     add_library(${target} MODULE ${ARGN})
     target_compile_features(${target} PRIVATE cxx_std_23)
@@ -243,9 +307,14 @@ function(ds_sdk_provider_module target output_name contract_name)
         "${CMAKE_CURRENT_SOURCE_DIR}/providers")
     set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "${output_name}")
     add_dependencies(${target} DstSDK "ds_sdk_contract_${contract_name}" ds_sdk_provider_contracts)
-    if(WIN32 AND TARGET ds_sdk_windows_import_lib)
-        target_link_libraries(${target} PRIVATE "${DS_SDK_WINDOWS_IMPORT_LIB}")
-        add_dependencies(${target} ds_sdk_windows_import_lib)
+    if(WIN32)
+        ds_sdk_link_contract(${target} DstSDK)
+        # Export the exact generated MSVC accessor name for this contract.
+        target_sources(${target} PRIVATE "${contract_dir}/${contract_name}.def")
+        add_dependencies(${target} "ds_sdk_contract_${contract_name}")
+        if(TARGET ds_sdk_windows_contract_artifacts)
+            add_dependencies(${target} ds_sdk_windows_contract_artifacts)
+        endif()
     endif()
     if(APPLE)
         target_link_options(${target} PRIVATE "-Wl,-undefined,dynamic_lookup")

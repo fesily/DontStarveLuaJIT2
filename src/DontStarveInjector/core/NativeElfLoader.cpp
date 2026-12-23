@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -107,16 +108,21 @@ struct TlsModule {
     std::size_t size = 0;
     std::size_t align = 1;
     std::vector<std::uint8_t> init;
+    // Thread ids that currently own a synthetic TLS block for this module.
+    // Cleared by each thread's ThreadTlsState destructor and by
+    // forget_thread_tls_module(). Immortal registry storage keeps thread-exit
+    // cleanup safe during process shutdown.
+    std::set<std::thread::id> users;
 };
 
 std::mutex &tls_registry_mutex() {
-    static std::mutex mutex;
-    return mutex;
+    static auto *mutex = new std::mutex();
+    return *mutex;
 }
 
 std::map<std::size_t, TlsModule> &tls_registry() {
-    static std::map<std::size_t, TlsModule> registry;
-    return registry;
+    static auto *registry = new std::map<std::size_t, TlsModule>();
+    return *registry;
 }
 
 std::size_t next_tls_module_id() {
@@ -160,13 +166,46 @@ struct TlsAllocation {
 
 // Per-thread synthetic TLS blocks are allocated lazily. The map itself is
 // template-owned by the host, not by the custom-mapped plugin.
+struct ThreadTlsState {
+    std::map<std::size_t, TlsAllocation> blocks;
+    ~ThreadTlsState() {
+        if (blocks.empty()) return;
+        const auto self = std::this_thread::get_id();
+        std::lock_guard lock(tls_registry_mutex());
+        for (const auto &[id, allocation] : blocks) {
+            (void) allocation;
+            auto module = tls_registry().find(id);
+            if (module != tls_registry().end()) module->second.users.erase(self);
+        }
+    }
+};
+
+ThreadTlsState &thread_tls_state() {
+    thread_local ThreadTlsState state;
+    return state;
+}
+
 std::map<std::size_t, TlsAllocation> &thread_tls_blocks() {
-    thread_local std::map<std::size_t, TlsAllocation> blocks;
-    return blocks;
+    return thread_tls_state().blocks;
 }
 
 void forget_thread_tls_module(std::size_t id) {
-    if (id) thread_tls_blocks().erase(id);
+    if (!id) return;
+    const auto erased = thread_tls_blocks().erase(id);
+    (void) erased;
+    std::lock_guard lock(tls_registry_mutex());
+    auto module = tls_registry().find(id);
+    if (module != tls_registry().end()) module->second.users.erase(std::this_thread::get_id());
+}
+
+bool tls_module_has_other_thread_users(std::size_t id, std::thread::id self) {
+    std::lock_guard lock(tls_registry_mutex());
+    const auto module = tls_registry().find(id);
+    if (module == tls_registry().end()) return false;
+    for (const auto &user : module->second.users) {
+        if (user != self) return true;
+    }
+    return false;
 }
 
 void *host_tls_get_addr(void *raw_index) {
@@ -191,6 +230,10 @@ void *host_tls_get_addr(void *raw_index) {
             if (posix_memalign(&memory, alloc_align, module.size) != 0 || !memory) return nullptr;
             std::memcpy(memory, module.init.data(), module.size);
             slot.block.reset(memory);
+            std::lock_guard lock(tls_registry_mutex());
+            auto registered = tls_registry().find(index.module);
+            if (registered != tls_registry().end())
+                registered->second.users.insert(std::this_thread::get_id());
         }
         return static_cast<std::uint8_t *>(slot.block.get()) + index.offset;
     }
@@ -426,7 +469,47 @@ bool register_eh_frame(LoadedNativeElf &elf, std::string &error) {
 } // namespace
 
 void LoadedNativeElf::reset() {
-    if (mapped_base) {
+    bool pinned_tls = false;
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
+    // Custom-mapped ELF TLS is single-thread synthetic TLS. If another live
+    // thread has already materialized a block for this module, production
+    // modules stay resident (pinned): only the calling thread's slot and
+    // metadata are forgotten, and the image/registry are intentionally not
+    // reclaimed. Full cross-live-thread C++ thread_local dynamic unload is not
+    // supported and is never claimed here.
+    if (tls_modid) {
+        pinned_tls = tls_module_has_other_thread_users(tls_modid, std::this_thread::get_id());
+        forget_thread_tls_module(tls_modid);
+        if (!pinned_tls) unregister_tls_module(tls_modid);
+    }
+#endif
+    if (pinned_tls) {
+        // Pinned resident module: skip finalization/unmap/dlclose and leave the
+        // synthetic TLS registry entry for the other live threads. The object
+        // drops its bookkeeping; the mapping deliberately remains owned by the
+        // process until exit.
+        tls_modid = 0;
+        dependency_handles.clear();
+        mapped_base = nullptr;
+        mapped_size = 0;
+        eh_frame = 0;
+        eh_frame_registered = false;
+        protected_pages = false;
+        initialized = false;
+        resident = {};
+        soname.clear();
+        exports.clear();
+        initializers.clear();
+        finalizers.clear();
+        fini = 0;
+        segments.clear();
+        relro_pages.clear();
+        return;
+    }
+    // Only images that completed run_native_elf_initializers() may run
+    // DT_FINI_ARRAY/DT_FINI. A module that mapped but failed linking before
+    // constructors ran must not execute destructors on uninitialized state.
+    if (mapped_base && initialized) {
         for (auto it = finalizers.rbegin(); it != finalizers.rend(); ++it) {
             if (*it) reinterpret_cast<void (*)()>(*it)();
         }
@@ -439,13 +522,7 @@ void LoadedNativeElf::reset() {
     }
 #endif
     eh_frame_registered = false;
-    if (tls_modid) {
-#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
-        forget_thread_tls_module(tls_modid);
-        unregister_tls_module(tls_modid);
-#endif
-        tls_modid = 0;
-    }
+    if (tls_modid) tls_modid = 0;
 #if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
     if (mapped_base && mapped_size) munmap(mapped_base, mapped_size);
     for (auto it = dependency_handles.rbegin(); it != dependency_handles.rend(); ++it) {
@@ -457,6 +534,7 @@ void LoadedNativeElf::reset() {
     mapped_size = 0;
     eh_frame = 0;
     protected_pages = false;
+    initialized = false;
     resident = {};
     soname.clear();
     exports.clear();
@@ -492,12 +570,14 @@ LoadedNativeElf &LoadedNativeElf::operator=(LoadedNativeElf &&other) noexcept {
     eh_frame = other.eh_frame;
     eh_frame_registered = other.eh_frame_registered;
     protected_pages = other.protected_pages;
+    initialized = other.initialized;
     tls_modid = other.tls_modid;
     other.mapped_base = nullptr;
     other.mapped_size = 0;
     other.eh_frame = 0;
     other.eh_frame_registered = false;
     other.protected_pages = false;
+    other.initialized = false;
     other.tls_modid = 0;
     other.resident = {};
     other.soname.clear();
@@ -1260,6 +1340,27 @@ bool protect_native_elf(LoadedNativeElf &elf, std::string &error) {
     return register_eh_frame(elf, error);
 }
 
+bool run_native_elf_initializers(LoadedNativeElf &elf, std::string &error) {
+    if (elf.initialized) return true;
+    if (!elf.mapped_base || !elf.protected_pages) {
+        error = "cannot run ELF initializers before mapping and protection";
+        return false;
+    }
+    try {
+        for (const auto address : elf.initializers) {
+            if (address) reinterpret_cast<void (*)()>(address)();
+        }
+    } catch (const std::exception &exception) {
+        error = std::string("ELF initializer threw: ") + exception.what();
+        return false;
+    } catch (...) {
+        error = "ELF initializer threw an unknown exception";
+        return false;
+    }
+    elf.initialized = true;
+    return true;
+}
+
 #else
 
 bool load_native_elf(std::string_view, const native_sdk::ContractSymbols &,
@@ -1270,6 +1371,11 @@ bool load_native_elf(std::string_view, const native_sdk::ContractSymbols &,
 }
 
 bool protect_native_elf(LoadedNativeElf &, std::string &error) {
+    error = "native ELF loader is only implemented on Linux";
+    return false;
+}
+
+bool run_native_elf_initializers(LoadedNativeElf &, std::string &error) {
     error = "native ELF loader is only implemented on Linux";
     return false;
 }

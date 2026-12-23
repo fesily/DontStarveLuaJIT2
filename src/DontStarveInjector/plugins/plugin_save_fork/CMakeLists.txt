@@ -2,6 +2,8 @@
 ds_add_dynamic_plugin(plugin_save_fork
     plugin_save_fork.cpp
     GameForkSave.cpp)
+ds_sdk_link_contracts(plugin_save_fork DstSDK InjectorHost)
+
 target_link_libraries(plugin_save_fork PRIVATE
     spdlog::spdlog)
 target_compile_definitions(plugin_save_fork PRIVATE

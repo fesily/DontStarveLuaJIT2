@@ -39,6 +39,10 @@ struct LoadedNativeElf {
     std::size_t eh_frame = 0;
     bool eh_frame_registered = false;
     bool protected_pages = false;
+    // Constructors/DT_INIT_ARRAY are only run by run_native_elf_initializers();
+    // reset() must not invoke finalizers for an image that mapped/linked but
+    // never finished initialization.
+    bool initialized = false;
     std::size_t tls_modid = 0;
 
     LoadedNativeElf() = default;
@@ -63,5 +67,10 @@ bool load_native_elf(std::string_view bytes,
 // all SDK binding and initialization-array writes are complete, before module
 // lifecycle callbacks run.
 bool protect_native_elf(LoadedNativeElf &elf, std::string &error);
+
+// Run DT_INIT and DT_INIT_ARRAY once, after all SDK bindings and page
+// protections are in place. Sets `initialized` only after every initializer
+// returned; failure leaves it false so reset() will not call finalizers.
+bool run_native_elf_initializers(LoadedNativeElf &elf, std::string &error);
 
 } // namespace ds::plugin

@@ -2,6 +2,8 @@
 ds_add_dynamic_plugin(plugin_network_sim
     plugin_network_sim.cpp
     GameNetworkSim.cpp)
+ds_sdk_link_contracts(plugin_network_sim DstSDK InjectorHost NetworkSimSdk)
+
 target_link_libraries(plugin_network_sim PRIVATE
     spdlog::spdlog
     function_relocation)

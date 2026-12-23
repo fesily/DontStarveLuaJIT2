@@ -96,6 +96,8 @@ if (MSVC)
 endif()
 
 ds_add_dynamic_plugin(plugin_core_vm ${PLUGIN_CORE_VM_SOURCES} "${LUA_SURFACE_EMBEDDED}")
+ds_sdk_link_contracts(plugin_core_vm DstSDK InjectorHost CoreVmSdk)
+
 target_include_directories(plugin_core_vm PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(plugin_core_vm GameLuaInjectFramework PluginPackageLoader create_missfuncs)
 if (TARGET luajit-5.1)
