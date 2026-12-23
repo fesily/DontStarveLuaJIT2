@@ -512,7 +512,38 @@ struct NativeModuleHost::Impl {
     std::vector<std::string> mapped_order;
     std::vector<std::string> started_ids;
     std::unordered_set<std::string> linked_ids;
-
+ 
+    ~Impl() {
+        // A custom-mapped module with live non-host-thread TLS users stays
+        // resident. Preserve its full custom SDK dependency closure (including
+        // independent providers without PT_TLS) so surviving threads cannot
+        // observe dangling strong imports after the host is destroyed.
+        std::set<std::string> pinned;
+        for (const auto &[id, elf] : loaded) {
+            if (elf.has_other_thread_tls_users()) pinned.insert(id);
+        }
+        if (!pinned.empty() && runtime) {
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const auto &module : runtime->plan().links().modules) {
+                    if (!pinned.contains(module.consumer)) continue;
+                    for (const auto &[name, edge] : module.imports) {
+                        (void) name;
+                        if (const auto *export_target =
+                                std::get_if<native_sdk::ExportTarget>(&edge.target)) {
+                            if (pinned.insert(export_target->module_id).second) changed = true;
+                        }
+                    }
+                }
+            }
+            for (const auto &id : pinned) {
+                auto it = loaded.find(id);
+                if (it != loaded.end()) it->second.pin_resident();
+            }
+        }
+    }
+ 
     Impl() {
         catalog.add("DstSDK", DST_SDK_CONTRACT_DIGEST, native_sdk::generated::symbols());
         catalog.add("InjectorHost",
@@ -658,7 +689,7 @@ const char *resolve_dst_build_type_string() {
     };
     callbacks.filters["FilteredLowest"] = callbacks.filters["VerifyReleaseString"];
     const auto &table = native_sdk::generated::symbols();
-    const auto it = table.find("CoreVm::build_type(void*)");
+    const auto it = table.find("CoreVm::build_type");
     if (it == table.end()) return nullptr;
     const auto rule = it->second.rules.find("linux");
     if (rule == it->second.rules.end()) return nullptr;
@@ -1106,6 +1137,11 @@ bool NativeModuleHost::shutdown() {
         std::fflush(stderr);
         ok = false;
     }
+    if (ok) {
+        std::fprintf(stderr, "[native-sdk] host shutdown complete: %s\n",
+                     impl.shut_down ? "already stopped" : "session closed");
+        std::fflush(stderr);
+    }
     for (const auto &id : impl.started_ids) {
         if (auto it = impl.services.find(id); it != impl.services.end())
             it->second->revoke_committed();
@@ -1351,6 +1387,7 @@ std::uintptr_t module_base_from_handle(void *handle) { return reinterpret_cast<s
 struct StubSearchState {
     std::mutex mutex;
     std::set<std::wstring> added_dirs;
+    std::map<std::string, HMODULE> modules;
 };
 
 StubSearchState &stub_search_state() {
@@ -1417,16 +1454,44 @@ bool ensure_sdk_stub_search_paths(const std::filesystem::path &module_path, std:
             const auto stub = dir / (std::string(contract) + ".dll");
             std::error_code ec;
             if (!std::filesystem::is_regular_file(stub, ec)) continue;
-            if (!LoadLibraryExW(stub.wstring().c_str(), nullptr,
-                                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
-                                    LOAD_LIBRARY_SEARCH_USER_DIRS)) {
+            HMODULE stub_handle = LoadLibraryExW(
+                stub.wstring().c_str(), nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
+                    LOAD_LIBRARY_SEARCH_USER_DIRS);
+            if (!stub_handle) {
                 const DWORD code = GetLastError();
                 error = "cannot preload SDK stub " + ds::util::path_to_utf8(stub) +
                         " (error " + std::to_string(code) + ")";
                 return false;
             }
+            state.modules.try_emplace(contract, stub_handle);
         }
+    }
+    return true;
+}
+
+bool bind_windows_stub_symbol(const std::string &contract, const std::string &symbol,
+                              std::uintptr_t target, std::string &error) {
+    HMODULE stub = nullptr;
+    {
+        auto &state = stub_search_state();
+        std::lock_guard lock(state.mutex);
+        const auto it = state.modules.find(contract);
+        if (it != state.modules.end()) stub = it->second;
+    }
+    if (!stub) {
+        error = "SDK contract stub not loaded: " + contract;
+        return false;
+    }
+    using BindFn = int (*)(const char *, void *);
+    const auto bind = reinterpret_cast<BindFn>(GetProcAddress(stub, "ds_sdk_stub_bind"));
+    if (!bind) {
+        error = "SDK contract stub lacks ds_sdk_stub_bind: " + contract;
+        return false;
+    }
+    if (!bind(symbol.c_str(), reinterpret_cast<void *>(target))) {
+        error = "SDK contract stub rejected symbol " + symbol + " for " + contract;
+        return false;
     }
     return true;
 }
@@ -1762,7 +1827,7 @@ const char *resolve_dst_build_type_string() {
     std::string error;
     if (!build_native_image(game, native_module_format(), image, error)) return nullptr;
     const auto &table = native_sdk::generated::symbols();
-    const auto it = table.find("CoreVm::build_type(void*)");
+    const auto it = table.find("CoreVm::build_type");
     if (it == table.end()) return nullptr;
     const std::string platform = native_module_format() == native_sdk::PluginFormat::Pe
                                      ? "win"
@@ -1918,6 +1983,29 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
             pe.machine != 0x8664u) {
             throw std::runtime_error("invalid PE module header (" + error + "): " +
                                      ds::util::path_to_utf8(image.path));
+        }
+        std::error_code path_ec;
+        auto absolute_path = std::filesystem::weakly_canonical(image.path, path_ec);
+        if (path_ec || absolute_path.empty()) absolute_path = image.path;
+        if (!ensure_sdk_stub_search_paths(absolute_path, error))
+            throw std::runtime_error("SDK stub setup failed (" + error + "): " +
+                                     ds::util::path_to_utf8(image.path));
+        // Resolve and pre-bind contract stub slots before LoadLibraryExW runs
+        // any CRT/global constructors in this consumer.
+        for (const auto &[name, edge] : module.links().imports) {
+            const auto owner = impl.catalog.symbols.owners.find(name);
+            if (owner == impl.catalog.symbols.owners.end()) continue;
+            std::uintptr_t target = 0;
+            try {
+                target = resolve_target(edge, name, impl.catalog, impl.options.game,
+                                        impl.modules, impl.host_exports);
+            } catch (const std::exception &target_error) {
+                throw std::runtime_error("SDK stub prebind target failed (" +
+                                         std::string(target_error.what()) + "): " + name);
+            }
+            std::string prebind_error;
+            if (!bind_windows_stub_symbol(owner->second, name, target, prebind_error))
+                throw std::runtime_error("SDK stub prebind failed (" + prebind_error + "): " + name);
         }
         if (!map_windows_module(image.path, pe.image_size, platform_module, error))
             throw std::runtime_error("native PE load failed (" + error + "): " + ds::util::path_to_utf8(image.path));
@@ -2105,6 +2193,11 @@ bool NativeModuleHost::shutdown() {
         std::fprintf(stderr, "[native-sdk] error: session shutdown failed: %s\n", error.what());
         std::fflush(stderr);
         ok = false;
+    }
+    if (ok) {
+        std::fprintf(stderr, "[native-sdk] host shutdown complete: %s\n",
+                     impl.shut_down ? "already stopped" : "session closed");
+        std::fflush(stderr);
     }
     for (const auto &id : impl.started_ids) {
         if (auto it = impl.services.find(id); it != impl.services.end()) it->second->revoke_committed();

@@ -44,7 +44,10 @@ struct LoadedNativeElf {
     // never finished initialization.
     bool initialized = false;
     std::size_t tls_modid = 0;
-
+    // Set when NativeModuleHost preserves this image as part of a pinned TLS
+    // dependency closure (including custom SDK providers with no PT_TLS).
+    bool resident_pinned = false;
+ 
     LoadedNativeElf() = default;
     ~LoadedNativeElf();
     LoadedNativeElf(const LoadedNativeElf &) = delete;
@@ -53,6 +56,8 @@ struct LoadedNativeElf {
     LoadedNativeElf &operator=(LoadedNativeElf &&other) noexcept;
 
     void reset();
+    bool has_other_thread_tls_users() const;
+    void pin_resident();
 };
 
 // Linux x86_64 only. `catalog` identifies SDK imports that must remain for the

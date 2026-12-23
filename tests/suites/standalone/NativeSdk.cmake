@@ -189,7 +189,18 @@ set_target_properties(ds_native_sdk_tls_consumer PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${DS_NS_FIXTURE_DIR}")
 target_include_directories(ds_native_sdk_tls_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
 add_dependencies(ds_native_sdk_tls_consumer DstSDK)
-
+ 
+ds_native_sdk_fixture_module(ds_native_sdk_tls_finalizer_consumer tls_finalizer_consumer
+    "${DS_NS_FIXTURE_SRC}/tls_finalizer_consumer.cpp")
+target_include_directories(ds_native_sdk_tls_finalizer_consumer PRIVATE "${DS_DST_SDK_OUTPUT}")
+add_dependencies(ds_native_sdk_tls_finalizer_consumer DstSDK)
+ 
+ds_native_sdk_fixture_module(ds_native_sdk_pin_consumer pin_consumer
+    "${DS_NS_FIXTURE_SRC}/pin_consumer.cpp")
+target_include_directories(ds_native_sdk_pin_consumer PRIVATE
+    "${DS_TEST_EXT_OUT}" "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include")
+add_dependencies(ds_native_sdk_pin_consumer ds_native_sdk_test_contracts)
+ 
 ds_native_sdk_fixture_module(ds_native_sdk_host_consumer host_consumer
     "${DS_NS_FIXTURE_SRC}/host_consumer.cpp")
 target_include_directories(ds_native_sdk_host_consumer PRIVATE
@@ -315,7 +326,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         ds_native_sdk_game_fixture ds_native_sdk_base_consumer ds_native_sdk_base_consumer_alt
         ds_native_sdk_host_consumer ds_native_sdk_ext_provider
         ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer
-        ds_native_sdk_tls_consumer ds_native_sdk_rollback_consumer
+        ds_native_sdk_tls_consumer ds_native_sdk_tls_finalizer_consumer
+        ds_native_sdk_pin_consumer ds_native_sdk_rollback_consumer
         ds_native_sdk_full_relro_consumer ds_native_sdk_failpartial_consumer
         ds_native_sdk_finalizer_consumer ds_native_sdk_uninit_consumer
         ds_native_sdk_broken_provider)
@@ -372,9 +384,11 @@ set(_ds_native_sdk_test_args
     "$<TARGET_FILE:ds_native_sdk_failpartial_consumer>"
     "$<TARGET_FILE:ds_native_sdk_finalizer_consumer>"
     "$<TARGET_FILE:ds_native_sdk_uninit_consumer>"
-    "$<TARGET_FILE:ds_native_sdk_broken_provider>")
-
-foreach(_mode IN ITEMS base attach host provider tls rollback isolation config full_relro malformed failpartial shutdown_cross finalizer uninit_no_fini link_only_failure)
+    "$<TARGET_FILE:ds_native_sdk_broken_provider>"
+    "$<TARGET_FILE:ds_native_sdk_tls_finalizer_consumer>"
+    "$<TARGET_FILE:ds_native_sdk_pin_consumer>")
+ 
+foreach(_mode IN ITEMS base attach host provider tls tls_finalizer pin_provider_closure rollback isolation config full_relro malformed failpartial shutdown_cross finalizer uninit_no_fini link_only_failure)
     ds_add_test(offline_plugins native_sdk_${_mode}
         COMMAND $<TARGET_FILE:test_native_sdk_host> ${_mode} ${_ds_native_sdk_test_args})
     set_tests_properties(native_sdk_${_mode} PROPERTIES LABELS "plugin")

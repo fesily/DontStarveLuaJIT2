@@ -16,32 +16,37 @@ enum class eUsageType : unsigned int {
 }
 
 class FrameProfiler {
-    static void Push();
-    static void PushSingleton();
-    static void Pop();
 }
+
+address function FrameProfiler::Push as FrameProfilerPush;
+address function FrameProfiler::PushSingleton as FrameProfilerPushSingleton;
+address function FrameProfiler::Pop as FrameProfilerPop;
 
 class cNetworkClientObject2 {
-    static void UpdateNetStats();
 }
+
+address function cNetworkClientObject2::UpdateNetStats as UpdateNetStats;
 
 namespace CoreVm {
-    void lua_module();
-    void register_debug_getsize();
-    void execution_error();
-    const char* build_type(void* self);
-    const char* macos_version();
 }
 
+address function CoreVm::lua_module as CoreVm_lua_module;
+address function CoreVm::register_debug_getsize as CoreVm_register_debug_getsize;
+address function CoreVm::execution_error as CoreVm_execution_error;
+address function CoreVm::build_type as CoreVm_build_type;
+address function CoreVm::macos_version as CoreVm_macos_version;
+
 namespace FpsRender {
-    void notebook_mode();
-    void notebook_config();
 }
+
+address function FpsRender::notebook_mode as FpsRender_notebook_mode;
+address function FpsRender::notebook_config as FpsRender_notebook_config;
 
 class NetworkComponent {
     unsigned long long vtablePtr;
-    static void Serialize();
 }
+
+address function NetworkComponent::Serialize as NetworkComponent_Serialize;
 
 class Replica3 {
     unsigned long long vtablePtr;
@@ -49,15 +54,16 @@ class Replica3 {
 }
 
 class RPC4 {
-    static void Signal();
 }
 
+address function RPC4::Signal as RPC4_Signal;
+
 class ReliabilityLayer {
-    static void InitializeVariables();
-    static void SendBitStream(void* self, void* socket, void* sysAddress, void* bitStream,
-                              void* rnRandom, unsigned long long currentTime);
     ~ReliabilityLayer();
 }
+
+address function ReliabilityLayer::InitializeVariables as ReliabilityLayer_InitializeVariables;
+address function ReliabilityLayer::SendBitStream as ReliabilityLayer_SendBitStream;
 
 class NetworkComponentReplica3 {
     NetworkComponentReplica3();
@@ -70,23 +76,26 @@ class HWBuffer {
     unsigned int count;
     unsigned int glBufferID;
     eUsageType usageType;
-    static void Init(void* self, const void* data);
     ~HWBuffer();
 }
+
+address function HWBuffer::Init as HWBuffer_Init;
 
 vtable HWBuffer {
     [2] unsigned int TargetType();
 }
 
 class Batcher {
-    static void Flush(void* self);
 }
 
+address function Batcher::Flush as Batcher_Flush;
+
 namespace NetworkTick {
-    void reset_value();
-    void client_tick_time();
-    void update_fps();
 }
+
+address function NetworkTick::reset_value as NetworkTick_reset_value;
+address function NetworkTick::client_tick_time as NetworkTick_client_tick_time;
+address function NetworkTick::update_fps as NetworkTick_update_fps;
 
 class cEntity {
     float worldPosX;

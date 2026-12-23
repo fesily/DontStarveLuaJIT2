@@ -16,6 +16,6 @@ layout EntityLuaProxy { entity = 0; }
 layout NetworkComponent { vtablePtr = 0x20; }
 layout Replica3 { vtablePtr = 0; networkID = 0x8; }
 
-bind CoreVm::lua_module() = sig("89 48 08 48 83 47 10 10 C3").offset(-0xD);
-bind CoreVm::register_debug_getsize() = sig("53 48 8B 47 18 8B 48 08 FF C9 83 F9 08");
-bind CoreVm::macos_version() = sig("48 8D 05 ?? ?? ?? ?? C3").where(VerifyMacosVersion);
+bind CoreVm::lua_module = sig("89 48 08 48 83 47 10 10 C3").offset(-0xD);
+bind CoreVm::register_debug_getsize = sig("53 48 8B 47 18 8B 48 08 FF C9 83 F9 08");
+bind CoreVm::macos_version = sig("48 8D 05 ?? ?? ?? ?? C3").where(VerifyMacosVersion);

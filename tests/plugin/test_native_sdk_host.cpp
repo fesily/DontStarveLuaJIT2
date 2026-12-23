@@ -555,7 +555,99 @@ bool tls_mode(const std::string &game_path, const std::string &tls_path) {
     std::cout << "tls mode ok: PT_TLS + external TLS + throw/catch and corrupt ELF rejection\n";
     return true;
 }
-
+ 
+bool tls_finalizer_mode(const std::string &game_path, const std::string &module_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    const auto marker = std::filesystem::temp_directory_path() / "ds_native_sdk_tls_finalizer_marker";
+    std::error_code ec;
+    std::filesystem::remove(marker, ec);
+    setenv("DS_NATIVE_SDK_TLS_FINALIZER_FILE", marker.c_str(), 1);
+    bool started_ok = false;
+    {
+        NativeHostOptions options;
+        options.game = game_image(game_path, loaded);
+        NativeModuleHost host;
+        const auto result = host.start(options, {module_path}, {"tls.finalizer.consumer"});
+        if (!result.ok) {
+            unsetenv("DS_NATIVE_SDK_TLS_FINALIZER_FILE");
+            std::cerr << "tls_finalizer start failed: " << result.detail << "\n";
+            for (const auto &[id, detail] : result.failures) std::cerr << "  failure " << id << ": " << detail << "\n";
+            for (const auto &[id, detail] : result.excluded) std::cerr << "  excluded " << id << ": " << detail << "\n";
+            return false;
+        }
+        const auto probe = reinterpret_cast<int (*)()>(
+            host.module_symbol("tls.finalizer.consumer", "tls_finalizer_probe"));
+        if (!probe || probe() != 42) {
+            unsetenv("DS_NATIVE_SDK_TLS_FINALIZER_FILE");
+            std::cerr << "tls_finalizer probe mismatch: " << (probe ? probe() : -1) << "\n";
+            return false;
+        }
+        if (std::filesystem::exists(marker)) {
+            unsetenv("DS_NATIVE_SDK_TLS_FINALIZER_FILE");
+            std::cerr << "tls_finalizer ran before host destruction\n";
+            return false;
+        }
+        started_ok = host.shutdown();
+    }
+    unsetenv("DS_NATIVE_SDK_TLS_FINALIZER_FILE");
+    std::ifstream input(marker, std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>(input), {}};
+    std::filesystem::remove(marker, ec);
+    if (!started_ok || contents != "T42") {
+        std::cerr << "tls_finalizer failed: shutdown=" << started_ok
+                  << " marker='" << contents << "'\n";
+        return false;
+    }
+    std::cout << "tls_finalizer mode ok: destructor read module TLS before TLS retirement\n";
+    return true;
+}
+ 
+bool pin_provider_closure_mode(const std::string &game_path, const std::string &provider_path,
+                               const std::string &consumer_path) {
+    LoadedGame loaded;
+    if (!load_game(game_path, loaded)) return false;
+    int (*release)() = nullptr;
+    {
+        NativeModuleHost host;
+        std::string detail;
+        if (!register_testext_contract(host, detail)) {
+            std::cerr << "register TestExt failed: " << detail << "\n";
+            return false;
+        }
+        NativeHostOptions options;
+        options.game = game_image(game_path, loaded);
+        const auto result = host.start(options, {provider_path, consumer_path}, {"pin.consumer"});
+        if (!result.ok) {
+            std::cerr << "pin_provider_closure start failed: " << result.detail << "\n";
+            for (const auto &[id, failure] : result.failures)
+                std::cerr << "  failure " << id << ": " << failure << "\n";
+            for (const auto &[id, issue] : result.excluded)
+                std::cerr << "  excluded " << id << ": " << issue << "\n";
+            return false;
+        }
+        release = reinterpret_cast<int (*)()>(
+            host.module_symbol("pin.consumer", "pin_consumer_release_and_wait"));
+        if (!release) {
+            std::cerr << "pin.consumer release export missing\n";
+            return false;
+        }
+        if (!host.shutdown()) {
+            std::cerr << "pin_provider_closure shutdown failed\n";
+            return false;
+        }
+    }
+    // Host is destroyed while the pin.consumer worker thread still owns its TLS
+    // block. Releasing the worker now calls the independent provider function.
+    const int value = release();
+    if (value != 42) {
+        std::cerr << "pin_provider_closure worker result mismatch: " << value << "\n";
+        return false;
+    }
+    std::cout << "pin_provider_closure mode ok: pinned TLS consumer kept provider closure mapped\n";
+    return true;
+}
+ 
 bool full_relro_mode(const std::string &game_path, const std::string &provider_path,
                      const std::string &consumer_path) {
     LoadedGame loaded;
@@ -916,7 +1008,7 @@ bool link_only_failure_mode(const std::string &game_path, const std::string &pro
 int main(int argc, char **argv) {
     if (argc < 8) {
         std::cerr << "usage: " << argv[0]
-                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so] [full_relro.so] [failpartial.so] [finalizer.so] [uninit.so] [broken_provider.so]\n";
+                  << " <mode> <game.so> <base.so> <host.so> <provider.so> <consumer.so> <aux.so> [tls.so] [rollback.so] [full_relro.so] [failpartial.so] [finalizer.so] [uninit.so] [broken_provider.so] [tls_finalizer.so] [pin_consumer.so]\n";
         return 2;
     }
     const std::string mode = argv[1];
@@ -926,6 +1018,10 @@ int main(int argc, char **argv) {
     else if (mode == "host") ok = host_mode(argv[2], argv[4]);
     else if (mode == "provider") ok = provider_mode(argv[2], argv[5], argv[6], argv[7]);
     else if (mode == "tls" && argc >= 9) ok = tls_mode(argv[2], argv[8]);
+    else if (mode == "tls_finalizer" && argc >= 17)
+        ok = tls_finalizer_mode(argv[2], argv[15]);
+    else if (mode == "pin_provider_closure" && argc >= 17)
+        ok = pin_provider_closure_mode(argv[2], argv[5], argv[16]);
     else if (mode == "rollback" && argc >= 10) ok = rollback_mode(argv[2], argv[9]);
     else if (mode == "isolation" && argc >= 10) ok = isolation_mode(argv[2], argv[3], argv[4]);
     else if (mode == "config") ok = config_mode(argv[2], argv[4]);

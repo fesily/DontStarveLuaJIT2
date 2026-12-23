@@ -41,9 +41,12 @@ public:
             char *download = nullptr;
         } ctx{};
         static const bool ready = [] {
-            const auto reset = reinterpret_cast<char *>(&dst::NetworkTick::reset_value);
-            const auto tick = reinterpret_cast<char *>(&dst::NetworkTick::client_tick_time);
-            const auto fps = reinterpret_cast<char *>(&dst::NetworkTick::update_fps);
+            const auto reset = reinterpret_cast<char *>(
+                dst::address_of(dst::symbols::NetworkTick_reset_value));
+            const auto tick = reinterpret_cast<char *>(
+                dst::address_of(dst::symbols::NetworkTick_client_tick_time));
+            const auto fps = reinterpret_cast<char *>(
+                dst::address_of(dst::symbols::NetworkTick_update_fps));
             if (!reset || !tick || !fps) return false;
             auto *window = reinterpret_cast<std::array<char, 3> *>(fps + 6);
             protect_memory_writer(window, std::array<char, 3>{char(0x90), char(0x90), char(0xEB)});

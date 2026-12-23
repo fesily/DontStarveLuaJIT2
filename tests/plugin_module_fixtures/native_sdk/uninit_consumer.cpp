@@ -24,12 +24,14 @@ void write_uninit_marker(const char *text) {
         std::fclose(file);
     }
 }
-struct UninitProbe {
-    UninitProbe() { write_uninit_marker("C"); }
-    ~UninitProbe() { write_uninit_marker("D"); }
-};
-UninitProbe g_uninit_probe;
 } // namespace
+
+// Compiler-emitted DT_FINI_ARRAY entry (does not depend on a constructor having
+// run and registered an atexit hook). If reset() ignored initialized, unmap of
+// a link-failed W+X image would execute this destructor and write "D".
+extern "C" __attribute__((destructor)) void uninit_cleanup() {
+    write_uninit_marker("D");
+}
 
 extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() { return true; }
 extern "C" NATIVE_SDK_ENTRY void NativeModuleShutdown() {}

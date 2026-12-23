@@ -206,10 +206,15 @@ namespace {
 
 #if defined(DS_NATIVE_SDK_HOST_ENABLED)
     ds::plugin::NativeModuleHost &native_module_host() {
-        static ds::plugin::NativeModuleHost host;
-        return host;
+        // The host owns a thread-local ModuleSession and must outlive static
+        // C++ destructors: ELF fini() runs after atexit handlers in the game
+        // process, so a function-local static would be destroyed before fini()
+        // can shut the session down. Keep the process-lifetime host immortal
+        // and shut it down explicitly in fini()/DllMain.
+        static auto *host = new ds::plugin::NativeModuleHost();
+        return *host;
     }
-
+ 
     void shutdown_native_module_host() {
         (void) native_module_host().shutdown();
     }

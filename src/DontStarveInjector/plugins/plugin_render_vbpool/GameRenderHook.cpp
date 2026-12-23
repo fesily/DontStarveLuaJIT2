@@ -220,13 +220,13 @@ static bool installPoolHooks() {
 #else
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
 
-    g_hwbuffer_init = reinterpret_cast<uintptr_t>(&dst::HWBuffer::Init);
+    g_hwbuffer_init = reinterpret_cast<uintptr_t>(dst::address_of(dst::symbols::HWBuffer_Init));
 #ifdef _WIN32
     g_hwbuffer_dtor = reinterpret_cast<uintptr_t>(dst::address_of(dst::symbols::HwBufferDestroy));
 #else
     g_hwbuffer_dtor = 0;
 #endif
-    g_batcher_flush = reinterpret_cast<uintptr_t>(&dst::Batcher::Flush);
+    g_batcher_flush = reinterpret_cast<uintptr_t>(dst::address_of(dst::symbols::Batcher_Flush));
     if (!g_hwbuffer_init || !g_hwbuffer_dtor || !g_batcher_flush) {
         return false;
     }

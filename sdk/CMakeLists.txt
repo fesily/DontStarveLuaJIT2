@@ -216,6 +216,7 @@ if(WIN32)
         endif()
         set(_lib "${_ds_win_contract_dir}/${_contract}.lib")
         set(_stub_def "${_ds_win_contract_dir}/${_contract}.stub.def")
+        set(_stub_cpp "${_ds_win_contract_dir}/${_contract}.stub.cpp")
         if(DS_LLVM_DLLTOOL)
             set(_import_cmd "${DS_LLVM_DLLTOOL}" -m i386:x86-64 -d "${_def}" -l "${_lib}")
         else()
@@ -226,15 +227,21 @@ if(WIN32)
             COMMAND ${_import_cmd}
             DEPENDS "${_def}" VERBATIM)
         add_custom_command(
-            OUTPUT "${_stub_def}"
+            OUTPUT "${_stub_def}" "${_stub_cpp}"
             COMMAND "${CMAKE_COMMAND}"
-                "-DINPUT=${_def}" "-DOUTPUT=${_stub_def}" "-DCONTRACT=${_contract}"
+                "-DINPUT=${_def}" "-DOUTPUT=${_stub_def}" "-DSOURCE=${_stub_cpp}"
+                "-DCONTRACT=${_contract}"
                 -P "${PROJECT_SOURCE_DIR}/cmake/GenerateSdkContractStubDef.cmake"
             DEPENDS "${_def}" "${PROJECT_SOURCE_DIR}/cmake/GenerateSdkContractStubDef.cmake"
+                "${PROJECT_SOURCE_DIR}/cmake/SdkContractStubSupport.hpp"
             VERBATIM)
         add_library("ds_sdk_stub_${_contract}" MODULE
             "${PROJECT_SOURCE_DIR}/cmake/SdkContractStub.cpp"
+            "${_stub_cpp}"
             "${_stub_def}")
+        target_compile_features("ds_sdk_stub_${_contract}" PRIVATE cxx_std_17)
+        target_include_directories("ds_sdk_stub_${_contract}" PRIVATE
+            "${PROJECT_SOURCE_DIR}/cmake")
         target_link_options("ds_sdk_stub_${_contract}" PRIVATE "/NOENTRY")
         set_target_properties("ds_sdk_stub_${_contract}" PROPERTIES
             PREFIX ""
@@ -269,6 +276,7 @@ if(WIN32)
     unset(_dir)
     unset(_lib)
     unset(_stub_def)
+    unset(_stub_cpp)
     unset(_import_cmd)
     unset(_ds_win_contract_dir)
     unset(_ds_win_stub_archive_dir)

@@ -373,7 +373,7 @@ bool GameNetworkSimInstallHook(GumInterceptor* interceptor) {
     }
     // SendBitStream hook target from the generated DstSDK contract.
     const uintptr_t send_address =
-        reinterpret_cast<uintptr_t>(&dst::ReliabilityLayer::SendBitStream);
+        reinterpret_cast<uintptr_t>(dst::address_of(dst::symbols::ReliabilityLayer_SendBitStream));
     const bool has_send = send_address != 0;
 
     // ~ReliabilityLayer destructor hook target from the generated DstSDK contract.

@@ -468,27 +468,43 @@ bool register_eh_frame(LoadedNativeElf &elf, std::string &error) {
 
 } // namespace
 
+bool LoadedNativeElf::has_other_thread_tls_users() const {
+#if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
+    return tls_modid != 0 &&
+           tls_module_has_other_thread_users(tls_modid, std::this_thread::get_id());
+#else
+    return false;
+#endif
+}
+
+void LoadedNativeElf::pin_resident() {
+    resident_pinned = true;
+}
+
 void LoadedNativeElf::reset() {
-    bool pinned_tls = false;
+    bool pinned_tls = resident_pinned;
 #if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
     // Custom-mapped ELF TLS is single-thread synthetic TLS. If another live
     // thread has already materialized a block for this module, production
-    // modules stay resident (pinned): only the calling thread's slot and
-    // metadata are forgotten, and the image/registry are intentionally not
-    // reclaimed. Full cross-live-thread C++ thread_local dynamic unload is not
-    // supported and is never claimed here.
+    // modules stay resident (pinned): only the calling thread's slot is
+    // forgotten, and the image/registry are intentionally not reclaimed.
+    // Callers pinning a module must also pin its custom SDK dependency closure
+    // (see NativeModuleHost::Impl::~Impl) so strong imports stay resident.
     if (tls_modid) {
-        pinned_tls = tls_module_has_other_thread_users(tls_modid, std::this_thread::get_id());
-        forget_thread_tls_module(tls_modid);
-        if (!pinned_tls) unregister_tls_module(tls_modid);
+        if (!pinned_tls)
+            pinned_tls = tls_module_has_other_thread_users(tls_modid, std::this_thread::get_id());
+        if (pinned_tls) forget_thread_tls_module(tls_modid);
     }
 #endif
     if (pinned_tls) {
         // Pinned resident module: skip finalization/unmap/dlclose and leave the
         // synthetic TLS registry entry for the other live threads. The object
         // drops its bookkeeping; the mapping deliberately remains owned by the
-        // process until exit.
+        // process until exit. Only the current thread's synthetic slot was
+        // released; arbitrary cross-live-thread thread_local unload is not
+        // supported and is never claimed here.
         tls_modid = 0;
+        resident_pinned = false;
         dependency_handles.clear();
         mapped_base = nullptr;
         mapped_size = 0;
@@ -509,6 +525,8 @@ void LoadedNativeElf::reset() {
     // Only images that completed run_native_elf_initializers() may run
     // DT_FINI_ARRAY/DT_FINI. A module that mapped but failed linking before
     // constructors ran must not execute destructors on uninitialized state.
+    // Finalizers run while the module's TLS, image, .eh_frame and dependencies
+    // are still live.
     if (mapped_base && initialized) {
         for (auto it = finalizers.rbegin(); it != finalizers.rend(); ++it) {
             if (*it) reinterpret_cast<void (*)()>(*it)();
@@ -516,13 +534,18 @@ void LoadedNativeElf::reset() {
         if (fini) reinterpret_cast<void (*)()>(fini)();
     }
 #if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
+    if (tls_modid) {
+        forget_thread_tls_module(tls_modid);
+        unregister_tls_module(tls_modid);
+        tls_modid = 0;
+    }
     if (eh_frame_registered && eh_frame && mapped_base) {
         const auto api = frame_api();
         if (api.dereg) api.dereg(mapped_base + eh_frame);
     }
 #endif
     eh_frame_registered = false;
-    if (tls_modid) tls_modid = 0;
+    tls_modid = 0;
 #if defined(__linux__) && !defined(DS_NATIVE_SDK_FORCE_NONLINUX)
     if (mapped_base && mapped_size) munmap(mapped_base, mapped_size);
     for (auto it = dependency_handles.rbegin(); it != dependency_handles.rend(); ++it) {
@@ -535,6 +558,7 @@ void LoadedNativeElf::reset() {
     eh_frame = 0;
     protected_pages = false;
     initialized = false;
+    resident_pinned = false;
     resident = {};
     soname.clear();
     exports.clear();
@@ -572,6 +596,7 @@ LoadedNativeElf &LoadedNativeElf::operator=(LoadedNativeElf &&other) noexcept {
     protected_pages = other.protected_pages;
     initialized = other.initialized;
     tls_modid = other.tls_modid;
+    resident_pinned = other.resident_pinned;
     other.mapped_base = nullptr;
     other.mapped_size = 0;
     other.eh_frame = 0;
@@ -579,6 +604,7 @@ LoadedNativeElf &LoadedNativeElf::operator=(LoadedNativeElf &&other) noexcept {
     other.protected_pages = false;
     other.initialized = false;
     other.tls_modid = 0;
+    other.resident_pinned = false;
     other.resident = {};
     other.soname.clear();
     other.exports.clear();

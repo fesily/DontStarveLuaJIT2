@@ -98,28 +98,28 @@ Storage decode_storage(std::uintptr_t helper) {
 class CoreVmImpl final : public CoreVmSdk::ICoreVm {
 public:
     unsigned long long LuaModuleAddress() const override {
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::lua_module);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::CoreVm_lua_module));
     }
     unsigned long long RegisterDebugGetsizeAddress() const override {
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::register_debug_getsize);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::CoreVm_register_debug_getsize));
     }
     unsigned long long BuildTypeAddress() const override {
 #if defined(__APPLE__)
         return 0;
 #else
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::build_type);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::CoreVm_build_type));
 #endif
     }
     unsigned long long ExecutionErrorAddress() const override {
 #if defined(__APPLE__)
         return 0;
 #else
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::execution_error);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::CoreVm_execution_error));
 #endif
     }
     unsigned long long MacosVersionAddress() const override {
 #if defined(__APPLE__)
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::macos_version);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::CoreVm_macos_version));
 #else
         return 0;
 #endif
@@ -133,7 +133,8 @@ public:
     }
     long long ReadGameVersionFromMemory() const override {
 #if defined(__APPLE__)
-        const auto accessor = reinterpret_cast<const char *(*)()>(&dst::CoreVm::macos_version);
+        const auto accessor = reinterpret_cast<const char *(*)()>(
+            dst::address_of(dst::symbols::CoreVm_macos_version));
         const char *text = accessor ? accessor() : nullptr;
         if (!text) return -1;
         std::uintptr_t version = 0;

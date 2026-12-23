@@ -26,21 +26,23 @@ class NetworkRpcImpl final : public NetworkRpcSdk::INetworkRpc {
 public:
     unsigned long long Rpc4SignalAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::RPC4::Signal);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::RPC4_Signal));
 #else
         return 0;
 #endif
     }
     unsigned long long ComponentSerializeAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::NetworkComponent::Serialize);
+        return reinterpret_cast<unsigned long long>(
+            dst::address_of(dst::symbols::NetworkComponent_Serialize));
 #else
         return 0;
 #endif
     }
     unsigned long long OrderedStreamsAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::ReliabilityLayer::InitializeVariables);
+        return reinterpret_cast<unsigned long long>(
+            dst::address_of(dst::symbols::ReliabilityLayer_InitializeVariables));
 #else
         return 0;
 #endif

@@ -40,6 +40,70 @@ endfunction()
 
 # Base contract uses the cross-platform win target output.
 check_def(DstSDK "${DST_WIN_OUT}/DstSDK.def" "${DST_WIN_OUT}/DstImports.hpp")
+file(READ "${DST_WIN_OUT}/DstSdk.hpp" dst_win_header)
+file(READ "${DST_WIN_OUT}/DstImports.hpp" dst_win_imports)
+set(_address_imports
+    "CoreVm::lua_module|CoreVm_lua_module"
+    "CoreVm::register_debug_getsize|CoreVm_register_debug_getsize"
+    "CoreVm::execution_error|CoreVm_execution_error"
+    "CoreVm::build_type|CoreVm_build_type"
+    "CoreVm::macos_version|CoreVm_macos_version"
+    "FrameProfiler::Push|FrameProfilerPush"
+    "FrameProfiler::PushSingleton|FrameProfilerPushSingleton"
+    "FrameProfiler::Pop|FrameProfilerPop"
+    "cNetworkClientObject2::UpdateNetStats|UpdateNetStats"
+    "FpsRender::notebook_mode|FpsRender_notebook_mode"
+    "FpsRender::notebook_config|FpsRender_notebook_config"
+    "RPC4::Signal|RPC4_Signal"
+    "NetworkComponent::Serialize|NetworkComponent_Serialize"
+    "ReliabilityLayer::InitializeVariables|ReliabilityLayer_InitializeVariables"
+    "ReliabilityLayer::SendBitStream|ReliabilityLayer_SendBitStream"
+    "HWBuffer::Init|HWBuffer_Init"
+    "Batcher::Flush|Batcher_Flush"
+    "NetworkTick::reset_value|NetworkTick_reset_value"
+    "NetworkTick::client_tick_time|NetworkTick_client_tick_time"
+    "NetworkTick::update_fps|NetworkTick_update_fps")
+foreach(entry IN LISTS _address_imports)
+    string(FIND "${entry}" "|" split)
+    string(SUBSTRING "${entry}" 0 ${split} key)
+    math(EXPR start "${split} + 1")
+    string(SUBSTRING "${entry}" ${start} -1 alias)
+    string(FIND "${dst_win_header}" "NATIVE_SDK_DATA const FunctionAddress ${alias};" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Windows DstSdk.hpp lacks address data slot ${alias} for ${key}")
+    endif()
+    string(FIND "${dst_win_imports}" "\"${key}\"" found_key)
+    if(found_key EQUAL -1)
+        message(FATAL_ERROR "Windows DstImports.hpp lacks address import key ${key}")
+    endif()
+endforeach()
+set(_forbidden_normal_declarations
+    "void lua_module()"
+    "void register_debug_getsize()"
+    "void execution_error()"
+    "char const* build_type(void*)"
+    "char const* macos_version()"
+    "void Push()"
+    "void PushSingleton()"
+    "void Pop()"
+    "void UpdateNetStats()"
+    "void notebook_mode()"
+    "void notebook_config()"
+    "void Serialize()"
+    "void Signal()"
+    "void InitializeVariables()"
+    "void SendBitStream("
+    "void Init("
+    "void Flush("
+    "void reset_value()"
+    "void client_tick_time()"
+    "void update_fps()")
+foreach(decl IN LISTS _forbidden_normal_declarations)
+    string(FIND "${dst_win_header}" "${decl}" found_decl)
+    if(NOT found_decl EQUAL -1)
+        message(FATAL_ERROR "Windows DstSdk.hpp kept normal function declaration: ${decl}")
+    endif()
+endforeach()
 set(_all_defs "${DST_WIN_OUT}/DstSDK.def")
 set(_all_imports "${DST_WIN_OUT}/DstImports.hpp")
 
@@ -69,17 +133,26 @@ foreach(def IN LISTS _all_defs)
         message(FATAL_ERROR "cannot parse LIBRARY from ${def}")
     endif()
     set(stub_def "${WORK_DIR}/${contract}.stub.def")
+    set(stub_cpp "${WORK_DIR}/${contract}.stub.cpp")
     execute_process(COMMAND "${CMAKE_COMMAND}"
-        "-DINPUT=${def}" "-DOUTPUT=${stub_def}" "-DCONTRACT=${contract}"
+        "-DINPUT=${def}" "-DOUTPUT=${stub_def}" "-DSOURCE=${stub_cpp}"
+        "-DCONTRACT=${contract}"
         -P "${PROJECT_ROOT}/cmake/GenerateSdkContractStubDef.cmake"
         RESULT_VARIABLE rc ERROR_VARIABLE stderr)
     if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "stub def generation failed for ${contract}: ${stderr}")
+        message(FATAL_ERROR "stub generation failed for ${contract}: ${stderr}")
     endif()
     file(READ "${stub_def}" stub_text)
+    file(READ "${stub_cpp}" stub_cpp_text)
     if(NOT stub_text MATCHES "LIBRARY ${contract}\\.dll" OR
-       NOT stub_text MATCHES "ds_sdk_contract_stub")
-        message(FATAL_ERROR "invalid stub def for ${contract}")
+       NOT stub_text MATCHES "ds_sdk_stub_bind" OR
+       NOT stub_text MATCHES "ds_sdk_stub_0")
+        message(FATAL_ERROR "invalid trap stub def for ${contract}")
+    endif()
+    if(NOT stub_cpp_text MATCHES "ds_sdk_contract_unbound_trap" OR
+       NOT stub_cpp_text MATCHES "0xFF, 0x25" OR
+       NOT stub_cpp_text MATCHES "ds_sdk_stub_bind")
+        message(FATAL_ERROR "invalid trap stub source for ${contract}")
     endif()
     if(DLLTOOL)
         execute_process(COMMAND "${DLLTOOL}" -m i386:x86-64 -d "${def}"

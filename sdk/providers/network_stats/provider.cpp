@@ -77,7 +77,7 @@ class NetworkStatsImpl final : public NetworkStatsSdk::INetworkStats {
 public:
     unsigned long long UpdateNetStatsAddress() const override {
         if (!ensure_layout()) return 0;
-        return reinterpret_cast<unsigned long long>(&dst::cNetworkClientObject2::UpdateNetStats);
+        return reinterpret_cast<unsigned long long>(dst::address_of(dst::symbols::UpdateNetStats));
     }
 
     int ReadUserId(const void *object, char *out, unsigned int capacity) const override {
@@ -110,7 +110,8 @@ private:
         if (decoded_) return decode_ok_;
         decoded_ = true;
         if (!function_relocation::init_ctx()) return false;
-        const auto anchor = reinterpret_cast<std::uintptr_t>(&dst::cNetworkClientObject2::UpdateNetStats);
+        const auto anchor = reinterpret_cast<std::uintptr_t>(
+            dst::address_of(dst::symbols::UpdateNetStats));
         const auto decoded = ds::net_stats::decode_net_stats(anchor);
         if (decoded) {
             layout_ = *decoded;
