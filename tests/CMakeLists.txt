@@ -29,6 +29,7 @@ include(suites/standalone/Vm.cmake)
 include(suites/standalone/Tooling.cmake)
 include(suites/standalone/Relocation.cmake)
 include(suites/standalone/DoctestLinks.cmake)
+include(suites/standalone/NativeSdk.cmake)
 
 include(suites/game/Signatures.cmake)
 include(suites/game/Runtime.cmake)

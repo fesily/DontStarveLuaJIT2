@@ -407,4 +407,22 @@ bool DynamicPluginLoader::load_module_path(PluginHost &host, const PluginPackage
     return true;
 }
 
+bool DynamicPluginLoader::load_sdk_modules(PluginHost &host, bool is_client,
+                                           const std::vector<std::filesystem::path> &files,
+                                           const std::set<std::string> &roots, std::string *detail) {
+    const auto &starter = host.native_sdk_starter();
+    if (!starter) {
+        if (detail) {
+            *detail = "native SDK host unavailable";
+        }
+        return false;
+    }
+    std::string reason;
+    const bool ok = starter(is_client, files, roots, reason);
+    if (!ok && detail) {
+        *detail = reason.empty() ? "native SDK startup failed" : reason;
+    }
+    return ok;
+}
+
 } // namespace ds::plugin

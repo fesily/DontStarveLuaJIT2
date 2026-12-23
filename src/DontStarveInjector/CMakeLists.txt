@@ -49,6 +49,10 @@ set(SOURCES
         core/EnabledDstMods.cpp
 )
 
+if(DS_NATIVE_SDK_HOST_ENABLED)
+    list(APPEND SOURCES core/NativeModuleHost.cpp core/NativeElfLoader.cpp)
+endif()
+
 # Allocator shim: one portable kernel plus the platform backend (core/alloc/).
 list(APPEND SOURCES core/alloc/AllocShim.cpp)
 if (WIN32)
@@ -133,6 +137,19 @@ endif ()
 
 add_library(Injector SHARED ${SOURCES})
 target_link_libraries(Injector PRIVATE ds_puc51_dump)
+if(DS_NATIVE_SDK_HOST_ENABLED)
+    target_link_libraries(Injector PRIVATE ds_native_sdk_product native_sdk_framework native_sdk_runtime)
+    if(TARGET native_sdk_elf)
+        target_link_libraries(Injector PRIVATE native_sdk_elf)
+    endif()
+    if(TARGET native_sdk_gum_imports)
+        target_link_libraries(Injector PRIVATE native_sdk_gum_imports)
+    endif()
+    if(UNIX)
+        target_link_libraries(Injector PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    add_dependencies(Injector DstSDK ds_injector_host_contract)
+endif()
 if (MSVC)
     target_compile_definitions(Injector PRIVATE SUPPORT_PROGRESS)
 endif()

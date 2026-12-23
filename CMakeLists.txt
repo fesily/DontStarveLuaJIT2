@@ -479,6 +479,47 @@ add_subdirectory("3rd/lua51original")
 
 find_package(nlohmann_json CONFIG REQUIRED)
 
+# Native SDK v6 host integration is Linux x64 only for scheme A. Other
+# platforms keep the existing build path untouched (the host sources carry
+# platform guards for later enablement).
+set(DS_NATIVE_SDK_HOST_ENABLED OFF)
+if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    if(NOT DST_SDK_CLANG_ROOT AND EXISTS "/tmp/dst-native-sdk-clang-root/include/clang-c/Index.h")
+        set(DST_SDK_CLANG_ROOT "/tmp/dst-native-sdk-clang-root" CACHE PATH "LLVM root for Native SDK Clang analysis")
+    endif()
+    set(DST_SDK_BUILD_TOOLS ON CACHE BOOL "Build the Native SDK compiler" FORCE)
+    set(DST_SDK_GUM_IMPORTS ON CACHE BOOL "Build Native SDK Gum ELF import inspection" FORCE)
+    set(DST_SDK_GUM_ELF ON CACHE BOOL "Build Native SDK ELF backend" FORCE)
+    # 3rd/native-sdk registers its own CTest suite when BUILD_TESTING is on;
+    # keep the SDK unit suite runnable standalone and out of the product
+    # test matrix.
+    set(_ds_build_testing_was "${BUILD_TESTING}")
+    set(_ds_native_build_shared_libs "${BUILD_SHARED_LIBS}")
+    set(BUILD_TESTING OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    add_subdirectory("3rd/native-sdk")
+    set(BUILD_SHARED_LIBS "${_ds_native_build_shared_libs}")
+    set(BUILD_TESTING "${_ds_build_testing_was}")
+    unset(_ds_native_build_shared_libs)
+    unset(_ds_build_testing_was)
+    # Keep SDK framework/runtime internals out of libInjector's dynamic symbol
+    # table; LookupService alone opts in with visibility("default").
+    foreach(_ds_sdk_tgt IN ITEMS native_sdk_framework native_sdk_runtime native_sdk_documents
+                                 native_sdk_gum_imports native_sdk_elf native_sdk_gum_image)
+        if(TARGET ${_ds_sdk_tgt})
+            set_target_properties(${_ds_sdk_tgt} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            if(NOT MSVC)
+                set_target_properties(${_ds_sdk_tgt} PROPERTIES
+                    CXX_VISIBILITY_PRESET hidden
+                    VISIBILITY_INLINES_HIDDEN ON)
+            endif()
+        endif()
+    endforeach()
+    unset(_ds_sdk_tgt)
+    add_subdirectory("sdk")
+    set(DS_NATIVE_SDK_HOST_ENABLED ON CACHE INTERNAL "Linux Native SDK host integration enabled")
+endif()
+
 add_subdirectory("src/FunctionRelocation")
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
 
