@@ -138,25 +138,39 @@ bool Engine::Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api) {
         return false;
     }
     started_ = true;
-    Log(2, "[physics_jolt] installed backend=v1 worlds_max=" + std::to_string(options.max_worlds));
+    Log(2, "[physics_jolt] installed backend=v" + std::to_string(api_->version) +
+                   " worlds_max=" + std::to_string(options.max_worlds));
     return true;
 }
 
 void Engine::Shutdown() {
-    std::unique_lock lock(mutex_);
-    if (shutting_down_) {
-        cv_.wait(lock, [&] { return !shutting_down_; });
-        return;
+    PhysicsJoltSdk::IPhysicsJolt* provider = nullptr;
+    bool external = false;
+    {
+        std::unique_lock lock(mutex_);
+        // With no entered calls this thread cannot be one, and shutdown may run
+        // late enough that lazily resolving this module's TLS is unsafe.
+        external = active_calls_ == 0 || !OnCurrentThread(this);
+        if (external) provider = sdk_;
+        if (shutting_down_) {
+            cv_.wait(lock, [&] { return !shutting_down_; });
+        } else if (!started_ && worlds_.empty() && !shutdown_requested_ &&
+                   active_calls_ == 0) {
+            // Nothing to finalize.
+        } else {
+            shutdown_requested_ = true;
+            if (active_calls_ > 0) {
+                if (!external) return; // completed at outer call boundary
+                cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
+            } else {
+                lock.unlock();
+                FinalizeShutdown();
+            }
+        }
     }
-    if (!started_ && worlds_.empty() && !shutdown_requested_) return;
-    shutdown_requested_ = true;
-    if (active_calls_ > 0) {
-        if (OnCurrentThread(this)) return; // completed at outer call boundary
-        cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
-        return;
-    }
-    lock.unlock();
-    FinalizeShutdown();
+    // The entered thread can only defer provider uninstall until its callback
+    // returns; an external waiter must join the provider's drain itself.
+    if (external && provider) provider->Uninstall();
 }
 
 void Engine::FinalizeShutdown() {

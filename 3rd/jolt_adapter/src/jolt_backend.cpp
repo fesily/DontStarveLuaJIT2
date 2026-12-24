@@ -1384,10 +1384,11 @@ namespace {
             !validRayVec(sweepMin) || !validRayVec(sweepMax))
             return 1;
         const Vec3 delta{to.x - from.x, to.y - from.y, to.z - from.z};
-        if (!validRayVec(delta) || delta.x * delta.x + delta.y * delta.y + delta.z * delta.z < 1.0e-12f)
-            return 1;
+        if (!validRayVec(delta)) return 1;
+        const float delta_len_sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
         const bool zero_margins = sweepMin.x == 0.0f && sweepMin.y == 0.0f && sweepMin.z == 0.0f &&
                                   sweepMax.x == 0.0f && sweepMax.y == 0.0f && sweepMax.z == 0.0f;
+        if (zero_margins && delta_len_sq < 1.0e-12f) return 0;
         if (!zero_margins) {
             struct BoxCollector final : JPH::CastShapeBodyCollector {
                 const JoltBackend::Impl *owner;
@@ -1404,20 +1405,38 @@ namespace {
                     if (!(*visitor)(handle)) ForceEarlyOut();
                 }
             };
-            const float min_x = std::min(from.x, to.x) + sweepMin.x;
-            const float min_y = std::min(from.y, to.y) + sweepMin.y;
-            const float min_z = std::min(from.z, to.z) + sweepMin.z;
-            const float max_x = std::max(from.x, to.x) + sweepMax.x;
-            const float max_y = std::max(from.y, to.y) + sweepMax.y;
-            const float max_z = std::max(from.z, to.z) + sweepMax.z;
+            const JPH::AABox box = JPH::AABox::sFromTwoPoints(
+                    JPH::Vec3(from.x + sweepMin.x, from.y + sweepMin.y, from.z + sweepMin.z),
+                    JPH::Vec3(from.x + sweepMax.x, from.y + sweepMax.y, from.z + sweepMax.z));
             BoxCollector box_collector{impl.get(), &visitor};
+            if (delta_len_sq < 1.0e-12f) {
+                struct CollideCollector final : JPH::CollideShapeBodyCollector {
+                    const JoltBackend::Impl *owner;
+                    const std::function<bool(EntityHandle)> *visitor;
+                    CollideCollector(const JoltBackend::Impl *o,
+                                     const std::function<bool(EntityHandle)> *v)
+                            : owner(o), visitor(v) {}
+                    void AddHit(const JPH::BodyID &inResult) override {
+                        const uint32_t index = inResult.GetIndex();
+                        if (index >= owner->handleByBodyIndex.size()) return;
+                        const EntityHandle handle = owner->handleByBodyIndex[index];
+                        if (!handle.valid() || handle.slot >= owner->slots.size()) return;
+                        const auto &entry = owner->slots[handle.slot];
+                        if (!entry.alive || entry.generation != handle.generation) return;
+                        if (!(*visitor)(handle)) ForceEarlyOut();
+                    }
+                };
+                CollideCollector collide_collector{impl.get(), &visitor};
+                impl->physics.GetBroadPhaseQuery().CollideAABox(box, collide_collector);
+                return 0;
+            }
             JPH::AABoxCast cast;
-            cast.mBox = JPH::AABox::sFromTwoPoints(
-                    JPH::Vec3(min_x, min_y, min_z), JPH::Vec3(max_x, max_y, max_z));
-            cast.mDirection = JPH::Vec3::sZero();
+            cast.mBox = box;
+            cast.mDirection = JPH::Vec3(delta.x, delta.y, delta.z);
             impl->physics.GetBroadPhaseQuery().CastAABox(cast, box_collector);
             return 0;
         }
+        if (delta_len_sq < 1.0e-12f) return 0;
         struct Collector final : JPH::RayCastBodyCollector {
             const JoltBackend::Impl *owner;
             const std::function<bool(EntityHandle)> *visitor;

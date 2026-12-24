@@ -994,22 +994,26 @@ bool Bridge::Install(PhysicsJoltSdk::IPhysicsJoltCallbacks* callbacks) {
 void Bridge::Uninstall() {
     if (!impl_) return;
     Impl* impl = impl_.get();
-    {
-        std::unique_lock lock(impl->mutex);
-        if (!impl->installed && !impl->uninstall_requested) return;
+    std::unique_lock lock(impl->mutex);
+    const bool pending = impl->uninstall_requested || impl->finalizing;
+    if (!impl->installed && !pending && impl->active_calls == 0) return;
+    if (impl->installed) {
         impl->callbacks = nullptr;
         impl->uninstall_requested = true;
-        if (impl->active_calls > 0) {
-            if (Impl::on_current_thread(impl)) return;
-            lock.unlock();
-            std::unique_lock wait_lock(impl->mutex);
-            impl->cv.wait(wait_lock, [&] {
-                return impl->active_calls == 0 && !impl->finalizing && !impl->installed;
-            });
-            wait_lock.unlock();
-            return;
-        }
     }
+    // An entered call always owns active_calls, so only resolve thread-local
+    // state when a drain is actually in progress. This also avoids touching a
+    // custom-loaded module's synthetic TLS during late process shutdown.
+    if (impl->active_calls > 0 && Impl::on_current_thread(impl)) return;
+    // An external caller joins the drain even when an entered thread already
+    // completed Engine finalization and deferred provider uninstall.
+    if (impl->active_calls > 0 || impl->finalizing) {
+        impl->cv.wait(lock, [&] {
+            return impl->active_calls == 0 && !impl->finalizing && !impl->installed;
+        });
+        return;
+    }
+    lock.unlock();
     Impl::CompleteUninstall(impl);
 }
 

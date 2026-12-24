@@ -103,6 +103,13 @@ std::mutex g_dtor_gate_mutex;
 std::condition_variable g_dtor_gate_cv;
 bool g_dtor_gate_entered = false;
 bool g_dtor_gate_release = false;
+std::atomic<bool> g_destroy_gate_enabled{false};
+std::mutex g_destroy_gate_mutex;
+std::condition_variable g_destroy_gate_cv;
+bool g_destroy_gate_entered = false;
+bool g_destroy_gate_release = false;
+std::atomic<int> g_gated_destroy_calls{0};
+const DJApi* g_destroy_gate_real_api = nullptr;
 
 __attribute__((noinline)) int fake_step_simulation(void*, float, int max_substeps, float) {
     // Fast replacement writes a 16-byte full redirect over the prologue; keep
@@ -129,6 +136,18 @@ void fake_world_dtor_deleting(void* self) {
     gate_fake_dtor();
     g_original_dtor_deleting.fetch_add(1);
     if (g_dtor_delete_world.load()) delete[] static_cast<std::uint8_t*>(self);
+}
+
+void gated_backend_destroy(void* world) {
+    if (g_destroy_gate_enabled.load()) {
+        std::unique_lock lock(g_destroy_gate_mutex);
+        g_destroy_gate_entered = true;
+        g_destroy_gate_cv.notify_all();
+        g_destroy_gate_cv.wait(lock, [] { return g_destroy_gate_release; });
+    }
+    g_gated_destroy_calls.fetch_add(1);
+    if (g_destroy_gate_real_api && g_destroy_gate_real_api->destroy)
+        g_destroy_gate_real_api->destroy(world);
 }
 void fake_world_sync(void*) { g_original_sync.fetch_add(1); }
 
@@ -681,6 +700,14 @@ void reset_globals() {
         g_dtor_gate_entered = false;
         g_dtor_gate_release = false;
     }
+    g_destroy_gate_enabled = false;
+    {
+        std::lock_guard lock(g_destroy_gate_mutex);
+        g_destroy_gate_entered = false;
+        g_destroy_gate_release = false;
+    }
+    g_gated_destroy_calls = 0;
+    g_destroy_gate_real_api = nullptr;
     g_dtor_delete_world = false;
     g_logs.clear();
 }
@@ -851,7 +878,7 @@ void test_bridge_basic() {
     CHECK(engine.Initialize(&bridge, api));
     CHECK(bridge.Installed());
     CHECK(engine.Started());
-    CHECK(any_log_contains("[physics_jolt] installed"));
+    CHECK(any_log_contains("[physics_jolt] installed backend=v2"));
 
     FakeWorld w1;
     w1.init();
@@ -953,6 +980,9 @@ void test_queries() {
     std::uint8_t* s2 = w.new_shape();
     w.configure_sphere_shape(s2, 0.5f);
     void* far_body = w.add_body(s2, 0.0f, 0.0f, 5.0f, 0.0f, 1, 0xffff);
+    std::uint8_t* s3 = w.new_shape();
+    w.configure_sphere_shape(s3, 0.5f);
+    void* diagonal_body = w.add_body(s3, 0.0f, 0.0f, 28.0f, 0.0f, 1, 0xffff);
     CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
 
     auto** vt = world_clone_vtable(w);
@@ -1075,6 +1105,22 @@ void test_queries() {
         bp_ray_fn(w.broadphase, old_from, old_to, &cb, margin_min, margin_max);
         CHECK(g_original_bp_rays.load() == before);
         CHECK(std::find(cb.proxies.begin(), cb.proxies.end(), near_body) == cb.proxies.end());
+    }
+    // R7: diagonal sweep must exclude off-path bodies inside the segment's
+    // enclosing AABB while including a body along the swept path.
+    {
+        const float diag_from[4] = {-10.0f, 0.0f, 18.0f, 0.0f};
+        const float diag_to[4] = {10.0f, 0.0f, 38.0f, 0.0f};
+        const float margin_min[4] = {-0.2f, -0.2f, -0.2f, 0.0f};
+        const float margin_max[4] = {0.2f, 0.2f, 0.2f, 0.0f};
+        FakeAabbCallback cb;
+        const auto before = g_original_bp_rays.load();
+        bp_ray_fn(w.broadphase, diag_from, diag_to, &cb, margin_min, margin_max);
+        CHECK(g_original_bp_rays.load() == before);
+        CHECK(std::find(cb.proxies.begin(), cb.proxies.end(), near_body) == cb.proxies.end());
+        CHECK(std::find(cb.proxies.begin(), cb.proxies.end(), far_body) == cb.proxies.end());
+        CHECK(std::find(cb.proxies.begin(), cb.proxies.end(), diagonal_body) !=
+              cb.proxies.end());
     }
 
     engine.Shutdown();
@@ -1425,6 +1471,92 @@ void test_destructor_drain_threads() {
         b.join();
         CHECK(a_done.load());
         CHECK(b_done.load());
+        CHECK(g_original_dtor_deleting.load() == 1);
+        CHECK(!bridge.Installed());
+        if (mode == 0) engine.Shutdown();
+        CHECK(!engine.Started());
+    }
+
+    // C3 pending-before-release: Thread B requests shutdown while Thread A is
+    // inside backend destruction with active_calls == 1. After that ownership
+    // drops, A's finalization defers provider uninstall until A returns from
+    // the original destructor; B must stay blocked until then.
+    for (int mode = 0; mode < 2; ++mode) {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        DJApi backend_api = *api;
+        g_destroy_gate_real_api = api;
+        backend_api.destroy = gated_backend_destroy;
+        CHECK(engine.Initialize(&bridge, &backend_api));
+        FakeWorld w;
+        w.init();
+        add_plane_and_sphere(w, nullptr, 2.0f);
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        {
+            std::lock_guard lock(g_destroy_gate_mutex);
+            g_destroy_gate_enabled = true;
+            g_destroy_gate_entered = false;
+            g_destroy_gate_release = false;
+        }
+        {
+            std::lock_guard lock(g_dtor_gate_mutex);
+            g_dtor_gate_enabled = true;
+            g_dtor_gate_entered = false;
+            g_dtor_gate_release = false;
+        }
+
+        std::atomic<bool> a_done{false};
+        std::thread a([&] {
+            auto** vt = world_clone_vtable(w);
+            reinterpret_cast<DtorFn>(vt[1])(w.world);
+            a_done.store(true);
+        });
+        {
+            std::unique_lock lock(g_destroy_gate_mutex);
+            g_destroy_gate_cv.wait(lock, [] { return g_destroy_gate_entered; });
+        }
+
+        std::atomic<bool> b_started{false};
+        std::atomic<bool> b_done{false};
+        std::thread b([&] {
+            b_started.store(true);
+            if (mode == 0)
+                bridge.Uninstall();
+            else
+                engine.Shutdown();
+            b_done.store(true);
+        });
+        while (!b_started.load()) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        {
+            std::lock_guard lock(g_destroy_gate_mutex);
+            g_destroy_gate_release = true;
+        }
+        g_destroy_gate_cv.notify_all();
+        {
+            std::unique_lock lock(g_dtor_gate_mutex);
+            g_dtor_gate_cv.wait(lock, [] { return g_dtor_gate_entered; });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(!b_done.load());
+        CHECK(!a_done.load());
+
+        {
+            std::lock_guard lock(g_dtor_gate_mutex);
+            g_dtor_gate_release = true;
+        }
+        g_dtor_gate_cv.notify_all();
+        a.join();
+        b.join();
+        CHECK(a_done.load());
+        CHECK(b_done.load());
+        CHECK(g_gated_destroy_calls.load() == 1);
         CHECK(g_original_dtor_deleting.load() == 1);
         CHECK(!bridge.Installed());
         if (mode == 0) engine.Shutdown();
