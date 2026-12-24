@@ -260,3 +260,59 @@
   - `DEFER_OVERLOAD`: 0 项（未发现同一二进制内重载歧义；跨平台实参差异归类到 `DEFER_CONFLICT`）
 - **阻塞/冲突**：6 类 `DEFER_CONFLICT`（见 §5.1：高风险枚举值语义冲突 `eUsageType`、跨平台同名不同真实符号 `register_debug_getsize`、跨平台签名分裂 `RPC4::Signal` / `SendBitStream`、不存在类且 ctor/dtor 同址 `NetworkComponentReplica3`、anchor 角色/签名/imac 0 命中冲突 `lua_module`）与 2 项既有过滤器风险（见 §5.2：W `build_type` 过滤器不兼容 `48 8B 05` 指针槽；mac `VerifyMacosVersion` stub 导致 105 候选歧义）。
 - 报告生成时 `git status --short` 为空（未修改仓库文件，未写 Ghidra 数据库）。
+
+---
+
+## 8. 按实际消费点分平台 A/B 分类与原型/布局核验摘要
+
+- 依据：P1 只读审计（按实际消费点分平台分类，证据取自当前 Windows 客户端 PE `TimeDateStamp 0x6b29dc29`、当前 Linux r768999 专用服/客户端 ELF、旧 macOS x64/i386 与 Android 2.3.1 交叉样本）。本轮仅补充注释，**未改任何函数签名、枚举值、结构体布局、锚点或业务行为**。
+- 分类口径：
+  - **A（纯 Hook/定位/取址锚点）**：仓库代码只取地址做 `Interceptor::attach`/`replace`（不回调原函数）、指令/字节解码、偏移基准、立即数补丁或非空检查；**从不调用原函数**，占位原型不可用于直接调用。
+  - **B（实际调用或真实布局/枚举依赖）**：直接调用、经函数指针或 Hook 原函数 trampoline 回调调用；或真实读写、`offsetof`/`sizeof`、枚举语义依赖。
+
+### 8.1 类别 A（共 17 个符号，仅注释；不改原型/锚点）
+
+类别 A 逐个展开为 **17 个符号**（`DstSdk.bro` 中逐个/分组已就近注释；占位原型均不可用于直接调用，仓库从不调用原函数）：
+
+| # | 符号 | 绑定平台 | 实际消费用途 | 真实现状/备注 |
+|---:|---|---|---|---|
+| 1 | `FrameProfiler::Push` | Linux / Windows | Hook 替换锚点（raw jump，不回调原函数） | 真实成员 ABI 已在当前 Linux/Win 核验（this+3）；占位原型不可调用 |
+| 2 | `FrameProfiler::PushSingleton` | Linux | Hook 替换锚点（raw jump，不回调原函数） | 仅 Linux 绑定；占位原型不可调用 |
+| 3 | `FrameProfiler::Pop` | Linux / Windows | Hook 替换锚点（raw jump，不回调原函数） | 真实成员 ABI 已在当前 Linux/Win 核验（this-only）；占位原型不可调用 |
+| 4 | `cNetworkClientObject2::UpdateNetStats` | Linux / Windows | `decode_net_stats` 锚点 + attach listener | 顶层函数锚点，不调用原函数 |
+| 5 | `CoreVm::lua_module` | Linux / Windows / macOS | 仅作 `lua_module_base` 偏移原点 | 旧样本真实名为 `index2adr(lua_State*,int)`；**imac 绑定在可用 macOS 样本 0 命中** |
+| 6 | `CoreVm::register_debug_getsize` | Linux / Windows / macOS | 取址交 `FastHook::Install` 整函数替换 | Linux/Win 真实为 `luaopen_getsize(lua_State*)`；旧 mac 样本命中 `debug_getsize(lua_State*)`（不同符号） |
+| 7 | `lua_setexecutionerror` | Linux / Windows | 取址交 `DecodeExecutionErrorStorage` 解码指令窗口 | 真实 C 原型 `void(const char*)`，从不调用 |
+| 8 | `FpsRender::notebook_mode` | Windows | 运行期 MOVSS 位移补丁锚点 | 无原函数 trampoline；占位原型不可调用 |
+| 9 | `FpsRender::notebook_config` | Windows | replace 为 no-op gate 的地址锚点 | 无原函数 trampoline；占位原型不可调用 |
+| 10 | `cNetworkComponent::Serialize` | Windows | 函数内探针 attach listener | 真实成员 `Serialize(SerializeParameters*)`，不调用原函数；占位原型不可调用 |
+| 11 | `RakNet::RPC4::Signal` | Windows | attach probe + `ResetNextRpcInfo` 改写第 3/4/5 显式参 | 当前 Windows 实测 this + 8 显式参、无 `cNetworkManager*`；Android 2.3.1 多 1 参；占位原型不可调用 |
+| 12 | `RakNet::ReliabilityLayer::InitializeVariables` | Windows | 函数内非空/顺序检查锚点（未 attach/调用） | 非函数入口，不可调用 |
+| 13 | `NetworkComponentReplica3::NetworkComponentReplica3` | Windows | `cNetworkComponent` 构造函数内加载次级 vtable 的指令探针 | 不存在该 C++ 类；ctor/dtor 解析同址；仅 ctor 地址用于反汇编取 vtable；不可调用 |
+| 14 | `NetworkComponentReplica3::~NetworkComponentReplica3` | Windows（dtor alias 无消费） | 与 ctor 同绑同址，无实际消费点 | 不存在该 C++ 类；占位原型不可调用 |
+| 15 | `NetworkTick::reset_value` | Windows | 函数内立即数补丁点 | 非函数入口，不可调用 |
+| 16 | `NetworkTick::client_tick_time` | Windows | 函数内立即数补丁点 | 非函数入口，不可调用 |
+| 17 | `NetworkTick::update_fps` | Windows | 函数内立即数/指令窗口补丁点 | 非函数入口，不可调用 |
+
+### 8.2 类别 B（当前目标已核验一致；仅补充注释的项）
+
+| 符号/项 | 平台 | 核验结论 | 注释说明 |
+|---|---|---|---|
+| `RakNet::ReliabilityLayer::SendBitStream` | Windows | **一致，未改**：当前 Windows this + 5 显式 = 6 参、第 6 参 64 位时间均被读取 | Android 旧样本少 1 显式参（无 `RakNetRandom*`），不支持该目标 |
+| `HWBuffer` vtable `[2] TargetType()` | Windows | **一致，未改**：MSVC 槽 [2]（[0] dtor/[1] Init） | Itanium/macOS ABI 槽为 [3]；仅 Windows 消费 |
+| `cNetworkComponent::vtablePtr` | 三平台契约 / Win 运行期 | 偏移 0x20 一致 | 实为 +0x20 次级 Replica3/cNetworkReplica 子对象 vptr，非主 vtable |
+| `RakNet::Replica3::networkID` | 三平台契约 / Win 运行期 | 偏移 8 一致 | 实际归属基类 `RakNet::NetworkIDObject`，扁平布局保留 |
+| `EntityLuaProxy::entity` | 三平台契约 / Win+Linux 运行期 | 偏移 0 一致 | 完整真实类型另含 +8/+0x10/+0x14 字段，SDK 仅建模 `entity@0` |
+| 其余 B 项（`AppVersion::GetBranch`/`GetRevisionString`、`ReliabilityLayer`/`HWBuffer` 析构、`Batcher::Flush`、`HWBuffer` 字段布局、`RakNet::BitStream` 布局、`eUsageType`） | Linux / Windows / macOS | 原型/布局/调用方式已在 P1 核验（其中 `eUsageType` 4 项错位、`GetBranch` 签名与 Windows 过滤器见 8.3） | 本轮不改 |
+
+### 8.3 待裁决 / 剩余风险（来自 P1 §5.2-C，本轮未改）
+
+1. **`HWBuffer::Init` 返回类型 `void` → `bool`**：当前 Win/Mac/Android 三样本均证 `glGetError()==0` 语义，SDK 与 hook 现为 `void`；涉及 Hook 策略与公开 ABI，待父会话裁决。
+2. **`cEntity::worldPosX/Y/Z` 平台布局失配**：当前 Windows 实测 `0x200/0x204/0x208`、Linux r768999 实测 `0x1e8/0x1ec/0x1f0`，三平台 `.bro` 现均为 `0x1f0/0x1f4/0x1f8`；macOS 当前目标缺失不能猜；`plugin_sim_lagcomp` 在 Windows 会读写错位，待裁决。
+3. **Windows `AppVersion::GetBranch` 解析过滤器**：`VerifyReleaseString` 对 `48 8B 05` 指针槽直接比较槽字节，拒绝当前 8 个候选，`resolve_dst_build_type_string()` 返回 `nullptr`；修法待裁决（同时涉及 `GetBranch(void* self)` → `GetBranch()` 签名校正与契约 digest）。
+4. **macOS `GetRevisionString` 解析风险**：`imac.bro` 模式在旧 x64 样本有 105 个候选，`VerifyMacosVersion` 恒真，且当前无 macOS 目标可重验。
+5. **`CoreVm::lua_module` imac 绑定 0 命中**：旧 macOS x64 样本原始扫描 0 命中，需新锚点或自定义名/行为决策。
+6. **`CoreVm::register_debug_getsize` 跨平台同名不同真实符号**：Linux/Win 为 `luaopen_getsize`，旧 mac 为 `debug_getsize`；是否拆平台名或修 imac 绑定待裁决。
+7. **`NetworkComponentReplica3` 命名与同址锚点**：类不存在、ctor/dtor 同绑 `cNetworkComponent` ctor 内探针指令；改锚点/类名/析构绑定会改变 vtable 解析，待裁决。
+8. **`eUsageType` 4 项枚举名错位**（12/20/33/34 对应 `DYNAMIC_DRAW`/`DYNAMIC_READ`/`STATIC_COPY`/`STREAM_COPY`）：仓库仅消费 `STREAM_DRAW=10`，无行为变化，但属公开 `.bro` 常量语义修正，需随契约摘要更新/父会话确认。
+9. **`RPC4::Signal` / `SendBitStream` 类型精确化与字段归属建模**：当前行为已兼容（Signal A 仅注释、SendBitStream B 已一致）；改真实类型名或改基类/嵌套结构会改变公开契约 ABI，待裁决；字段归属本轮仅注释。
