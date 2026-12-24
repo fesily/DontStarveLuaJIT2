@@ -27,7 +27,32 @@ if str(TESTS_DIR) not in sys.path:
 
 from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
 
-SCENARIOS = ("disabled", "enabled", "missing_backend")
+SCENARIOS = (
+    "disabled",
+    "enabled",
+    "plugin_absent",
+    "missing_backend",
+    "missing_libjolt",
+    "missing_provider",
+)
+
+STATUS_RE = re.compile(
+    r"\[physics_jolt\] status worlds=(\d+) active=(\d+) steps=(\d+) "
+    r".*?bodies=(\d+) destroyed=(\d+) writes=(\d+).*?"
+    r"contacts=(\d+) .*?refused=(\d+) failed=(\d+)"
+)
+COUNTER_RE = re.compile(r"refused=(\d+) failed=(\d+)")
+POS_RE = re.compile(r"TOKEN JOLT_POS y=([-0-9.]+) vy=([-0-9.]+) t=([-0-9.]+)")
+
+FORBIDDEN_ENABLED_MARKERS = (
+    "dj_backend step failed",
+    "dj_backend step rc=",
+    "world refused",
+    "world unsupported",
+    "falling back to native Bullet",
+    "skipping dynamic",
+    "[physics_jolt] backend missing",
+)
 
 
 def wait_ready(server, timeout: float = 240.0) -> bool:
@@ -43,21 +68,37 @@ def wait_ready(server, timeout: float = 240.0) -> bool:
     return False
 
 
-def check_common(text: str, scenario: str) -> list[str]:
+def check_probe_settled(text: str) -> list[str]:
     errors: list[str] = []
     if "[jolt_probe] TOKEN JOLT_SPAWNED" not in text:
         errors.append("probe ball was not spawned")
     if "TOKEN JOLT_CONTACT" not in text:
         errors.append("collision callback token missing")
-    ys = [float(m.group(1)) for m in re.finditer(r"TOKEN JOLT_POS y=([-0-9.]+)", text)]
-    if not ys:
-        errors.append("position token missing")
-    elif not 4.0 < max(ys) < 5.2:
-        errors.append(f"ball did not settle on catcher (max y={max(ys):.4f})")
-    if scenario == "disabled":
-        if "[physics_jolt]" in text or "loaded module: sdk.physics_jolt" in text:
-            errors.append("Jolt plugin/provider loaded while option is disabled")
-    elif scenario == "enabled":
+    samples = [
+        (float(m.group(3)), float(m.group(1)), float(m.group(2)))
+        for m in POS_RE.finditer(text)
+    ]
+    if len(samples) < 8:
+        errors.append(f"too few position samples ({len(samples)})")
+        return errors
+    last_t = max(t for t, _, _ in samples)
+    late = [s for s in samples if s[0] >= last_t - 2.0]
+    if len(late) < 3:
+        errors.append(f"too few late position samples ({len(late)})")
+        return errors
+    for t, y, vy in late:
+        if not (4.5 < y < 5.2):
+            errors.append(f"late sample at t={t:.2f} not settled: y={y:.4f}")
+            break
+        if abs(vy) > 0.1:
+            errors.append(f"late sample at t={t:.2f} not stable: vy={vy:.4f}")
+            break
+    return errors
+
+
+def check_common(text: str, scenario: str) -> list[str]:
+    errors = check_probe_settled(text)
+    if scenario == "enabled":
         for needle in (
             "loaded module: sdk.physics_jolt",
             "[physics_jolt] installed",
@@ -67,30 +108,55 @@ def check_common(text: str, scenario: str) -> list[str]:
         ):
             if needle not in text:
                 errors.append(f"missing lifecycle marker: {needle}")
-        if "world unsupported after takeover" in text or "world refused" in text:
-            errors.append("real DST world was refused/fell back unexpectedly")
-        statuses = re.findall(
-            r"\[physics_jolt\] status worlds=1 active=1 steps=(\d+).*?"
-            r"bodies=(\d+) destroyed=(\d+) writes=(\d+).*?contacts=(\d+)",
-            text,
-        )
-        if not statuses:
-            errors.append("no enabled status counters logged")
-        else:
-            max_steps = max(int(row[0]) for row in statuses)
-            max_bodies = max(int(row[1]) for row in statuses)
-            max_writes = max(int(row[3]) for row in statuses)
-            max_contacts = max(int(row[4]) for row in statuses)
-            if max_steps <= 0 or max_bodies <= 1 or max_writes <= 0 or max_contacts <= 0:
+        for marker in FORBIDDEN_ENABLED_MARKERS:
+            if marker in text:
+                errors.append(f"forbidden fallback/failure marker: {marker}")
+        for match in COUNTER_RE.finditer(text):
+            if int(match.group(1)) != 0 or int(match.group(2)) != 0:
                 errors.append(
-                    "counter check failed: "
-                    f"steps={max_steps} bodies={max_bodies} writes={max_writes} contacts={max_contacts}"
+                    f"nonzero refusal/failure counter: refused={match.group(1)} failed={match.group(2)}"
                 )
-    elif scenario == "missing_backend":
-        if "backend missing" not in text:
-            errors.append("missing backend refusal was not logged")
-        if "[physics_jolt] installed" in text:
-            errors.append("plugin installed despite missing backend")
+                break
+        statuses = STATUS_RE.findall(text)
+        if len(statuses) < 5:
+            errors.append(f"too few enabled status samples ({len(statuses)})")
+        else:
+            rows = [tuple(int(x) for x in row) for row in statuses]
+            for row in rows:
+                steps, refused, failed = row[2], row[7], row[8]
+                if refused or failed:
+                    errors.append(f"status line has nonzero counters: {row}")
+                    break
+            late_rows = rows[-3:]
+            for row in late_rows:
+                worlds, active, steps, bodies, _destroyed, writes, contacts, refused, failed = row
+                if worlds < 1 or active < 1 or steps <= 0 or bodies <= 1 or writes <= 0 or contacts <= 0:
+                    errors.append(f"late status not healthy: {row}")
+                    break
+                if refused or failed:
+                    errors.append(f"late status has nonzero counters: {row}")
+                    break
+            if len(late_rows) == 3:
+                if not (rows[-3][2] < rows[-2][2] < rows[-1][2]):
+                    errors.append("late status steps are not increasing")
+                if rows[-1][2] < rows[0][2] + 200:
+                    errors.append(
+                        f"insufficient late progress: first={rows[0][2]} last={rows[-1][2]}"
+                    )
+        if "[physics_jolt] first step" not in text:
+            errors.append("first step marker missing")
+    elif scenario in ("disabled", "plugin_absent"):
+        if "[physics_jolt] installed" in text or "world registered" in text or "[physics_jolt] status" in text:
+            errors.append(f"Jolt plugin active while {scenario}")
+    elif scenario in ("missing_backend", "missing_libjolt", "missing_provider"):
+        if "[physics_jolt] installed" in text or "world registered" in text:
+            errors.append(f"plugin installed despite {scenario}")
+        if scenario == "missing_provider":
+            if "loaded module: physics.jolt" in text or "loaded module: sdk.physics_jolt" in text:
+                errors.append("physics module/provider loaded despite missing provider")
+        else:
+            if "backend missing" not in text:
+                errors.append("missing backend refusal was not logged")
     return errors
 
 
@@ -99,13 +165,29 @@ def run_scenario(install: Path, scenario: str) -> int:
         print(f"[jolt-e2e] FAIL: install prefix lacks libInjector.so: {install}", file=sys.stderr)
         return 1
     backend = install / "deps" / "libdj_backend.so"
-    hidden = install / "deps" / "libdj_backend.so.e2e-hidden"
-    if scenario == "missing_backend":
-        if not backend.is_file():
-            print(f"[jolt-e2e] FAIL: missing {backend}", file=sys.stderr)
-            return 1
-        backend.rename(hidden)
+    libjolt = install / "deps" / "libJolt.so"
+    provider = install / "sdk" / "sdk_physics_jolt.so"
+    plugin_dir = install / "plugins" / "plugin_physics_jolt"
+    hidden_paths: list[tuple[Path, Path]] = []
+
+    def hide(path: Path, label: str) -> bool:
+        if not path.exists():
+            print(f"[jolt-e2e] FAIL {scenario}: missing {label}: {path}", file=sys.stderr)
+            return False
+        hidden = path.with_name(path.name + ".e2e-hidden")
+        path.rename(hidden)
+        hidden_paths.append((path, hidden))
+        return True
+
     try:
+        if scenario == "missing_backend":
+            if not hide(backend, "libdj_backend"): return 1
+        elif scenario == "missing_libjolt":
+            if not hide(libjolt, "libJolt"): return 1
+        elif scenario == "missing_provider":
+            if not hide(provider, "sdk.physics_jolt provider"): return 1
+        elif scenario == "plugin_absent":
+            if not hide(plugin_dir, "plugin directory"): return 1
         with dedicated_executor("JoltProbe") as ex:
             ex.install_mod(REPO / "Mod", "workshop-3444078585")
             ex.install_mod(REPO / "tests" / "plugin_server" / "physics_jolt_probe", "jolt_probe")
@@ -113,7 +195,7 @@ def run_scenario(install: Path, scenario: str) -> int:
             cluster_ini.write_text(
                 cluster_ini.read_text().replace("pause_when_empty = true", "pause_when_empty = false")
             )
-            enabled = "true" if scenario in ("enabled", "missing_backend") else "false"
+            enabled = "false" if scenario == "disabled" else "true"
             ex.shard_log.parent.joinpath("modoverrides.lua").write_text(
                 f'return {{ ["workshop-3444078585"]={{enabled=true, configuration_options={{EnablePhysicsJolt={enabled}}}}}, '
                 '["jolt_probe"]={enabled=true} }\n'
@@ -131,7 +213,7 @@ def run_scenario(install: Path, scenario: str) -> int:
                 if not wait_ready(server):
                     print(f"[jolt-e2e] FAIL {scenario}: world never became ready", file=sys.stderr)
                     return 1
-                time.sleep(16)
+                time.sleep(18)
             code = server.exit_code()
             server.logs.poll_files()
             text = server.logs.joined()
@@ -145,8 +227,9 @@ def run_scenario(install: Path, scenario: str) -> int:
             print(f"[jolt-e2e] PASS {scenario}")
             return 0
     finally:
-        if hidden.exists():
-            hidden.rename(backend)
+        for original, hidden in reversed(hidden_paths):
+            if hidden.exists():
+                hidden.rename(original)
 
 
 def main_case(install: Path, scenario: str) -> int:

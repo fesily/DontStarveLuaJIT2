@@ -21,9 +21,11 @@
 //     0x6023f8 (located by decoding the RIP-relative load in
 //     btPersistentManifold::refreshContactPoints).
 //
-// Windows (MSVC) handoff: PE x64 Bullet layouts are expected to match for
-// fields but the vtable slot numbering differs (MSVC has one destructor slot)
-// and the callback global has a different address; see the execution report.
+// Windows (MSVC) handoff is an UNVERIFIED acceptance item: the Linux offsets
+// below are not a Windows ABI contract. Windows integration must independently
+// verify Bullet field/layout and callback ABIs, calling conventions, MSVC vtable
+// slot numbering/address point and RTTI metadata, DLL loading, and lifecycle
+// behavior against the real Windows binary.
 
 #include <cmath>
 #include <cstddef>
@@ -193,10 +195,32 @@ namespace shape {
     constexpr std::size_t kCompoundChildrenSize = kCompoundChildren + 4;
     constexpr std::size_t kCompoundChildrenData = kCompoundChildren + 0x10;
     constexpr std::size_t kCompoundChildTransform = 0x0; // btCompoundShapeChild::m_transform
+    constexpr std::size_t kCompoundChildTransformOrigin = kCompoundChildTransform + 0x30;
     constexpr std::size_t kCompoundChildShape = 0x40;    // btCompoundShapeChild::m_childShape
     constexpr std::size_t kCompoundChildSize = 0x58;
     constexpr std::size_t kPlaneNormal = 0x3c;
     constexpr std::size_t kPlaneConstant = 0x4c;
+    constexpr std::size_t kTriangleMeshLocalAabbMin = 0x1c;
+    constexpr std::size_t kTriangleMeshLocalAabbMax = 0x2c;
+    constexpr std::size_t kTriangleMeshInterface = 0x40;
+    constexpr std::size_t kMeshScaling = 0x8;
+    constexpr std::size_t kIndexedMeshSize = 0x30;
+    constexpr std::size_t kIndexedMeshTriangleCount = 0x0;
+    constexpr std::size_t kIndexedMeshIndexBase = 0x8;
+    constexpr std::size_t kIndexedMeshIndexStride = 0x10;
+    constexpr std::size_t kIndexedMeshVertexCount = 0x14;
+    constexpr std::size_t kIndexedMeshVertexBase = 0x18;
+    constexpr std::size_t kIndexedMeshVertexStride = 0x20;
+    constexpr std::size_t kIndexedMeshIndexType = 0x24;
+    constexpr std::size_t kIndexedMeshVertexType = 0x28;
+}
+
+namespace constraint {
+    constexpr std::size_t kObjectType = 0x8;
+    constexpr std::size_t kIsEnabled = 0x1c;
+    constexpr std::size_t kBodyA = 0x28;
+    constexpr std::size_t kBodyB = 0x30;
+    constexpr unsigned int kFixedConstraintType = 11;
 }
 
 namespace manifold {

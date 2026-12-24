@@ -14,6 +14,7 @@ namespace PhysicsJoltSdk {
         Compound,
         ConvexHull,
         TriangleMesh,
+        BoatRim,
     };
 
     struct ShapeInfo {
@@ -51,6 +52,7 @@ namespace PhysicsJoltSdk {
         float gravity[3];
         float angular_factor[3];
         ShapeInfo shape;
+        unsigned int collision_flags;
     };
 
     struct RayHit {
@@ -72,6 +74,14 @@ namespace PhysicsJoltSdk {
         unsigned int triangle_count;
         unsigned int index_stride;
         unsigned int index_size;
+        float scaling[3];
+    };
+
+    struct ConstraintInfo {
+        void* body_a;
+        void* body_b;
+        unsigned int type;
+        unsigned int enabled;
     };
 
     struct IPhysicsJoltCallbacks {
@@ -81,15 +91,15 @@ namespace PhysicsJoltSdk {
         virtual int StepWorld(void* world, float time_step, int max_substeps,
                               float fixed_time_step, int* out_steps) = 0;
         virtual void DestroyWorld(void* world) = 0;
-        /* Return number of hits written (>= 0), or -1 to fall back to native Bullet. */
+        /* Streaming queries: the provider's query_context exposes game callback
+         * evaluation through IPhysicsJolt::Query* while the plugin traverses the
+         * backend. Return >= 0 when handled, or -1 to fall back to native Bullet. */
         virtual int RayQuery(void* world, const float from[3], const float to[3],
-                             unsigned int group, unsigned int mask,
-                             RayHit* hits, unsigned int max_hits) = 0;
-        /* Write opaque body pointers (the game objects) and return their count,
-         * or -1 to fall back to native Bullet. */
+                             float max_fraction, void* query_context) = 0;
         virtual int AabbQuery(void* world, const float min[3], const float max[3],
-                              unsigned int group, unsigned int mask,
-                              void** bodies, unsigned int max_bodies) = 0;
+                              void* query_context) = 0;
+        virtual int BroadphaseRayQuery(void* world, const float from[3], const float to[3],
+                                       void* query_context) = 0;
     protected:
         ~IPhysicsJoltCallbacks() = default;
     };
@@ -105,18 +115,29 @@ namespace PhysicsJoltSdk {
         virtual bool WorldBody(const void* world, unsigned int index, BodyInfo* out) const = 0;
         virtual bool WorldGravity(const void* world, float gravity[3]) const = 0;
         virtual unsigned int WorldConstraintCount(const void* world) const = 0;
+        virtual bool WorldConstraint(const void* world, unsigned int index,
+                                     ConstraintInfo* out) const = 0;
 
         virtual bool BodyInfoAt(const void* body, BodyInfo* out) const = 0;
-        virtual bool BodyMesh(const void* body, MeshInfo* out) const = 0;
+        virtual unsigned int BodyMeshPartCount(const void* body) const = 0;
+        virtual bool BodyMeshPart(const void* body, unsigned int part,
+                                  MeshInfo* out) const = 0;
         virtual void WriteBodyMotion(void* body, const float position[3], const float rotation[4],
                                      const float linear_velocity[3],
                                      const float angular_velocity[3], unsigned int active) = 0;
         /* Push written body transforms to the engine motion states/graphics side. */
         virtual void SynchronizeMotionStates(void* world) = 0;
         virtual void ClearBodyForces(void* body) = 0;
-        virtual void DispatchContact(void* body0, void* body1, const float point[3],
-                                     const float normal[3], float distance) = 0;
+        virtual void DispatchContact(void* world, void* body0, void* body1,
+                                     const float point[3], const float normal[3],
+                                     float distance) = 0;
         virtual bool HasContactCallback() const = 0;
+        /* Game query callback evaluation used by the streaming queries above. */
+        virtual bool QueryNeedsCollision(void* query_context, void* body) const = 0;
+        virtual bool QueryDeliverRayHit(void* query_context, void* body,
+                                        const float point[3], const float normal[3],
+                                        float fraction) = 0;
+        virtual bool QueryBroadphaseCandidate(void* query_context, void* body) = 0;
     protected:
         ~IPhysicsJolt() = default;
     };

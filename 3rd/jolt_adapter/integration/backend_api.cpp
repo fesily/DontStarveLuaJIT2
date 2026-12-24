@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -118,15 +119,19 @@ namespace {
                     default:
                         return false;
                 }
+                if (b.kinematic != 0 && b.mass != 0) return false;
                 cmd.type = CommandType::Create;
                 shape.localOffset = vec(b.offset);
                 out.transform = cmd.transform;
                 out.linearVelocity = vec(m.linear);
                 out.angularVelocity = vec(m.angular);
-                out.motion = b.mass == 0 ? MotionType::Static : MotionType::Dynamic;
+                out.motion = b.kinematic != 0
+                                     ? MotionType::Kinematic
+                                     : (b.mass == 0 ? MotionType::Static : MotionType::Dynamic);
                 out.mass = b.mass;
                 out.lockRotation = b.lock_rotation != 0;
                 out.initiallySleeping = !m.active;
+                out.sensor = b.sensor != 0;
                 out.filter = b.group;
                 out.mask = b.mask;
                 out.friction = b.friction;
@@ -334,11 +339,17 @@ namespace {
         if (w.failed) return DJ_FAILED;
         if (w.backend.outputSealed()) return DJ_BUSY;
         try {
-            JoltBackend::RayHit result;
-            const uint32_t count = w.backend.rayTest(vec(from), vec(to), group, mask, &result, 1);
-            if (count) {
-                hits[0] = {pack(result.handle), pack(result.point), pack(result.normal), result.fraction};
-            }
+            std::function<bool(EntityHandle)> no_filter;
+            uint32_t count = 0;
+            const int rc = w.backend.rayTestStream(
+                    vec(from), vec(to), 1.0f, group, mask, no_filter,
+                    [&](const JoltBackend::RayHit &result) {
+                        if (count >= maxHits) return false;
+                        hits[count++] = {pack(result.handle), pack(result.point),
+                                         pack(result.normal), result.fraction};
+                        return count < maxHits;
+                    });
+            if (rc != 0) return DJ_FAILED;
             *hitCount = count;
             return DJ_OK;
         } catch (...) {
@@ -355,12 +366,78 @@ namespace {
         if (w.failed) return DJ_FAILED;
         if (w.backend.outputSealed()) return DJ_BUSY;
         try {
-            std::vector<EntityHandle> found(maxHandles);
-            const uint32_t count = w.backend.aabbTest(vec(min), vec(max), group, mask,
-                                                      found.data(), maxHandles);
-            for (uint32_t i = 0; i < count; ++i) handles[i] = pack(found[i]);
+            uint32_t count = 0;
+            const int rc = w.backend.aabbTestStream(
+                    vec(min), vec(max), group, mask, [&](EntityHandle handle) {
+                        if (count >= maxHandles) return false;
+                        handles[count++] = pack(handle);
+                        return count < maxHandles;
+                    });
+            if (rc != 0) return DJ_FAILED;
             *handleCount = count;
             return DJ_OK;
+        } catch (...) {
+            return DJ_FAILED;
+        }
+    }
+
+    int queryRayStream(void *ptr, DJVec3 from, DJVec3 to, float maxFraction,
+                       uint32_t group, uint32_t mask,
+                       int (*filter)(void *, DJHandle), void *filterUser,
+                       int (*onHit)(void *, const DJRayHit *), void *hitUser) {
+        if (!ptr || !onHit) return DJ_INVALID;
+        auto &w = *static_cast<World *>(ptr);
+        if (w.failed) return DJ_FAILED;
+        if (w.backend.outputSealed()) return DJ_BUSY;
+        try {
+            std::function<bool(EntityHandle)> filterFn;
+            if (filter) {
+                filterFn = [filter, filterUser](EntityHandle handle) {
+                    return filter(filterUser, pack(handle)) != 0;
+                };
+            }
+            const int rc = w.backend.rayTestStream(
+                    vec(from), vec(to), maxFraction, group, mask, filterFn,
+                    [&](const JoltBackend::RayHit &result) {
+                        DJRayHit hit{pack(result.handle), pack(result.point),
+                                     pack(result.normal), result.fraction};
+                        return onHit(hitUser, &hit) != 0;
+                    });
+            return rc == 0 ? DJ_OK : DJ_FAILED;
+        } catch (...) {
+            return DJ_FAILED;
+        }
+    }
+
+    int queryAabbStream(void *ptr, DJVec3 min, DJVec3 max, uint32_t group, uint32_t mask,
+                        int (*visitor)(void *, DJHandle), void *user) {
+        if (!ptr || !visitor) return DJ_INVALID;
+        auto &w = *static_cast<World *>(ptr);
+        if (w.failed) return DJ_FAILED;
+        if (w.backend.outputSealed()) return DJ_BUSY;
+        try {
+            const int rc = w.backend.aabbTestStream(
+                    vec(min), vec(max), group, mask, [&](EntityHandle handle) {
+                        return visitor(user, pack(handle)) != 0;
+                    });
+            return rc == 0 ? DJ_OK : DJ_FAILED;
+        } catch (...) {
+            return DJ_FAILED;
+        }
+    }
+
+    int queryBroadphaseRayStream(void *ptr, DJVec3 from, DJVec3 to,
+                                 int (*visitor)(void *, DJHandle), void *user) {
+        if (!ptr || !visitor) return DJ_INVALID;
+        auto &w = *static_cast<World *>(ptr);
+        if (w.failed) return DJ_FAILED;
+        if (w.backend.outputSealed()) return DJ_BUSY;
+        try {
+            const int rc = w.backend.broadphaseRayTestStream(
+                    vec(from), vec(to), [&](EntityHandle handle) {
+                        return visitor(user, pack(handle)) != 0;
+                    });
+            return rc == 0 ? DJ_OK : DJ_FAILED;
         } catch (...) {
             return DJ_FAILED;
         }
@@ -397,6 +474,7 @@ extern "C" const DJApi *dj_get_api(uint32_t version) {
 #else
             nullptr, nullptr,
 #endif
-            1, queryRay, queryAabb};
+            1, queryRay, queryAabb, queryRayStream, queryAabbStream,
+            queryBroadphaseRayStream};
     return version == api.version ? &api : nullptr;
 }

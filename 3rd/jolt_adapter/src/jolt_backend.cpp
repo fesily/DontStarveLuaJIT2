@@ -1207,23 +1207,53 @@ namespace {
         }
     }// namespace
 
+    namespace {
+        bool validRayVec(Vec3 v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        }
+    }// namespace
+
     uint32_t JoltBackend::rayTest(Vec3 from, Vec3 to, uint32_t group, uint32_t mask,
                                   RayHit *hits, uint32_t maxHits) const {
-        if (!impl || !hits || !maxHits || !validVec(from) || !validVec(to)) return 0;
+        if (!impl || !hits || !maxHits) return 0;
+        std::function<bool(EntityHandle)> no_filter;
+        uint32_t count = 0;
+        const int rc = rayTestStream(from, to, 1.0f, group, mask, no_filter,
+                                     [&](const RayHit &hit) {
+                                         if (count >= maxHits) return false;
+                                         hits[count++] = hit;
+                                         return count < maxHits;
+                                     });
+        return rc == 0 ? count : 0;
+    }
+
+    int JoltBackend::rayTestStream(Vec3 from, Vec3 to, float maxFraction,
+                                   uint32_t group, uint32_t mask,
+                                   const std::function<bool(EntityHandle)> &filter,
+                                   const std::function<bool(const RayHit &)> &visitor) const {
+        if (!impl || !visitor || !validRayVec(from) || !validRayVec(to)) return 1;
         const Vec3 delta{to.x - from.x, to.y - from.y, to.z - from.z};
-        if (!validVec(delta) || delta.x * delta.x + delta.y * delta.y + delta.z * delta.z < 1.0e-12f)
-            return 0;
+        if (!validRayVec(delta) || delta.x * delta.x + delta.y * delta.y + delta.z * delta.z < 1.0e-12f)
+            return 1;
+        if (!std::isfinite(maxFraction)) return 1;
+        const float limit = std::clamp(maxFraction, 0.0f, 1.0f);
+        if (limit <= 0.0f) return 0;
+
         struct Filter final : JPH::BodyFilter {
-            Filter(const JoltBackend::Impl *owner, uint32_t group, uint32_t mask)
-                    : owner(owner), group(group), mask(mask) {}
             const JoltBackend::Impl *owner;
             uint32_t group, mask;
+            const std::function<bool(EntityHandle)> *external;
+            Filter(const JoltBackend::Impl *o, uint32_t g, uint32_t m,
+                   const std::function<bool(EntityHandle)> *e) : owner(o), group(g), mask(m), external(e) {}
             bool allows(const EntityHandle &handle) const {
-                if (group == 0 && mask == 0) return handle.valid();
                 if (!handle.valid() || handle.slot >= owner->slots.size()) return false;
                 const auto &entry = owner->slots[handle.slot];
                 if (!entry.alive || entry.generation != handle.generation) return false;
-                return (entry.filter & mask) != 0 && (group & entry.mask) != 0;
+                if ((group != 0 || mask != 0) &&
+                    (((entry.filter & mask) == 0) || ((group & entry.mask) == 0)))
+                    return false;
+                if (external && *external && !(*external)(handle)) return false;
+                return true;
             }
             bool ShouldCollide(const JPH::BodyID &inBodyID) const override {
                 const uint32_t index = inBodyID.GetIndex();
@@ -1232,57 +1262,123 @@ namespace {
                 return allows(handle);
             }
         };
+
+        struct Collector final : JPH::CastRayCollector {
+            std::vector<JPH::RayCastResult> hits;
+            void AddHit(const JPH::RayCastResult &inResult) override {
+                hits.push_back(inResult);
+            }
+        };
+
+        Collector collector;
+        collector.ResetEarlyOutFraction(limit);
         const JPH::RRayCast ray(JPH::RVec3(from.x, from.y, from.z),
                                 JPH::Vec3(delta.x, delta.y, delta.z));
-        JPH::RayCastResult result;
-        Filter filter{impl.get(), group, mask};
-        if (!impl->physics.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter)) return 0;
-        const uint32_t index = result.mBodyID.GetIndex();
-        if (index >= impl->handleByBodyIndex.size()) return 0;
-        const EntityHandle handle = impl->handleByBodyIndex[index];
-        if (!filter.allows(handle)) return 0;
-        const Vec3 point{from.x + delta.x * result.mFraction,
-                         from.y + delta.y * result.mFraction,
-                         from.z + delta.z * result.mFraction};
-        Vec3 normal{0.0f, 0.0f, 0.0f};
-        {
-            JPH::BodyLockRead lock(impl->physics.GetBodyLockInterface(), result.mBodyID);
-            if (lock.Succeeded()) {
-                const JPH::Vec3 n = lock.GetBody().GetWorldSpaceSurfaceNormal(
-                        result.mSubShapeID2, JPH::RVec3(point.x, point.y, point.z));
-                normal = {n.GetX(), n.GetY(), n.GetZ()};
-            }
-        }
-        hits[0] = RayHit{handle, point, normal, result.mFraction};
-        return 1;
-    }
-
-    uint32_t JoltBackend::aabbTest(Vec3 min, Vec3 max, uint32_t group, uint32_t mask,
-                                   EntityHandle *handles, uint32_t maxHandles) const {
-        if (!impl || !handles || !maxHandles || !validVec(min) || !validVec(max)) return 0;
-        if (min.x > max.x || min.y > max.y || min.z > max.z) return 0;
-        struct Collector final : JPH::CollideShapeBodyCollector {
-            std::vector<JPH::BodyID> ids;
-            void AddHit(const JPH::BodyID &inBodyID) override { ids.push_back(inBodyID); }
-        } collector;
-        const JPH::AABox box = JPH::AABox::sFromTwoPoints(
-                JPH::Vec3(min.x, min.y, min.z), JPH::Vec3(max.x, max.y, max.z));
-        impl->physics.GetBroadPhaseQuery().CollideAABox(box, collector);
-        uint32_t count = 0;
-        for (const JPH::BodyID &id : collector.ids) {
-            const uint32_t index = id.GetIndex();
+        JPH::RayCastSettings settings;
+        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        // Bullet's convex cast reports the entry surface only.
+        settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+        settings.mTreatConvexAsSolid = true;
+        Filter bodyFilter{impl.get(), group, mask, &filter};
+        impl->physics.GetNarrowPhaseQuery().CastRay(
+                ray, settings, collector, {}, {}, bodyFilter, {});
+        std::sort(collector.hits.begin(), collector.hits.end(),
+                  [](const JPH::RayCastResult &a, const JPH::RayCastResult &b) {
+                      return a.mFraction < b.mFraction;
+                  });
+        for (const JPH::RayCastResult &result : collector.hits) {
+            if (!(result.mFraction >= 0.0f && result.mFraction < limit)) continue;
+            const uint32_t index = result.mBodyID.GetIndex();
             if (index >= impl->handleByBodyIndex.size()) continue;
             const EntityHandle handle = impl->handleByBodyIndex[index];
             if (!handle.valid() || handle.slot >= impl->slots.size()) continue;
             const auto &entry = impl->slots[handle.slot];
             if (!entry.alive || entry.generation != handle.generation) continue;
-            if ((group != 0 || mask != 0) &&
-                (((entry.filter & mask) == 0) || ((group & entry.mask) == 0)))
-                continue;
-            if (count >= maxHandles) break;
-            handles[count++] = handle;
+            const Vec3 point{from.x + delta.x * result.mFraction,
+                             from.y + delta.y * result.mFraction,
+                             from.z + delta.z * result.mFraction};
+            Vec3 normal{0.0f, 0.0f, 0.0f};
+            {
+                JPH::BodyLockRead lock(impl->physics.GetBodyLockInterface(), result.mBodyID);
+                if (lock.Succeeded()) {
+                    const JPH::Vec3 n = lock.GetBody().GetWorldSpaceSurfaceNormal(
+                            result.mSubShapeID2, JPH::RVec3(point.x, point.y, point.z));
+                    normal = {n.GetX(), n.GetY(), n.GetZ()};
+                }
+            }
+            if (!visitor(RayHit{handle, point, normal, result.mFraction})) break;
         }
-        return count;
+        return 0;
+    }
+
+    int JoltBackend::aabbTestStream(Vec3 min, Vec3 max, uint32_t group, uint32_t mask,
+                                    const std::function<bool(EntityHandle)> &visitor) const {
+        if (!impl || !visitor || !validRayVec(min) || !validRayVec(max)) return 1;
+        if (min.x > max.x || min.y > max.y || min.z > max.z) return 1;
+        struct Collector final : JPH::CollideShapeBodyCollector {
+            const JoltBackend::Impl *owner;
+            uint32_t group, mask;
+            const std::function<bool(EntityHandle)> *visitor;
+            Collector(const JoltBackend::Impl *o, uint32_t g, uint32_t m,
+                      const std::function<bool(EntityHandle)> *v) : owner(o), group(g), mask(m), visitor(v) {}
+            void AddHit(const JPH::BodyID &inBodyID) override {
+                const uint32_t index = inBodyID.GetIndex();
+                if (index >= owner->handleByBodyIndex.size()) return;
+                const EntityHandle handle = owner->handleByBodyIndex[index];
+                if (!handle.valid() || handle.slot >= owner->slots.size()) return;
+                const auto &entry = owner->slots[handle.slot];
+                if (!entry.alive || entry.generation != handle.generation) return;
+                if ((group != 0 || mask != 0) &&
+                    (((entry.filter & mask) == 0) || ((group & entry.mask) == 0)))
+                    return;
+                if (!(*visitor)(handle)) ForceEarlyOut();
+            }
+        };
+        Collector collector{impl.get(), group, mask, &visitor};
+        const JPH::AABox box = JPH::AABox::sFromTwoPoints(
+                JPH::Vec3(min.x, min.y, min.z), JPH::Vec3(max.x, max.y, max.z));
+        impl->physics.GetBroadPhaseQuery().CollideAABox(box, collector);
+        return 0;
+    }
+
+    uint32_t JoltBackend::aabbTest(Vec3 min, Vec3 max, uint32_t group, uint32_t mask,
+                                   EntityHandle *handles, uint32_t maxHandles) const {
+        if (!impl || !handles || !maxHandles) return 0;
+        uint32_t count = 0;
+        const int rc = aabbTestStream(min, max, group, mask, [&](EntityHandle handle) {
+            if (count >= maxHandles) return false;
+            handles[count++] = handle;
+            return count < maxHandles;
+        });
+        return rc == 0 ? count : 0;
+    }
+
+    int JoltBackend::broadphaseRayTestStream(Vec3 from, Vec3 to,
+                                             const std::function<bool(EntityHandle)> &visitor) const {
+        if (!impl || !visitor || !validRayVec(from) || !validRayVec(to)) return 1;
+        const Vec3 delta{to.x - from.x, to.y - from.y, to.z - from.z};
+        if (!validRayVec(delta) || delta.x * delta.x + delta.y * delta.y + delta.z * delta.z < 1.0e-12f)
+            return 1;
+        struct Collector final : JPH::RayCastBodyCollector {
+            const JoltBackend::Impl *owner;
+            const std::function<bool(EntityHandle)> *visitor;
+            Collector(const JoltBackend::Impl *o,
+                      const std::function<bool(EntityHandle)> *v) : owner(o), visitor(v) {}
+            void AddHit(const JPH::BroadPhaseCastResult &inResult) override {
+                const uint32_t index = inResult.mBodyID.GetIndex();
+                if (index >= owner->handleByBodyIndex.size()) return;
+                const EntityHandle handle = owner->handleByBodyIndex[index];
+                if (!handle.valid() || handle.slot >= owner->slots.size()) return;
+                const auto &entry = owner->slots[handle.slot];
+                if (!entry.alive || entry.generation != handle.generation) return;
+                if (!(*visitor)(handle)) ForceEarlyOut();
+            }
+        };
+        Collector collector{impl.get(), &visitor};
+        const JPH::RayCast ray(JPH::Vec3(from.x, from.y, from.z),
+                               JPH::Vec3(delta.x, delta.y, delta.z));
+        impl->physics.GetBroadPhaseQuery().CastRay(ray, collector);
+        return 0;
     }
 
 }  // namespace jolt_proto

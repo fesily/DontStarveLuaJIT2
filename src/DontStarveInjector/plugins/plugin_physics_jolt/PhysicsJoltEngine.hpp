@@ -6,7 +6,10 @@
 #include "PhysicsJoltSdk.hpp"
 #include "backend_api.h"
 
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -56,12 +59,8 @@ public:
 
     bool Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api);
     void Shutdown();
-    bool Started() const {
-        return started_;
-    }
-    bool BackendAvailable() const {
-        return api_ != nullptr;
-    }
+    bool Started() const;
+    bool BackendAvailable() const;
     const EngineStats& stats() const {
         return stats_;
     }
@@ -71,11 +70,11 @@ public:
                   float fixed_time_step, int* out_steps) override;
     void DestroyWorld(void* world) override;
     int RayQuery(void* world, const float from[3], const float to[3],
-                 unsigned int group, unsigned int mask,
-                 PhysicsJoltSdk::RayHit* hits, unsigned int max_hits) override;
+                 float max_fraction, void* query_context) override;
     int AabbQuery(void* world, const float min[3], const float max[3],
-                  unsigned int group, unsigned int mask,
-                  void** bodies, unsigned int max_bodies) override;
+                  void* query_context) override;
+    int BroadphaseRayQuery(void* world, const float from[3], const float to[3],
+                           void* query_context) override;
 
 private:
     struct ShapeKey {
@@ -91,6 +90,7 @@ private:
         bool alive = false;
         bool dynamic = false;
         bool kinematic = false;
+        bool sensor = false;
         unsigned int group = 0;
         unsigned int mask = 0;
         ShapeKey shape;
@@ -103,6 +103,12 @@ private:
         float angular_velocity[3] = {0, 0, 0};
         unsigned int activation = 0;
     };
+    struct BoundPair {
+        unsigned int slot_a = 0;
+        unsigned int generation_a = 0;
+        unsigned int slot_b = 0;
+        unsigned int generation_b = 0;
+    };
     struct WorldState {
         void* world = nullptr;
         void* jolt = nullptr;
@@ -110,10 +116,13 @@ private:
         float gravity[3] = {0, 0, 0};
         float local_time = 0;
         float fixed_dt = 0;
-        bool refused = false;
         bool failed = false;
         bool first_step_logged = false;
         unsigned int log_counter = 0;
+        unsigned int in_flight = 0;
+        bool destroy_pending = false;
+        bool retire_pending = false;
+        bool cleaned = false;
         unsigned long long steps = 0;
         unsigned long long substeps = 0;
         unsigned long long creates = 0;
@@ -138,35 +147,56 @@ private:
         std::vector<PendingMesh> pending_meshes;
         std::vector<DJVec3> mesh_vertices;
         std::vector<DJMesh> meshes;
-        std::vector<DJHandle> aabb_handles;
-        bool skipped_dynamic_terrain = false;
+        std::vector<BoundPair> bound_pairs;
+    };
+    struct CallGuard {
+        Engine* engine = nullptr;
+        std::shared_ptr<WorldState> state;
+        bool active = false;
+        ~CallGuard() { Release(); }
+        void Release();
     };
 
     void Log(int level, const std::string& message) const;
-    WorldState* EnsureWorldState(void* world);
-    bool ValidateWorld(WorldState& state, const void* world, std::string& reason);
+    std::shared_ptr<WorldState> EnsureWorldState(void* world);
+    bool AcquireStepCall(const std::shared_ptr<WorldState>& state, CallGuard& guard);
+    bool AcquireExistingCall(void* world, CallGuard& guard);
+    void ReleaseCall(const std::shared_ptr<WorldState>& state);
+    void FinalizeShutdown();
+    static bool OnCurrentThread(const Engine* engine);
+
+    bool ValidateWorld(WorldState& state, const void* world, std::string& reason) const;
+    bool ValidateBody(const PhysicsJoltSdk::BodyInfo& info, std::string& reason) const;
+    bool ValidateTerrain(const PhysicsJoltSdk::BodyInfo& info, std::string& reason) const;
+    bool ValidateConstraints(const void* world, const PhysicsJoltSdk::BodyInfo* infos,
+                             unsigned int count, std::vector<std::pair<void*, void*>>& pairs,
+                             std::string& reason) const;
+    bool ValidateBoatRim(const PhysicsJoltSdk::BodyInfo& info) const;
+    bool ValidateBoatHull(const PhysicsJoltSdk::BodyInfo& info) const;
     bool AllocateSlot(WorldState& state, void* body, BodySlot** out_slot);
     void FreeSlot(WorldState& state, unsigned int slot);
     void* BodyForHandle(const WorldState& state, DJHandle handle) const;
     bool FillShapeCommand(const PhysicsJoltSdk::BodyInfo& info, DJBody* body) const;
     ShapeKey MakeShapeKey(const PhysicsJoltSdk::BodyInfo& info) const;
-    void BuildCommands(WorldState& state, const void* world, unsigned int max_substeps);
+    static unsigned int EffectiveMask(const PhysicsJoltSdk::BodyInfo& info);
+    bool BuildCommands(WorldState& state, const void* world, unsigned int max_substeps,
+                       std::vector<void*>& clear_forces, std::string& reason);
     bool AppendTerrainMesh(WorldState& state, void* body, unsigned int command_index);
-    bool ValidateTerrain(const PhysicsJoltSdk::BodyInfo& info, std::string& reason) const;
-    static bool SkipDynamicTerrain(const PhysicsJoltSdk::BodyInfo& info) {
-        return info.shape.kind == PhysicsJoltSdk::ShapeKind::TriangleMesh &&
-               (info.dynamic != 0 || info.kinematic != 0 || info.inverse_mass != 0.0f);
-    }
     void LogStatus(const char* prefix) const;
-    void DestroyWorldState(WorldState& state);
+    void DestroyState(WorldState& state, const DJApi* api, bool log_destroyed);
 
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
     PhysicsJoltSdk::IPhysicsJolt* sdk_ = nullptr;
     const DJApi* api_ = nullptr;
     LogFn log_fn_ = nullptr;
     void* log_user_ = nullptr;
     bool started_ = false;
+    bool shutdown_requested_ = false;
+    bool shutting_down_ = false;
+    unsigned int active_calls_ = 0;
     EngineStats stats_{};
-    std::unordered_map<void*, WorldState> worlds_;
+    std::unordered_map<void*, std::shared_ptr<WorldState>> worlds_;
 };
 
 } // namespace physics_jolt_plugin

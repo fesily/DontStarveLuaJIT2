@@ -148,4 +148,4 @@ execute_process(
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "Windows host/ELF syntax failed:\n${out_text}\n${err_text}")
 endif()
-message(STATUS "Windows host/ELF syntax OK; all 7 providers and Windows generated contracts verified")
+message(STATUS "Windows host/ELF syntax OK; all 8 providers and Windows generated contracts verified")

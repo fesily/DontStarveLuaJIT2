@@ -14,7 +14,14 @@
 
 仅支持 Jolt v5.7.0，固定提交 `cf16769bb0ede9c45d57d06068ff0689e9702f5c`（子模块
 `3rd/JoltPhysics`，MIT 许可）。离线构建传 `-DDS_JOLT_SOURCE_DIR=/path/to/JoltPhysics`；
-未传时默认使用相邻的 `3rd/JoltPhysics`。
+未传时默认使用相邻的 `3rd/JoltPhysics`。Jolt 以 x86_64 baseline 编译（关闭
+SSE4.x/AVX/AVX2/AVX512/FMA/F16C/LZCNT/TZCNT），避免在仅支持 SSE2 的 DST 机器上 SIGILL。
+
+C ABI 的 `DJBody` 末尾追加 `kinematic` / `sensor` 标志（分别对应 Bullet 的运动学与
+`CF_NO_CONTACT_RESPONSE`）；查询后缀同时提供旧接口与流式
+`ray_test_stream` / `aabb_test_stream` / `broadphase_ray_test_stream`，后者在遍历时
+调用回调过滤（`needsCollision` 拒绝的较近命中不会遮蔽较远有效命中），按 fraction
+升序交付全部命中并支持回调提前终止与动态结果集。
 
 `DJ_EXPERIMENTS` 打开阶段计时和调度实验。`DJ_FLIGHT`（含实验）与
 `DJ_WARM_CLEAR100` 互斥，均默认关闭；启用时由 [`patches/apply.cmake`](patches/apply.cmake)

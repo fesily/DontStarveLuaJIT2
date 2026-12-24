@@ -1,15 +1,13 @@
 // Offline integration tests for the Linux Jolt/Bullet bridge provider and the
-// business Jolt engine:
-//   * dj_backend stepping, contacts, ray/aabb queries, multi-world/destroy
-//   * Bullet 2.82 layout read/write through the real provider Bridge (real
-//     Gum detour + cloned world/broadphase vtables on in-process fake objects)
-//   * plugin engine body sync, contacts dispatch, query callbacks, lifecycle
-//   * absent/disabled, missing backend/init refusal and native Bullet fallback
+// business Jolt engine. Exercises the real Gum detour, cloned Itanium vtables,
+// real dj_backend, callback ABI, lifecycle guards, transactional fallback,
+// compound/boat/terrain geometry, query semantics and failure boundaries.
 
 #include "PhysicsJoltSdk.hpp"
 #include "Bridge.hpp"
 #include "PhysicsJoltEngine.hpp"
 #include "BulletLayout.hpp"
+#include "BackendLoader.hpp"
 #include "backend_api.h"
 
 #include <frida-gum.h>
@@ -21,14 +19,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
+#include <typeinfo>
+#include <unordered_set>
 #include <vector>
 
 namespace {
 
 namespace bb = physics_jolt::bullet;
 using physics_jolt::Bridge;
+using physics_jolt_plugin::Engine;
+struct FakeWorld;
 
 int g_failures = 0;
 
@@ -58,8 +61,26 @@ void write_position(void* body, float x, float y, float z) {
     bb::write_identity_transform(body, bb::object::kInterpolationWorldTransform, position);
 }
 
+float read_position_x(const void* body) {
+    return bb::load_f32(body, bb::object::kWorldTransform + 0x30);
+}
+
 float read_position_y(const void* body) {
     return bb::load_f32(body, bb::object::kWorldTransform + 0x34);
+}
+
+float read_total_force_x(const void* body) {
+    return bb::load_f32(body, bb::rigidbody::kTotalForce);
+}
+
+void set_total_force(void* body, float x, float y, float z) {
+    const float force[3] = {x, y, z};
+    bb::write_vec3(body, bb::rigidbody::kTotalForce, force);
+}
+
+void set_linear_velocity(void* body, float x, float y, float z) {
+    const float velocity[3] = {x, y, z};
+    bb::write_vec3(body, bb::rigidbody::kLinearVelocity, velocity);
 }
 
 // ---- fake original game entry points (hooked by the provider) --------------
@@ -70,14 +91,21 @@ std::atomic<int> g_original_rays{0};
 std::atomic<int> g_original_bp_rays{0};
 std::atomic<int> g_original_aabbs{0};
 std::atomic<int> g_original_sync{0};
+std::atomic<bool> g_dtor_delete_world{false};
 
 __attribute__((noinline)) int fake_step_simulation(void*, float, int max_substeps, float) {
     g_original_steps.fetch_add(1);
     return max_substeps;
 }
 
-void fake_world_dtor_complete(void*) { g_original_dtor_complete.fetch_add(1); }
-void fake_world_dtor_deleting(void*) { g_original_dtor_deleting.fetch_add(1); }
+void fake_world_dtor_complete(void* self) {
+    g_original_dtor_complete.fetch_add(1);
+    if (g_dtor_delete_world.load()) delete[] static_cast<std::uint8_t*>(self);
+}
+void fake_world_dtor_deleting(void* self) {
+    g_original_dtor_deleting.fetch_add(1);
+    if (g_dtor_delete_world.load()) delete[] static_cast<std::uint8_t*>(self);
+}
 void fake_world_sync(void*) { g_original_sync.fetch_add(1); }
 
 void fake_ray_original(void*, const void*, const void*, void*) {
@@ -90,6 +118,11 @@ void fake_aabb_original(void*, const void*, const void*, void*) {
     g_original_aabbs.fetch_add(1);
 }
 
+using StepFn = int (*)(void*, float, int, float);
+using RayFn = void (*)(void*, const void*, const void*, void*);
+using AabbFn = void (*)(void*, const void*, const void*, void*);
+using DtorFn = void (*)(void*);
+
 // ---- fake gContactProcessedCallback slot + refreshContactPoints bytes ------
 void* g_contact_callback_slot = nullptr;
 alignas(16) unsigned char g_refresh_code[0x300]{};
@@ -99,6 +132,19 @@ void* g_last_contact_body1 = nullptr;
 float g_last_contact_point[3] = {0, 0, 0};
 float g_last_contact_normal[3] = {0, 0, 0};
 int g_last_contact_lifetime = 0;
+
+enum class ContactMode { None, DestroyWorld, ReenterSteps, ShutdownEngine, UninstallBridge };
+ContactMode g_contact_mode = ContactMode::None;
+void* g_contact_world = nullptr;
+void* g_contact_other_world = nullptr;
+Engine* g_contact_engine = nullptr;
+Bridge* g_contact_bridge = nullptr;
+std::atomic<int> g_reentrant_calls{0};
+std::atomic<int> g_reentrant_return{0};
+std::atomic<int> g_reentrant_other_return{0};
+
+int step_world(FakeWorld& w, float dt, int max_steps, float fixed);
+using physics_jolt::Anchors;
 
 bool fake_contact_callback(void* manifold, void* body0, void* body1) {
     g_contacts_dispatched.fetch_add(1);
@@ -110,10 +156,37 @@ bool fake_contact_callback(void* manifold, void* body0, void* body1) {
     int lifetime = 0;
     std::memcpy(&lifetime, bytes + 0x98, sizeof(lifetime));
     g_last_contact_lifetime = lifetime;
+    const ContactMode mode = g_contact_mode;
+    if (mode == ContactMode::DestroyWorld && g_contact_world) {
+        g_contact_mode = ContactMode::None;
+        auto** table = *reinterpret_cast<void***>(g_contact_world);
+        auto dtor = reinterpret_cast<DtorFn>(table[1]);
+        dtor(g_contact_world);
+    } else if (mode == ContactMode::ReenterSteps && g_contact_world) {
+        g_contact_mode = ContactMode::None;
+        auto** table = *reinterpret_cast<void***>(g_contact_world);
+        auto step = reinterpret_cast<StepFn>(table[13]);
+        g_reentrant_return = step(g_contact_world, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        g_reentrant_calls.fetch_add(1);
+        if (g_contact_other_world) {
+            auto** other = *reinterpret_cast<void***>(g_contact_other_world);
+            auto other_step = reinterpret_cast<StepFn>(other[13]);
+            g_reentrant_other_return =
+                    other_step(g_contact_other_world, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+            g_reentrant_calls.fetch_add(1);
+        }
+    } else if (mode == ContactMode::ShutdownEngine) {
+        g_contact_mode = ContactMode::None;
+        if (g_contact_engine) g_contact_engine->Shutdown();
+    } else if (mode == ContactMode::UninstallBridge) {
+        g_contact_mode = ContactMode::None;
+        if (g_contact_bridge) g_contact_bridge->Uninstall();
+    }
     return false;
 }
 
 void build_refresh_code() {
+    std::memset(g_refresh_code, 0, sizeof(g_refresh_code));
     constexpr std::size_t offset = 0x40;
     unsigned char* p = g_refresh_code + offset;
     const std::uint8_t prefix[3] = {0x48, 0x8B, 0x05};
@@ -132,9 +205,19 @@ void build_refresh_code() {
 }
 
 // ---- fake Bullet world/objects using BulletLayout offsets ------------------
+struct RttiProbe {
+    virtual ~RttiProbe() = default;
+};
+struct RttiOther {
+    virtual ~RttiOther() = default;
+};
+const std::type_info* g_fake_typeinfo = &typeid(RttiProbe);
+const std::type_info* g_fake_bp_typeinfo = &typeid(RttiProbe);
+
 struct FakeWorld {
-    std::vector<std::unique_ptr<std::uint8_t[]>> blocks;
+    std::vector<std::uint8_t*> blocks;
     std::uint8_t* world = nullptr;
+    bool owns_world = true;
     std::uint8_t* broadphase = nullptr;
     void** vtable = nullptr;
     void** bp_vtable = nullptr;
@@ -142,20 +225,46 @@ struct FakeWorld {
     std::vector<void*> bodies;
     std::vector<void*> shapes;
     std::vector<void*> proxies;
+    std::vector<void*> constraints;
+
+    FakeWorld() = default;
+    FakeWorld(const FakeWorld&) = delete;
+    FakeWorld& operator=(const FakeWorld&) = delete;
+    ~FakeWorld() {
+        for (std::uint8_t* block : blocks) delete[] block;
+    }
 
     std::uint8_t* alloc(std::size_t size) {
-        auto block = std::make_unique<std::uint8_t[]>(size);
-        std::memset(block.get(), 0, size);
-        std::uint8_t* ptr = block.get();
-        blocks.push_back(std::move(block));
+        auto* ptr = new std::uint8_t[size]();
+        blocks.push_back(ptr);
         return ptr;
     }
 
-    void init() {
-        world = alloc(0x200);
+    void release_world_ownership() {
+        if (!world) return;
+        auto it = std::find(blocks.begin(), blocks.end(), world);
+        if (it != blocks.end()) blocks.erase(it);
+        world = nullptr;
+    }
+
+    void init(void* existing_world = nullptr) {
+        if (existing_world) {
+            world = static_cast<std::uint8_t*>(existing_world);
+            owns_world = false;
+        } else {
+            world = alloc(0x200);
+        }
         broadphase = alloc(0x100);
-        vtable = reinterpret_cast<void**>(alloc(48 * sizeof(void*)));
-        bp_vtable = reinterpret_cast<void**>(alloc(16 * sizeof(void*)));
+        void** vt_base = reinterpret_cast<void**>(alloc(50 * sizeof(void*)));
+        vtable = vt_base + 2;
+        vtable[-2] = nullptr;
+        vtable[-1] = const_cast<std::type_info*>(g_fake_typeinfo);
+        void** bp_base = reinterpret_cast<void**>(alloc(18 * sizeof(void*)));
+        bp_vtable = bp_base + 2;
+        bp_vtable[-2] = nullptr;
+        bp_vtable[-1] = const_cast<std::type_info*>(g_fake_bp_typeinfo);
+        for (std::size_t i = 0; i < 48; ++i) vtable[i] = nullptr;
+        for (std::size_t i = 0; i < 16; ++i) bp_vtable[i] = nullptr;
         vtable[0] = reinterpret_cast<void*>(&fake_world_dtor_complete);
         vtable[1] = reinterpret_cast<void*>(&fake_world_dtor_deleting);
         vtable[8] = reinterpret_cast<void*>(&fake_ray_original);
@@ -168,6 +277,7 @@ struct FakeWorld {
         store_at<void*>(world, bb::world::kCollisionObjectsData, objects.data());
         store_at<std::int32_t>(world, bb::world::kCollisionObjectsSize, 0);
         store_at<std::int32_t>(world, bb::world::kConstraintsSize, 0);
+        store_at<void*>(world, bb::world::kConstraints + 0x10, constraints.data());
         store_at<void*>(world, bb::world::kBroadphase, broadphase);
         const float gravity[3] = {0.0f, -10.0f, 0.0f};
         bb::write_vec3(world, bb::world::kGravity, gravity);
@@ -198,13 +308,99 @@ struct FakeWorld {
         store_at<float>(shape, bb::shape::kCollisionMargin, radius);
     }
 
+    void configure_capsule_shape(std::uint8_t* shape, float radius, float half_height) {
+        store_at<std::int32_t>(shape, bb::shape::kShapeType, bb::SHAPE_CAPSULE);
+        const float scale[3] = {1.0f, 1.0f, 1.0f};
+        bb::write_vec3(shape, bb::shape::kLocalScaling, scale);
+        float dims[3] = {radius, half_height, radius};
+        bb::write_vec3(shape, bb::shape::kImplicitDimensions, dims);
+        store_at<std::int32_t>(shape, bb::shape::kUpAxis, 1);
+        store_at<float>(shape, bb::shape::kCollisionMargin, radius);
+    }
+
+    void configure_cylinder_shape(std::uint8_t* shape, float radius, float half_height) {
+        store_at<std::int32_t>(shape, bb::shape::kShapeType, bb::SHAPE_CYLINDER);
+        const float scale[3] = {1.0f, 1.0f, 1.0f};
+        bb::write_vec3(shape, bb::shape::kLocalScaling, scale);
+        const float margin = 0.04f;
+        float dims[3] = {radius - margin, half_height - margin, radius - margin};
+        bb::write_vec3(shape, bb::shape::kImplicitDimensions, dims);
+        store_at<std::int32_t>(shape, bb::shape::kUpAxis, 1);
+        store_at<float>(shape, bb::shape::kCollisionMargin, margin);
+    }
+
     void configure_compound_shape(std::uint8_t* shape, int children) {
         store_at<std::int32_t>(shape, bb::shape::kShapeType, bb::SHAPE_COMPOUND);
         store_at<std::int32_t>(shape, bb::shape::kCompoundChildrenSize, children);
     }
 
+    void configure_single_child_compound(std::uint8_t* parent, std::uint8_t* child_shape,
+                                         float ox, float oy, float oz, bool rotated = false) {
+        std::uint8_t* child = alloc(0x58);
+        store_at<void*>(child, bb::shape::kCompoundChildShape, child_shape);
+        const float origin[3] = {ox, oy, oz};
+        bb::write_identity_transform(child, bb::shape::kCompoundChildTransform, origin);
+        if (rotated) {
+            // 90 degrees around Z: [0 -1 0; 1 0 0; 0 0 1].
+            store_at<float>(child, 0, 0.0f);
+            store_at<float>(child, 4, -1.0f);
+            store_at<float>(child, 8, 0.0f);
+            store_at<float>(child, 16, 1.0f);
+            store_at<float>(child, 20, 0.0f);
+            store_at<float>(child, 24, 0.0f);
+        }
+        configure_compound_shape(parent, 1);
+        store_at<void*>(parent, bb::shape::kCompoundChildrenData, child);
+    }
+
+    void configure_triangle_mesh_shape(std::uint8_t* shape, int parts = 1,
+                                       bool invalid_last_part = false,
+                                       bool out_of_range_index = false) {
+        store_at<std::int32_t>(shape, bb::shape::kShapeType, bb::SHAPE_TRIANGLE_MESH);
+        const float lo[3] = {-1.0f, 0.0f, -1.0f};
+        const float hi[3] = {1.0f, 0.1f, 1.0f};
+        bb::write_vec3(shape, bb::shape::kTriangleMeshLocalAabbMin, lo);
+        bb::write_vec3(shape, bb::shape::kTriangleMeshLocalAabbMax, hi);
+        std::uint8_t* mesh = alloc(0x40);
+        const float scaling[3] = {1.0f, 1.0f, 1.0f};
+        bb::write_vec3(mesh, bb::shape::kMeshScaling, scaling);
+        store_at<std::int32_t>(mesh, 0x1c, parts);
+        std::uint8_t* array = alloc(static_cast<std::size_t>(parts) * 0x30);
+        store_at<void*>(mesh, 0x28, array);
+        for (int p = 0; p < parts; ++p) {
+            std::uint8_t* im = array + static_cast<std::size_t>(p) * 0x30;
+            const float verts[9] = {0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f};
+            std::uint8_t* v = alloc(sizeof(verts));
+            std::memcpy(v, verts, sizeof(verts));
+            std::uint32_t idx[3] = {0, 1, out_of_range_index ? 99u : 2u};
+            std::uint8_t* ix = alloc(sizeof(idx));
+            std::memcpy(ix, idx, sizeof(idx));
+            store_at<std::int32_t>(im, 0, 1);
+            store_at<void*>(im, 8, ix);
+            store_at<std::int32_t>(im, 0x10, 12);
+            store_at<std::int32_t>(im, 0x14, 3);
+            store_at<void*>(im, 0x18, v);
+            store_at<std::int32_t>(im, 0x20, 12);
+            const bool bad = invalid_last_part && p == parts - 1;
+            store_at<std::int32_t>(im, 0x24, bad ? 99 : 2);
+            store_at<std::int32_t>(im, 0x28, 0);
+        }
+        store_at<void*>(shape, bb::shape::kTriangleMeshInterface, mesh);
+    }
+
+    void configure_boat_rim_shape(std::uint8_t* shape, float canonical_radius) {
+        store_at<std::int32_t>(shape, bb::shape::kShapeType, bb::SHAPE_TRIANGLE_MESH);
+        const float half = 1.5f;
+        const float hx = canonical_radius * 0.98768834f + (half - 1.5f);
+        const float lo[3] = {-hx, 0.0f, -hx};
+        const float hi[3] = {hx, 3.0f, hx};
+        bb::write_vec3(shape, bb::shape::kTriangleMeshLocalAabbMin, lo);
+        bb::write_vec3(shape, bb::shape::kTriangleMeshLocalAabbMax, hi);
+    }
+
     void* add_body(std::uint8_t* shape, float x, float y, float z, float mass,
-                   unsigned short group, unsigned short mask, bool lock_rotation = true) {
+                   unsigned short group, unsigned short mask, bool lock_rotation = true,
+                   int extra_flags = 0) {
         std::uint8_t* body = alloc(0x300);
         std::uint8_t* proxy = alloc(0x40);
         store_at<void*>(proxy, 0, body);
@@ -215,7 +411,9 @@ struct FakeWorld {
         store_at<void*>(body, bb::object::kBroadphaseHandle, proxy);
         store_at<void*>(body, bb::object::kCollisionShape, shape);
         store_at<std::uint32_t>(body, bb::object::kInternalType, bb::CO_RIGID_BODY);
-        const int flags = mass > 0.0f ? 0 : bb::CF_STATIC_OBJECT;
+        int flags = mass > 0.0f ? 0 : bb::CF_STATIC_OBJECT;
+        if (extra_flags & bb::CF_KINEMATIC_OBJECT) flags &= ~bb::CF_STATIC_OBJECT;
+        flags |= extra_flags;
         store_at<std::int32_t>(body, bb::object::kCollisionFlags, flags);
         store_at<std::uint32_t>(body, bb::object::kActivationState, bb::ACTIVE_TAG);
         store_at<float>(body, bb::object::kFriction, 0.5f);
@@ -240,16 +438,30 @@ struct FakeWorld {
         return body;
     }
 
+    void* add_constraint(void* body_a, void* body_b, unsigned int type, bool enabled) {
+        std::uint8_t* constraint = alloc(0x48);
+        store_at<std::uint32_t>(constraint, bb::constraint::kObjectType, type);
+        store_at<std::uint8_t>(constraint, bb::constraint::kIsEnabled, enabled ? 1 : 0);
+        store_at<void*>(constraint, bb::constraint::kBodyA, body_a);
+        store_at<void*>(constraint, bb::constraint::kBodyB, body_b);
+        constraints.push_back(constraint);
+        store_at<std::int32_t>(world, bb::world::kConstraintsSize,
+                               static_cast<std::int32_t>(constraints.size()));
+        store_at<void*>(world, bb::world::kConstraints + 0x10, constraints.data());
+        return constraint;
+    }
+
     std::uint8_t* new_shape() { return alloc(0x80); }
 };
 
-using StepFn = int (*)(void*, float, int, float);
-using RayFn = void (*)(void*, const void*, const void*, void*);
-using AabbFn = void (*)(void*, const void*, const void*, void*);
-using DtorFn = void (*)(void*);
-
 void** world_clone_vtable(const FakeWorld& w) {
     return reinterpret_cast<void**>(load_at<void*>(w.world, 0));
+}
+
+int step_world(FakeWorld& w, float dt, int max_steps, float fixed) {
+    auto** vtable = world_clone_vtable(w);
+    auto step = reinterpret_cast<StepFn>(vtable[13]);
+    return step(w.world, dt, max_steps, fixed);
 }
 
 // ---- fake RayResultCallback / btBroadphaseAabbCallback ABI -----------------
@@ -260,13 +472,17 @@ struct FakeRayCallback {
     short collision_filter_group;
     short collision_filter_mask;
     unsigned int flags;
+    bool all_hits;
+    const void* reject_body;
     int needs_calls;
     int add_calls;
     void* hit_body;
     float hit_fraction;
     float hit_normal[3];
+    std::vector<void*> hits;
+    std::vector<float> fractions;
 
-    explicit FakeRayCallback() : FakeRayCallback(1, static_cast<short>(0xffff)) {}
+    explicit FakeRayCallback() : FakeRayCallback(static_cast<short>(1), static_cast<short>(0xffff)) {}
     FakeRayCallback(short group, short mask)
             : vtable(nullptr),
               closest_hit_fraction(1.0f),
@@ -274,6 +490,8 @@ struct FakeRayCallback {
               collision_filter_group(group),
               collision_filter_mask(mask),
               flags(0),
+              all_hits(false),
+              reject_body(nullptr),
               needs_calls(0),
               add_calls(0),
               hit_body(nullptr),
@@ -284,7 +502,11 @@ struct FakeRayCallback {
 bool fake_ray_needs_collision(const void* self, void* proxy) {
     auto* cb = const_cast<FakeRayCallback*>(static_cast<const FakeRayCallback*>(self));
     ++cb->needs_calls;
-    return proxy != nullptr;
+    if (!proxy) return false;
+    void* client = nullptr;
+    std::memcpy(&client, proxy, sizeof(client));
+    if (cb->reject_body && client == cb->reject_body) return false;
+    return true;
 }
 
 float fake_ray_add_result(void* self, void* local, bool) {
@@ -294,6 +516,12 @@ float fake_ray_add_result(void* self, void* local, bool) {
     std::memcpy(&cb->hit_body, bytes, sizeof(void*));
     std::memcpy(cb->hit_normal, bytes + 0x10, 3 * sizeof(float));
     std::memcpy(&cb->hit_fraction, bytes + 0x20, sizeof(float));
+    if (cb->all_hits) {
+        cb->hits.push_back(cb->hit_body);
+        cb->fractions.push_back(cb->hit_fraction);
+        return cb->closest_hit_fraction;
+    }
+    cb->closest_hit_fraction = cb->hit_fraction;
     return cb->hit_fraction;
 }
 
@@ -309,6 +537,7 @@ void* g_ray_callback_vtable[4] = {
 struct FakeAabbCallback {
     void** vtable;
     std::vector<void*> proxies;
+    int stop_after = 0;
     explicit FakeAabbCallback() : vtable(g_aabb_vtable) {}
     static void* g_aabb_vtable[3];
 };
@@ -318,6 +547,8 @@ bool fake_aabb_process(const void* self, void* proxy) {
     void* client = nullptr;
     std::memcpy(&client, proxy, sizeof(client));
     cb->proxies.push_back(client != nullptr ? client : proxy);
+    if (cb->stop_after > 0 && static_cast<int>(cb->proxies.size()) >= cb->stop_after)
+        return false;
     return true;
 }
 
@@ -340,6 +571,42 @@ bool any_log_contains(const char* needle) {
     return false;
 }
 
+void reset_globals() {
+    g_original_steps = 0;
+    g_original_dtor_complete = 0;
+    g_original_dtor_deleting = 0;
+    g_original_rays = 0;
+    g_original_bp_rays = 0;
+    g_original_aabbs = 0;
+    g_original_sync = 0;
+    g_contacts_dispatched = 0;
+    g_contact_mode = ContactMode::None;
+    g_contact_world = nullptr;
+    g_contact_other_world = nullptr;
+    g_contact_engine = nullptr;
+    g_contact_bridge = nullptr;
+    g_reentrant_calls = 0;
+    g_reentrant_return = 0;
+    g_reentrant_other_return = 0;
+    g_dtor_delete_world = false;
+    g_logs.clear();
+}
+
+physics_jolt::Anchors fake_anchors() {
+    build_refresh_code();
+    return physics_jolt::Anchors{reinterpret_cast<void*>(&fake_step_simulation), g_refresh_code};
+}
+
+void add_plane_and_sphere(FakeWorld& w, void** sphere_out = nullptr, float y = 0.8f) {
+    std::uint8_t* plane_shape = w.new_shape();
+    w.configure_plane_shape(plane_shape);
+    w.add_body(plane_shape, 0.0f, 0.0f, 0.0f, 0.0f, 2, 0xffff);
+    std::uint8_t* sphere_shape = w.new_shape();
+    w.configure_sphere_shape(sphere_shape, 0.5f);
+    void* sphere = w.add_body(sphere_shape, 0.0f, y, 0.0f, 1.0f, 1, 0xffff);
+    if (sphere_out) *sphere_out = sphere;
+}
+
 // ---- adapter-level test ----------------------------------------------------
 void test_adapter() {
     const DJApi* api = dj_get_api(DJ_ABI_VERSION);
@@ -348,6 +615,8 @@ void test_adapter() {
     CHECK(api->version == DJ_ABI_VERSION);
     CHECK(api->size >= sizeof(DJApi));
     CHECK(api->ray_test != nullptr && api->aabb_test != nullptr);
+    CHECK(api->ray_test_stream != nullptr && api->aabb_test_stream != nullptr &&
+          api->broadphase_ray_test_stream != nullptr);
     CHECK(dj_get_api(0) == nullptr);
 
     DJConfig config{};
@@ -411,6 +680,27 @@ void test_adapter() {
     CHECK(hit.handle.slot == 2);
     CHECK(hit.fraction > 0.0f && hit.fraction < 1.0f);
 
+    struct StreamFilter {
+        int calls = 0;
+        int rejected_slot = 1;
+    } filter_ctx;
+    int stream_hits = 0;
+    rc = api->ray_test_stream(
+            world, {0.0f, 5.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 1.0f, 0, 0,
+            [](void* user, DJHandle h) -> int {
+                auto* ctx = static_cast<StreamFilter*>(user);
+                ++ctx->calls;
+                return h.slot == static_cast<uint32_t>(ctx->rejected_slot) ? 0 : 1;
+            },
+            &filter_ctx,
+            [](void* user, const DJRayHit*) -> int {
+                ++*static_cast<int*>(user);
+                return 1;
+            },
+            &stream_hits);
+    CHECK(rc == DJ_OK && stream_hits == 1);
+    CHECK(filter_ctx.calls >= 1);
+
     DJHandle handles[8]{};
     uint32_t handle_count = 0;
     rc = api->aabb_test(world, {-1.0f, 0.0f, -1.0f}, {1.0f, 2.0f, 1.0f}, 0, 0,
@@ -445,52 +735,24 @@ void test_adapter() {
     api->destroy(world);
 }
 
-// ---- bridge + engine integration test --------------------------------------
-void test_bridge_and_engine() {
-    build_refresh_code();
+// ---- basic bridge + engine integration + lifecycle + metadata ---------------
+void test_bridge_basic() {
+    reset_globals();
     g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
-    g_original_steps = 0;
-    g_original_dtor_complete = 0;
-    g_original_dtor_deleting = 0;
-    g_original_rays = 0;
-    g_original_bp_rays = 0;
-    g_original_aabbs = 0;
-    g_original_sync = 0;
-    g_contacts_dispatched = 0;
-    g_logs.clear();
-
-    physics_jolt::Anchors anchors;
-    anchors.step_simulation = reinterpret_cast<void*>(&fake_step_simulation);
-    anchors.refresh_contact_points = g_refresh_code;
+    auto anchors = fake_anchors();
     Bridge bridge(anchors);
     CHECK(reinterpret_cast<const void*>(&g_contact_callback_slot) ==
           bridge.contact_callback_slot());
     CHECK(bridge.HasContactCallback());
-    CHECK(bridge.IsPhysicsWorld(nullptr) == false);
+    CHECK(!bridge.IsPhysicsWorld(nullptr));
 
     const DJApi* api = dj_get_api(DJ_ABI_VERSION);
     CHECK(api != nullptr);
-    physics_jolt_plugin::Engine engine;
+    Engine engine;
     engine.SetLogger(&capture_log, nullptr);
     engine.options.log_every = 1000;
-    // Missing backend: init refuses, no hook installed, native Bullet intact.
     CHECK(!engine.Initialize(&bridge, nullptr));
     CHECK(!bridge.Installed());
-    {
-        FakeWorld probe;
-        probe.init();
-        int out_steps = 0;
-        CHECK(engine.StepWorld(probe.world, 1.0f / 60.0f, 1, 1.0f / 60.0f, &out_steps) == 0);
-        CHECK(g_original_steps.load() == 0);
-    }
-    // Provider init refusal when the step anchor is missing.
-    {
-        Bridge broken(physics_jolt::Anchors{});
-        physics_jolt_plugin::Engine broken_engine;
-        CHECK(!broken_engine.Initialize(&broken, api));
-        CHECK(!broken.Installed());
-    }
-
     CHECK(engine.Initialize(&bridge, api));
     CHECK(bridge.Installed());
     CHECK(engine.Started());
@@ -498,13 +760,10 @@ void test_bridge_and_engine() {
 
     FakeWorld w1;
     w1.init();
-    std::uint8_t* plane_shape = w1.new_shape();
-    w1.configure_plane_shape(plane_shape);
-    void* plane_body = w1.add_body(plane_shape, 0.0f, 0.0f, 0.0f, 0.0f, 2, 0xffff);
-    std::uint8_t* sphere_shape = w1.new_shape();
-    w1.configure_sphere_shape(sphere_shape, 0.5f);
-    void* sphere_body = w1.add_body(sphere_shape, 0.0f, 3.0f, 0.0f, 1.0f, 1, 0xffff);
-
+    void** original_vtable = w1.vtable;
+    void** original_bp_vtable = w1.bp_vtable;
+    void* sphere_body = nullptr;
+    add_plane_and_sphere(w1, &sphere_body, 3.0f);
     CHECK(bridge.IsPhysicsWorld(w1.world));
     CHECK(bridge.WorldBodyCount(w1.world) == 2);
     float gravity[3]{};
@@ -517,16 +776,9 @@ void test_bridge_and_engine() {
     CHECK(sphere_info.shape.kind == PhysicsJoltSdk::ShapeKind::Sphere);
     CHECK(std::fabs(sphere_info.shape.radius - 0.5f) < 1.0e-4f);
 
-    auto step_world = [&](FakeWorld& w, float dt, int max_steps, float fixed) {
-        auto** vtable = world_clone_vtable(w);
-        auto step = reinterpret_cast<StepFn>(vtable[13]);
-        return step(w.world, dt, max_steps, fixed);
-    };
-
-    for (int i = 0; i < 120; ++i) {
+    for (int i = 0; i < 120; ++i)
         CHECK(step_world(w1, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-    }
-    CHECK(g_original_steps.load() == 0); // Jolt handled every step; no dual stepping
+    CHECK(g_original_steps.load() == 0);
     CHECK(engine.stats().worlds_registered == 1);
     CHECK(engine.stats().steps == 120);
     CHECK(engine.stats().substeps == 120);
@@ -534,47 +786,27 @@ void test_bridge_and_engine() {
     CHECK(engine.stats().body_writes > 0);
     CHECK(g_original_sync.load() >= 120);
     CHECK(read_position_y(sphere_body) < 1.0f);
-    CHECK(read_position_y(plane_body) == 0.0f);
     CHECK(engine.stats().contacts > 0);
     CHECK(g_contacts_dispatched.load() > 0);
     CHECK(g_last_contact_body0 != nullptr && g_last_contact_body1 != nullptr);
     CHECK(std::isfinite(g_last_contact_point[1]));
     CHECK(std::isfinite(g_last_contact_normal[1]));
     CHECK(g_last_contact_lifetime == 1);
-    // Bullet forces are cleared after each takeover step.
-    CHECK(bb::load_f32(sphere_body, bb::rigidbody::kTotalForce) == 0.0f);
-    CHECK(bb::load_f32(sphere_body, bb::rigidbody::kTotalForce + 4) == 0.0f);
+    CHECK(read_total_force_x(sphere_body) == 0.0f);
 
-    // World rayTest is routed through Jolt and the real callback ABI.
-    FakeRayCallback ray_cb;
-    ray_cb.vtable = g_ray_callback_vtable;
+    // Itanium metadata slots (-2/-1) are copied alongside positive slots.
     auto** clone_vtable = world_clone_vtable(w1);
-    auto ray_fn = reinterpret_cast<RayFn>(clone_vtable[bb::world_vtable::kRayTest]);
-    const float ray_from[4] = {0.0f, 5.0f, 0.0f, 0.0f};
-    const float ray_to[4] = {0.0f, -1.0f, 0.0f, 0.0f};
-    const auto before_ray_original = g_original_rays.load();
-    ray_fn(w1.world, ray_from, ray_to, &ray_cb);
-    CHECK(g_original_rays.load() == before_ray_original);
-    CHECK(engine.stats().ray_queries == 1);
-    CHECK(engine.stats().ray_hits == 1);
-    CHECK(ray_cb.add_calls == 1);
-    CHECK(ray_cb.hit_body == sphere_body);
-    CHECK(ray_cb.hit_fraction > 0.0f && ray_cb.hit_fraction < 1.0f);
-    CHECK(ray_cb.needs_calls >= 1);
-
-    // Broadphase aabbTest is routed through the cloned broadphase vtable.
-    FakeAabbCallback aabb_cb;
-    auto* bp_clone = reinterpret_cast<void**>(load_at<void*>(w1.broadphase, 0));
-    auto aabb_fn = reinterpret_cast<AabbFn>(bp_clone[bb::broadphase_vtable::kAabbTest]);
-    const float aabb_min[4] = {-1.0f, 0.0f, -1.0f, 0.0f};
-    const float aabb_max[4] = {1.0f, 2.0f, 1.0f, 0.0f};
-    const auto before_aabb_original = g_original_aabbs.load();
-    aabb_fn(w1.broadphase, aabb_min, aabb_max, &aabb_cb);
-    CHECK(g_original_aabbs.load() == before_aabb_original);
-    CHECK(engine.stats().aabb_queries == 1);
-    CHECK(engine.stats().aabb_hits >= 1);
-    CHECK(std::find(aabb_cb.proxies.begin(), aabb_cb.proxies.end(), sphere_body) !=
-          aabb_cb.proxies.end());
+    auto** clone_bp_vtable = reinterpret_cast<void**>(load_at<void*>(w1.broadphase, 0));
+    CHECK(clone_vtable != original_vtable);
+    CHECK(clone_bp_vtable != original_bp_vtable);
+    CHECK(clone_vtable[-2] == original_vtable[-2]);
+    CHECK(clone_vtable[-1] == original_vtable[-1]);
+    CHECK(clone_bp_vtable[-2] == original_bp_vtable[-2]);
+    CHECK(clone_bp_vtable[-1] == original_bp_vtable[-1]);
+    // Real C++ RTTI sees the copied address-point metadata through the clone.
+    auto* rtti_probe = reinterpret_cast<RttiProbe*>(w1.world);
+    CHECK(typeid(*rtti_probe) == typeid(RttiProbe));
+    CHECK(dynamic_cast<RttiOther*>(rtti_probe) == nullptr);
 
     // Second world: independent state and clean destroy notification.
     FakeWorld w2;
@@ -585,7 +817,6 @@ void test_bridge_and_engine() {
     for (int i = 0; i < 10; ++i)
         CHECK(step_world(w2, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
     CHECK(engine.stats().worlds_registered == 2);
-    CHECK(engine.stats().steps == 130);
     CHECK(read_position_y(box_body) < 4.0f);
     auto** w2_vtable = world_clone_vtable(w2);
     auto w2_dtor = reinterpret_cast<DtorFn>(w2_vtable[1]);
@@ -594,69 +825,8 @@ void test_bridge_and_engine() {
     CHECK(g_original_dtor_deleting.load() == before_dtor + 1);
     CHECK(engine.stats().worlds_destroyed == 1);
     CHECK(any_log_contains("world destroyed"));
-    // World 1 keeps stepping after world 2 was destroyed.
     CHECK(step_world(w1, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
 
-    // Unsupported world (compound shape) refuses cleanly before any vtable
-    // clone is installed: native Bullet steps and no query hook is active.
-    FakeWorld refused;
-    refused.init();
-    std::uint8_t* compound_shape = refused.new_shape();
-    refused.configure_compound_shape(compound_shape, 2);
-    refused.add_body(compound_shape, 0.0f, 1.0f, 0.0f, 1.0f, 1, 0xffff);
-    const auto before_refused_step = g_original_steps.load();
-    CHECK(step_world(refused, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-    CHECK(g_original_steps.load() == before_refused_step + 1);
-    CHECK(load_at<void*>(refused.world, 0) == static_cast<void*>(refused.vtable));
-    CHECK(engine.stats().worlds_refused >= 1);
-    CHECK(any_log_contains("world refused"));
-    FakeRayCallback refused_ray;
-    refused_ray.vtable = g_ray_callback_vtable;
-    auto** refused_vtable = world_clone_vtable(refused);
-    auto refused_ray_fn = reinterpret_cast<RayFn>(refused_vtable[bb::world_vtable::kRayTest]);
-    const auto before_refused_ray = g_original_rays.load();
-    refused_ray_fn(refused.world, ray_from, ray_to, &refused_ray);
-    CHECK(g_original_rays.load() == before_refused_ray + 1);
-    CHECK(refused_ray.add_calls == 0);
-
-    // Post-takeover failure: after Jolt handled a step, an unsupported body is
-    // added; the engine must fall back, restore the original vtable and keep
-    // using native Bullet without leaving query/dtor hooks behind.
-    FakeWorld post_fail;
-    post_fail.init();
-    std::uint8_t* pf_plane_shape = post_fail.new_shape();
-    post_fail.configure_plane_shape(pf_plane_shape);
-    post_fail.add_body(pf_plane_shape, 0.0f, 0.0f, 0.0f, 0.0f, 2, 0xffff);
-    CHECK(step_world(post_fail, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-    CHECK(world_clone_vtable(post_fail) != static_cast<void**>(post_fail.vtable));
-    std::uint8_t* pf_compound = post_fail.new_shape();
-    post_fail.configure_compound_shape(pf_compound, 2);
-    post_fail.add_body(pf_compound, 0.0f, 1.0f, 0.0f, 1.0f, 1, 0xffff);
-    const auto before_fail_step = g_original_steps.load();
-    CHECK(step_world(post_fail, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-    CHECK(g_original_steps.load() == before_fail_step + 1);
-    CHECK(load_at<void*>(post_fail.world, 0) == static_cast<void*>(post_fail.vtable));
-    CHECK(any_log_contains("world unsupported after takeover"));
-    const auto before_after_fail = g_original_steps.load();
-    CHECK(step_world(post_fail, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-    CHECK(g_original_steps.load() == before_after_fail + 1);
-
-    // Dynamic triangle-mesh colliders (boat collision templates) are skipped
-    // instead of failing the world; the remaining plane world stays on Jolt.
-    FakeWorld skipped_terrain;
-    skipped_terrain.init();
-    std::uint8_t* st_plane = skipped_terrain.new_shape();
-    skipped_terrain.configure_plane_shape(st_plane);
-    skipped_terrain.add_body(st_plane, 0.0f, 0.0f, 0.0f, 0.0f, 2, 0xffff);
-    std::uint8_t* st_mesh = skipped_terrain.new_shape();
-    store_at<std::int32_t>(st_mesh, bb::shape::kShapeType, bb::SHAPE_TRIANGLE_MESH);
-    skipped_terrain.add_body(st_mesh, 0.0f, 2.0f, 0.0f, 1.0f, 1, 0xffff);
-    const auto before_skip_step = g_original_steps.load();
-    CHECK(step_world(skipped_terrain, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-    CHECK(g_original_steps.load() == before_skip_step);
-    CHECK(any_log_contains("skipping dynamic triangle-mesh"));
-
-    // Shutdown restores vptrs and reverts the step detour; native Bullet resumes.
     engine.Shutdown();
     CHECK(!bridge.Installed());
     CHECK(!engine.Started());
@@ -668,14 +838,671 @@ void test_bridge_and_engine() {
     CHECK(any_log_contains("[physics_jolt] shutdown"));
 }
 
-// ---- absent/disabled world behavior and failure boundaries -----------------
+// ---- B5/R2 query semantics and streaming -----------------------------------
+void test_queries() {
+    reset_globals();
+    g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+    auto anchors = fake_anchors();
+    Bridge bridge(anchors);
+    const DJApi* api = dj_get_api(DJ_ABI_VERSION);
+    Engine engine;
+    engine.SetLogger(&capture_log, nullptr);
+    engine.options.log_every = 1000;
+    CHECK(engine.Initialize(&bridge, api));
+
+    FakeWorld w;
+    w.init();
+    std::uint8_t* s1 = w.new_shape();
+    w.configure_sphere_shape(s1, 0.5f);
+    void* near_body = w.add_body(s1, 0.0f, 0.0f, 0.0f, 0.0f, 1, 0xffff);
+    std::uint8_t* s2 = w.new_shape();
+    w.configure_sphere_shape(s2, 0.5f);
+    void* far_body = w.add_body(s2, 0.0f, 0.0f, 5.0f, 0.0f, 1, 0xffff);
+    CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+
+    auto** vt = world_clone_vtable(w);
+    auto ray_fn = reinterpret_cast<RayFn>(vt[bb::world_vtable::kRayTest]);
+    const float ray_from[4] = {0.0f, 0.0f, -5.0f, 0.0f};
+    const float ray_to[4] = {0.0f, 0.0f, 10.0f, 0.0f};
+
+    // NeedsCollision rejects the nearer hit; the farther hit must still arrive.
+    {
+        FakeRayCallback cb;
+        cb.vtable = g_ray_callback_vtable;
+        cb.reject_body = near_body;
+        const auto before = g_original_rays.load();
+        ray_fn(w.world, ray_from, ray_to, &cb);
+        CHECK(g_original_rays.load() == before);
+        CHECK(cb.add_calls == 1);
+        CHECK(cb.hit_body == far_body);
+        CHECK(cb.hit_fraction > 0.6f && cb.hit_fraction < 0.7f);
+        CHECK(cb.needs_calls >= 2);
+    }
+    // AllHits receives both sorted hits.
+    {
+        FakeRayCallback cb;
+        cb.vtable = g_ray_callback_vtable;
+        cb.all_hits = true;
+        ray_fn(w.world, ray_from, ray_to, &cb);
+        CHECK(cb.add_calls == 2);
+        CHECK(cb.hits.size() == 2);
+        if (cb.hits.size() == 2) {
+            CHECK(cb.hits[0] == near_body);
+            CHECK(cb.hits[1] == far_body);
+            CHECK(cb.fractions[0] < cb.fractions[1]);
+        }
+    }
+    // Pre-clipped closest-hit fraction.
+    {
+        FakeRayCallback cb;
+        cb.vtable = g_ray_callback_vtable;
+        cb.closest_hit_fraction = 0.5f;
+        ray_fn(w.world, ray_from, ray_to, &cb);
+        CHECK(cb.add_calls == 1);
+        CHECK(cb.hit_body == near_body);
+    }
+    {
+        FakeRayCallback cb;
+        cb.vtable = g_ray_callback_vtable;
+        cb.closest_hit_fraction = 0.2f;
+        ray_fn(w.world, ray_from, ray_to, &cb);
+        CHECK(cb.add_calls == 0);
+    }
+
+    // Broadphase rayTest is candidate/AABB semantics, separate from narrowphase.
+    auto** bp_vt = reinterpret_cast<void**>(load_at<void*>(w.broadphase, 0));
+    auto bp_ray_fn = reinterpret_cast<void (*)(void*, const void*, const void*, void*,
+                                               const void*, const void*)>(
+            bp_vt[bb::broadphase_vtable::kRayTest]);
+    {
+        FakeAabbCallback cb;
+        const auto before = g_original_bp_rays.load();
+        bp_ray_fn(w.broadphase, ray_from, ray_to, &cb, nullptr, nullptr);
+        CHECK(g_original_bp_rays.load() == before);
+        CHECK(std::find(cb.proxies.begin(), cb.proxies.end(), near_body) != cb.proxies.end());
+        CHECK(std::find(cb.proxies.begin(), cb.proxies.end(), far_body) != cb.proxies.end());
+    }
+    {
+        FakeAabbCallback cb;
+        cb.stop_after = 1;
+        bp_ray_fn(w.broadphase, ray_from, ray_to, &cb, nullptr, nullptr);
+        CHECK(cb.proxies.size() == 1);
+    }
+    {
+        const float margin[4] = {0.1f, 0.0f, 0.0f, 0.0f};
+        FakeAabbCallback cb;
+        const auto before = g_original_bp_rays.load();
+        bp_ray_fn(w.broadphase, ray_from, ray_to, &cb, margin, nullptr);
+        CHECK(g_original_bp_rays.load() == before + 1);
+        CHECK(cb.proxies.empty());
+    }
+
+    engine.Shutdown();
+
+    // >512 broadphase AABB results and early stop.
+    reset_globals();
+    g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+    auto anchors2 = fake_anchors();
+    Bridge bridge2(anchors2);
+    Engine engine2;
+    engine2.SetLogger(&capture_log, nullptr);
+    engine2.options.log_every = 1000;
+    CHECK(engine2.Initialize(&bridge2, api));
+    FakeWorld many;
+    many.init();
+    std::vector<void*> many_bodies;
+    for (int i = 0; i < 520; ++i) {
+        std::uint8_t* shape = many.new_shape();
+        many.configure_sphere_shape(shape, 0.5f);
+        many_bodies.push_back(many.add_body(shape, static_cast<float>(i), 0.0f, 0.0f,
+                                            0.0f, 1, 0xffff));
+    }
+    CHECK(step_world(many, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+    auto** many_bp_vt = reinterpret_cast<void**>(load_at<void*>(many.broadphase, 0));
+    auto aabb_fn = reinterpret_cast<AabbFn>(many_bp_vt[bb::broadphase_vtable::kAabbTest]);
+    const float lo[4] = {-10.0f, -10.0f, -10.0f, 0.0f};
+    const float hi[4] = {1000.0f, 10.0f, 10.0f, 0.0f};
+    {
+        FakeAabbCallback cb;
+        aabb_fn(many.broadphase, lo, hi, &cb);
+        CHECK(cb.proxies.size() == many_bodies.size());
+        std::unordered_set<void*> unique(cb.proxies.begin(), cb.proxies.end());
+        CHECK(unique.size() == many_bodies.size());
+    }
+    {
+        FakeAabbCallback cb;
+        cb.stop_after = 3;
+        aabb_fn(many.broadphase, lo, hi, &cb);
+        CHECK(cb.proxies.size() == 3);
+    }
+    engine2.Shutdown();
+}
+
+// ---- B1/B2 lifecycle: destroy during contact, shutdown, re-entrant step -----
+void test_lifecycle() {
+    const DJApi* api = dj_get_api(DJ_ABI_VERSION);
+
+    // (a) Contact callback invokes the world deleting destructor; ASan catches
+    // any post-free state/world access. Deletion is deferred to the safe unwind.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        add_plane_and_sphere(w, nullptr, 0.8f);
+        g_contact_mode = ContactMode::DestroyWorld;
+        g_contact_world = w.world;
+        g_dtor_delete_world = true;
+        for (int i = 0; i < 200 && g_original_dtor_deleting.load() == 0; ++i)
+            step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        CHECK(g_original_dtor_deleting.load() == 1);
+        CHECK(g_contacts_dispatched.load() == 1);
+        CHECK(engine.active_worlds() == 0);
+        g_dtor_delete_world = false;
+        w.release_world_ownership();
+        engine.Shutdown();
+        CHECK(!bridge.Installed());
+    }
+
+    // (b) Shutdown requested from a contact callback is deferred and the vtable
+    // is restored without freeing the active world.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        add_plane_and_sphere(w, nullptr, 0.8f);
+        g_contact_mode = ContactMode::ShutdownEngine;
+        g_contact_world = w.world;
+        g_contact_engine = &engine;
+        for (int i = 0; i < 200 && g_contacts_dispatched.load() == 0 && engine.Started(); ++i)
+            step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        CHECK(g_contacts_dispatched.load() == 1);
+        CHECK(!engine.Started());
+        CHECK(!bridge.Installed());
+        CHECK(load_at<void*>(w.world, 0) == static_cast<void*>(w.vtable));
+        CHECK(load_at<void*>(w.broadphase, 0) == static_cast<void*>(w.bp_vtable));
+        CHECK(g_original_steps.load() == 0);
+    }
+
+    // (b2) Direct Bridge::Uninstall requested from a contact callback is
+    // deferred until the outer step unwinds; the vtable is restored safely.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        add_plane_and_sphere(w, nullptr, 0.8f);
+        g_contact_mode = ContactMode::UninstallBridge;
+        g_contact_world = w.world;
+        g_contact_bridge = &bridge;
+        for (int i = 0; i < 200 && g_contacts_dispatched.load() == 0 && bridge.Installed(); ++i)
+            step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        CHECK(g_contacts_dispatched.load() == 1);
+        CHECK(!bridge.Installed());
+        CHECK(load_at<void*>(w.world, 0) == static_cast<void*>(w.vtable));
+        CHECK(load_at<void*>(w.broadphase, 0) == static_cast<void*>(w.bp_vtable));
+        engine.Shutdown();
+        CHECK(!engine.Started());
+    }
+
+    // (c) Re-entrant stepSimulation from a contact callback (same world and a
+    // second active world) is a bounded no-op and never runs native Bullet.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w1, w2;
+        w1.init();
+        w2.init();
+        add_plane_and_sphere(w1, nullptr, 0.8f);
+        add_plane_and_sphere(w2, nullptr, 0.8f);
+        CHECK(step_world(w1, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(step_world(w2, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        g_contact_mode = ContactMode::ReenterSteps;
+        g_contact_world = w1.world;
+        g_contact_other_world = w2.world;
+        for (int i = 0; i < 200 && g_reentrant_calls.load() == 0; ++i)
+            step_world(w1, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        CHECK(g_reentrant_calls.load() == 2);
+        CHECK(g_reentrant_return.load() == 0);
+        CHECK(g_reentrant_other_return.load() == 0);
+        CHECK(g_original_steps.load() == 0);
+        engine.Shutdown();
+    }
+}
+
+// ---- B4 compound transforms ------------------------------------------------
+void test_compound() {
+    reset_globals();
+    g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+    auto anchors = fake_anchors();
+    Bridge bridge(anchors);
+
+    FakeWorld w;
+    w.init();
+    std::uint8_t* child_box = w.new_shape();
+    w.configure_box_shape(child_box, 1.0f, 1.0f, 1.0f);
+
+    std::uint8_t* identity_shape = w.new_shape();
+    w.configure_single_child_compound(identity_shape, child_box, 0.0f, 0.0f, 0.0f);
+    void* identity_body = w.add_body(identity_shape, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+    PhysicsJoltSdk::BodyInfo info{};
+    CHECK(bridge.BodyInfoAt(identity_body, &info));
+    CHECK(info.shape.kind == PhysicsJoltSdk::ShapeKind::Box);
+    CHECK(std::fabs(info.shape.offset[0]) < 1e-6f);
+    CHECK(std::fabs(info.shape.offset[1]) < 1e-6f);
+    CHECK(std::fabs(info.shape.offset[2]) < 1e-6f);
+
+    std::uint8_t* translated_shape = w.new_shape();
+    w.configure_single_child_compound(translated_shape, child_box, 7.0f, 8.0f, 9.0f);
+    void* translated_body =
+            w.add_body(translated_shape, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+    CHECK(bridge.BodyInfoAt(translated_body, &info));
+    CHECK(info.shape.kind == PhysicsJoltSdk::ShapeKind::Box);
+    CHECK(std::fabs(info.shape.offset[0] - 7.0f) < 1e-4f);
+    CHECK(std::fabs(info.shape.offset[1] - 8.0f) < 1e-4f);
+    CHECK(std::fabs(info.shape.offset[2] - 9.0f) < 1e-4f);
+
+    std::uint8_t* rotated_shape = w.new_shape();
+    w.configure_single_child_compound(rotated_shape, child_box, 0.0f, 0.0f, 0.0f, true);
+    void* rotated_body = w.add_body(rotated_shape, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+    CHECK(bridge.BodyInfoAt(rotated_body, &info));
+    CHECK(info.shape.kind == PhysicsJoltSdk::ShapeKind::Compound);
+
+    std::uint8_t* inner_shape = w.new_shape();
+    w.configure_single_child_compound(inner_shape, child_box, 4.0f, 5.0f, 6.0f);
+    std::uint8_t* outer_shape = w.new_shape();
+    w.configure_single_child_compound(outer_shape, inner_shape, 1.0f, 2.0f, 3.0f);
+    void* nested_body = w.add_body(outer_shape, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+    CHECK(bridge.BodyInfoAt(nested_body, &info));
+    CHECK(info.shape.kind == PhysicsJoltSdk::ShapeKind::Box);
+    CHECK(std::fabs(info.shape.offset[0] - 5.0f) < 1e-4f);
+    CHECK(std::fabs(info.shape.offset[1] - 7.0f) < 1e-4f);
+    CHECK(std::fabs(info.shape.offset[2] - 9.0f) < 1e-4f);
+
+    // Engine refuses a rotated single-child compound before takeover.
+    const DJApi* api = dj_get_api(DJ_ABI_VERSION);
+    Engine engine;
+    engine.SetLogger(&capture_log, nullptr);
+    CHECK(engine.Initialize(&bridge, api));
+    FakeWorld refused;
+    refused.init();
+    std::uint8_t* child = refused.new_shape();
+    refused.configure_box_shape(child, 1.0f, 1.0f, 1.0f);
+    std::uint8_t* parent = refused.new_shape();
+    refused.configure_single_child_compound(parent, child, 0.0f, 0.0f, 0.0f, true);
+    refused.add_body(parent, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+    const auto before = g_original_steps.load();
+    CHECK(step_world(refused, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+    CHECK(g_original_steps.load() == before + 1);
+    CHECK(load_at<void*>(refused.world, 0) == static_cast<void*>(refused.vtable));
+    CHECK(any_log_contains("world refused"));
+    engine.Shutdown();
+}
+
+// ---- B3 transactional forces / fault injection -----------------------------
+const DJApi* g_fault_real_api = nullptr;
+int g_fault_mode = 0; // 0 pass, 1 fail first, 2 fail second after real, 3 busy
+int g_fault_step_calls = 0;
+int g_fault_release_calls = 0;
+
+int fault_step(void* world, const DJCommand* commands, uint32_t count, float dt,
+               uint32_t steps, DJOutput* out) {
+    ++g_fault_step_calls;
+    if (g_fault_mode == 1) return DJ_FAILED;
+    if (g_fault_mode == 2 && g_fault_step_calls == 2) return DJ_FAILED;
+    if (g_fault_mode == 3) return DJ_BUSY;
+    return g_fault_real_api->step(world, commands, count, dt, steps, out);
+}
+void fault_release(void* world) {
+    ++g_fault_release_calls;
+    g_fault_real_api->release(world);
+}
+
+DJApi make_fault_api(const DJApi* real) {
+    DJApi api = *real;
+    api.step = fault_step;
+    api.release = fault_release;
+    return api;
+}
+
+void test_forces_and_faults() {
+    const DJApi* real = dj_get_api(DJ_ABI_VERSION);
+    g_fault_real_api = real;
+
+    for (int mode = 1; mode <= 3; ++mode) {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        g_fault_mode = mode;
+        g_fault_step_calls = 0;
+        g_fault_release_calls = 0;
+        DJApi fake = make_fault_api(real);
+        CHECK(engine.Initialize(&bridge, &fake));
+        FakeWorld w;
+        w.init();
+        void* sphere = nullptr;
+        add_plane_and_sphere(w, &sphere, 2.0f);
+        set_total_force(sphere, 42.0f, 0.0f, 0.0f);
+        const auto before_steps = g_original_steps.load();
+        const int result = mode == 2
+                                   ? step_world(w, 1.0f / 30.0f, 2, 1.0f / 60.0f)
+                                   : step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        CHECK(result == (mode == 2 ? 2 : 1));
+        CHECK(g_original_steps.load() == before_steps + 1);
+        CHECK(read_total_force_x(sphere) == 42.0f);
+        CHECK(any_log_contains("dj_backend step failed") || any_log_contains("dj_backend step rc="));
+        if (mode == 1 || mode == 3) CHECK(g_fault_step_calls == 1);
+        if (mode == 2) CHECK(g_fault_step_calls == 2);
+        if (mode == 3) CHECK(g_fault_release_calls == 0);
+        (void)result;
+        engine.Shutdown();
+    }
+
+    // Late command-build failure: a terrain index conversion fails after the
+    // dynamic body's force command was staged; native force is still preserved.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, real));
+        FakeWorld w;
+        w.init();
+        void* sphere = nullptr;
+        add_plane_and_sphere(w, &sphere, 2.0f);
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        set_total_force(sphere, 42.0f, 0.0f, 0.0f);
+        std::uint8_t* terrain = w.new_shape();
+        w.configure_triangle_mesh_shape(terrain, 1, false, true);
+        w.add_body(terrain, 0.0f, -1.0f, 0.0f, 0.0f, 128, 0xffff);
+        const auto before_steps = g_original_steps.load();
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before_steps + 1);
+        CHECK(read_total_force_x(sphere) == 42.0f);
+        CHECK(any_log_contains("terrain mesh conversion failed"));
+        engine.Shutdown();
+    }
+}
+
+// ---- B6/R1 boat rim, terrain, constraints, sensor/kinematic -----------------
+void test_boats_terrain_and_semantics() {
+    const DJApi* api = dj_get_api(DJ_ABI_VERSION);
+
+    // Multi-subpart static terrain + DST boat rim/hull + fixed constraint.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        std::uint8_t* terrain = w.new_shape();
+        w.configure_triangle_mesh_shape(terrain, 2, false, false);
+        void* terrain_body = w.add_body(terrain, 0.0f, -2.0f, 0.0f, 0.0f, 128, 0xffff);
+        CHECK(bridge.BodyMeshPartCount(terrain_body) == 2);
+        PhysicsJoltSdk::MeshInfo mesh{};
+        CHECK(bridge.BodyMeshPart(terrain_body, 0, &mesh));
+        CHECK(mesh.triangle_count == 1 && mesh.index_size == 4);
+        CHECK(bridge.BodyMeshPart(terrain_body, 1, &mesh));
+        CHECK(mesh.triangle_count == 1);
+
+        std::uint8_t* rim_shape = w.new_shape();
+        w.configure_boat_rim_shape(rim_shape, 4.2f);
+        void* rim_body = w.add_body(rim_shape, 0.0f, 0.0f, 0.0f, 1000.0f, 64, 2528, true);
+        PhysicsJoltSdk::BodyInfo rim_info{};
+        CHECK(bridge.BodyInfoAt(rim_body, &rim_info));
+        CHECK(rim_info.shape.kind == PhysicsJoltSdk::ShapeKind::BoatRim);
+        CHECK(std::fabs(rim_info.shape.radius - 4.2f) < 0.01f);
+
+        std::uint8_t* hull_shape = w.new_shape();
+        w.configure_cylinder_shape(hull_shape, 4.0f, 1.5f);
+        std::uint8_t* hull_compound = w.new_shape();
+        w.configure_single_child_compound(hull_compound, hull_shape, 0.0f, 1.5f, 0.0f);
+        void* hull_body = w.add_body(hull_compound, 0.0f, 0.0f, 0.0f, 500.0f, 512, 736, false);
+        PhysicsJoltSdk::BodyInfo hull_info{};
+        CHECK(bridge.BodyInfoAt(hull_body, &hull_info));
+        CHECK(hull_info.shape.kind == PhysicsJoltSdk::ShapeKind::Cylinder);
+        CHECK(std::fabs(hull_info.shape.offset[1] - 1.5f) < 1e-4f);
+        w.add_constraint(rim_body, hull_body, 11, true);
+
+        for (int i = 0; i < 10; ++i)
+            CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == 0);
+        CHECK(engine.stats().steps == 10);
+        CHECK(engine.stats().worlds_refused == 0);
+        CHECK(engine.stats().failures == 0);
+        CHECK(!any_log_contains("skipping"));
+        engine.Shutdown();
+    }
+
+    // Genuinely unsupported dynamic triangle mesh (outside boat rim profile)
+    // refuses the whole world and leaves native Bullet active.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        std::uint8_t* mesh_shape = w.new_shape();
+        w.configure_triangle_mesh_shape(mesh_shape, 1);
+        w.add_body(mesh_shape, 0.0f, 2.0f, 0.0f, 1.0f, 1, 0xffff);
+        const auto before = g_original_steps.load();
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before + 1);
+        CHECK(load_at<void*>(w.world, 0) == static_cast<void*>(w.vtable));
+        CHECK(engine.stats().worlds_refused >= 1);
+        CHECK(any_log_contains("dynamic triangle mesh"));
+        engine.Shutdown();
+    }
+
+    // Invalid multi-subpart mesh refuses cleanly.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        std::uint8_t* terrain = w.new_shape();
+        w.configure_triangle_mesh_shape(terrain, 2, true, false);
+        w.add_body(terrain, 0.0f, 0.0f, 0.0f, 0.0f, 128, 0xffff);
+        const auto before = g_original_steps.load();
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before + 1);
+        CHECK(any_log_contains("invalid triangle mesh"));
+        engine.Shutdown();
+    }
+
+    // Post-takeover unsupported constraint refuses before native mutation.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        void* sphere = nullptr;
+        add_plane_and_sphere(w, &sphere, 2.0f);
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        std::uint8_t* sphere2_shape = w.new_shape();
+        w.configure_sphere_shape(sphere2_shape, 0.5f);
+        void* sphere2 = w.add_body(sphere2_shape, 1.0f, 2.0f, 0.0f, 1.0f, 1, 0xffff);
+        w.add_constraint(sphere, sphere2, 4, true); // hinge
+        set_total_force(sphere, 42.0f, 0.0f, 0.0f);
+        const auto before = g_original_steps.load();
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before + 1);
+        CHECK(read_total_force_x(sphere) == 42.0f);
+        CHECK(any_log_contains("unsupported constraint"));
+        engine.Shutdown();
+    }
+
+    // Sensor (CF_NO_CONTACT_RESPONSE) does not get collision response.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        std::uint8_t* plane_shape = w.new_shape();
+        w.configure_plane_shape(plane_shape);
+        w.add_body(plane_shape, 0.0f, 0.0f, 0.0f, 0.0f, 2, 0xffff);
+        std::uint8_t* sphere_shape = w.new_shape();
+        w.configure_sphere_shape(sphere_shape, 0.5f);
+        void* sensor = w.add_body(sphere_shape, 0.0f, 1.0f, 0.0f, 1.0f, 1, 0xffff, true,
+                                  bb::CF_NO_CONTACT_RESPONSE);
+        PhysicsJoltSdk::BodyInfo info{};
+        CHECK(bridge.BodyInfoAt(sensor, &info));
+        CHECK((info.collision_flags & bb::CF_NO_CONTACT_RESPONSE) != 0);
+        for (int i = 0; i < 120; ++i)
+            CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(engine.stats().steps == 120);
+        CHECK(read_position_y(sensor) < -1.0f); // sensor passed through plane
+        engine.Shutdown();
+    }
+
+    // Kinematic body is simulated as Jolt kinematic (moves by velocity).
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        std::uint8_t* sphere_shape = w.new_shape();
+        w.configure_sphere_shape(sphere_shape, 0.5f);
+        void* kinematic = w.add_body(sphere_shape, 0.0f, 2.0f, 0.0f, 0.0f, 1, 0xffff, true,
+                                     bb::CF_KINEMATIC_OBJECT | bb::CF_STATIC_OBJECT);
+        set_linear_velocity(kinematic, 2.0f, 0.0f, 0.0f);
+        PhysicsJoltSdk::BodyInfo info{};
+        CHECK(bridge.BodyInfoAt(kinematic, &info));
+        CHECK(info.kinematic == 1 && info.dynamic == 0);
+        for (int i = 0; i < 30; ++i)
+            CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(engine.stats().steps == 30);
+        CHECK(read_position_x(kinematic) > 0.2f);
+        CHECK(g_original_steps.load() == 0);
+        engine.Shutdown();
+    }
+}
+
+// ---- B7 refusal cleanup, address reuse and max_worlds ----------------------
+void test_fallback_cleanup_and_reuse() {
+    const DJApi* api = dj_get_api(DJ_ABI_VERSION);
+    reset_globals();
+    g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+    auto anchors = fake_anchors();
+    Bridge bridge(anchors);
+    Engine engine;
+    engine.SetLogger(&capture_log, nullptr);
+    engine.options.log_every = 1000;
+    engine.options.max_worlds = 2;
+    CHECK(engine.Initialize(&bridge, api));
+
+    // Historical refused worlds must not exhaust max_worlds.
+    std::vector<std::unique_ptr<FakeWorld>> refused;
+    for (int i = 0; i < 5; ++i) {
+        auto w = std::make_unique<FakeWorld>();
+        w->init();
+        std::uint8_t* compound = w->new_shape();
+        w->configure_compound_shape(compound, 2);
+        w->add_body(compound, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+        const auto before = g_original_steps.load();
+        CHECK(step_world(*w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before + 1);
+        refused.push_back(std::move(w));
+    }
+    CHECK(engine.stats().worlds_refused >= 5);
+
+    // Fallback, native destroy and address reuse with a valid world.
+    {
+        FakeWorld bad;
+        bad.init();
+        std::uint8_t* compound = bad.new_shape();
+        bad.configure_compound_shape(compound, 2);
+        bad.add_body(compound, 0.0f, 0.0f, 0.0f, 1.0f, 1, 0xffff);
+        const auto before = g_original_steps.load();
+        CHECK(step_world(bad, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before + 1);
+
+        FakeWorld reused;
+        reused.init(bad.world); // exact same address, new valid object
+        add_plane_and_sphere(reused, nullptr, 2.0f);
+        const auto before_valid = g_original_steps.load();
+        CHECK(step_world(reused, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        CHECK(g_original_steps.load() == before_valid);
+        CHECK(engine.stats().steps >= 1);
+        for (int i = 0; i < 5; ++i)
+            CHECK(step_world(reused, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        auto** reused_vt = world_clone_vtable(reused);
+        reinterpret_cast<DtorFn>(reused_vt[1])(reused.world);
+    }
+    engine.Shutdown();
+}
+
+// ---- failure boundaries, decode refusal, loader, bad ABI -------------------
 void test_failure_boundaries() {
-    g_original_steps = 0;
     const DJApi* api = dj_get_api(DJ_ABI_VERSION);
     CHECK(api != nullptr);
 
-    // Plugin absent/disabled: no provider installed, native step runs.
+    // Plugin absent: no provider installed, native step runs.
     {
+        reset_globals();
         FakeWorld w;
         w.init();
         auto** vtable = reinterpret_cast<void**>(load_at<void*>(w.world, 0));
@@ -683,37 +1510,95 @@ void test_failure_boundaries() {
         CHECK(step(w.world, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
         CHECK(g_original_steps.load() == 1);
     }
-    // Missing backend (null API): engine init refuses before installation.
+    // Missing provider (null contract) and missing backend (null API).
     {
-        build_refresh_code();
-        Bridge bridge({reinterpret_cast<void*>(&fake_step_simulation), g_refresh_code});
-        physics_jolt_plugin::Engine engine;
-        engine.SetLogger(&capture_log, nullptr);
-        CHECK(!engine.Initialize(&bridge, nullptr));
-        CHECK(!bridge.Installed());
-        CHECK(any_log_contains("backend"));
-        FakeWorld w;
-        w.init();
-        auto** vtable = world_clone_vtable(w);
-        auto step = reinterpret_cast<StepFn>(vtable[13]);
-        const auto before = g_original_steps.load();
-        CHECK(step(w.world, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
-        CHECK(g_original_steps.load() == before + 1);
-    }
-    // Null provider contract: refused cleanly.
-    {
-        physics_jolt_plugin::Engine engine;
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
         engine.SetLogger(&capture_log, nullptr);
         CHECK(!engine.Initialize(nullptr, api));
-        CHECK(!engine.Started());
+        CHECK(!engine.Initialize(&bridge, nullptr));
+        CHECK(!bridge.Installed());
+        CHECK(any_log_contains("provider PhysicsJoltSdk unavailable"));
+        CHECK(any_log_contains("backend dj_backend unavailable"));
     }
-    // Contact callback absent: provider still succeeds, DispatchContact no-op.
+    // Wrong ABI/size refused.
     {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        DJApi bad_version = *api;
+        bad_version.version = 99;
+        CHECK(!engine.Initialize(&bridge, &bad_version));
+        DJApi bad_size = *api;
+        bad_size.size = 4;
+        CHECK(!engine.Initialize(&bridge, &bad_size));
+        CHECK(!bridge.Installed());
+        CHECK(any_log_contains("backend ABI refused"));
+    }
+    // R3: undecodable contact callback slot refuses installation.
+    {
+        reset_globals();
+        std::memset(g_refresh_code, 0, sizeof(g_refresh_code));
+        Bridge bad(physics_jolt::Anchors{reinterpret_cast<void*>(&fake_step_simulation),
+                                         g_refresh_code});
+        CHECK(bad.contact_callback_slot() == nullptr);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        CHECK(!engine.Initialize(&bad, api));
+        CHECK(!bad.Installed());
+        CHECK(any_log_contains("detour install refused"));
+    }
+    // R3: valid decoded slot whose current value is null is accepted and
+    // reread dynamically at dispatch.
+    {
+        reset_globals();
         g_contact_callback_slot = nullptr;
-        Bridge bridge({reinterpret_cast<void*>(&fake_step_simulation), nullptr});
-        CHECK(bridge.contact_callback_slot() == nullptr);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        CHECK(bridge.contact_callback_slot() != nullptr);
         CHECK(!bridge.HasContactCallback());
-        bridge.DispatchContact(nullptr, nullptr, nullptr, nullptr, 0.0f);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        CHECK(engine.Initialize(&bridge, api));
+        CHECK(bridge.Installed());
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        CHECK(bridge.HasContactCallback());
+        FakeWorld w;
+        w.init();
+        add_plane_and_sphere(w, nullptr, 0.8f);
+        const auto before = g_original_steps.load();
+        for (int i = 0; i < 100 && g_contacts_dispatched.load() == 0; ++i)
+            step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
+        CHECK(g_contacts_dispatched.load() > 0);
+        CHECK(g_original_steps.load() == before);
+        engine.Shutdown();
+    }
+    // N3: loader closes provisional dlopen handle on missing symbol/wrong ABI.
+    {
+        const char* no_symbol = DS_TEST_BAD_BACKEND_NO_SYMBOL;
+        const char* bad_abi = DS_TEST_BAD_BACKEND_BAD_ABI;
+        const DJApi* loaded = nullptr;
+        void* handle = reinterpret_cast<void*>(0x1);
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendFile(no_symbol, &loaded, &handle, error));
+        CHECK(loaded == nullptr && handle == nullptr);
+        CHECK(error.find("dj_get_api") != std::string::npos);
+        error.clear();
+        handle = reinterpret_cast<void*>(0x1);
+        CHECK(!physics_jolt_plugin::LoadBackendFile(bad_abi, &loaded, &handle, error));
+        CHECK(loaded == nullptr && handle == nullptr);
+        CHECK(error.find("ABI") != std::string::npos);
+        error.clear();
+        handle = reinterpret_cast<void*>(0x1);
+        CHECK(!physics_jolt_plugin::LoadBackendFile("/nonexistent/libdj_backend.so",
+                                                    &loaded, &handle, error));
+        CHECK(loaded == nullptr && handle == nullptr && !error.empty());
     }
 }
 
@@ -721,8 +1606,15 @@ void test_failure_boundaries() {
 
 int main() {
     gum_init_embedded();
+    build_refresh_code();
     test_adapter();
-    test_bridge_and_engine();
+    test_bridge_basic();
+    test_queries();
+    test_lifecycle();
+    test_compound();
+    test_forces_and_faults();
+    test_boats_terrain_and_semantics();
+    test_fallback_cleanup_and_reuse();
     test_failure_boundaries();
     if (g_failures == 0) {
         std::printf("physics_jolt bridge + engine tests passed\n");

@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <cstring>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace physics_jolt_plugin {
@@ -58,71 +60,7 @@ bool rotation_differs(const float a[4], const float b[4]) {
     return dot < 1.0f - kRotationEpsilon;
 }
 
-bool shape_supported(const PhysicsJoltSdk::ShapeInfo& shape, std::string& reason) {
-    using PhysicsJoltSdk::ShapeKind;
-    switch (shape.kind) {
-        case ShapeKind::Box:
-            if (!finite3(shape.half_extent) || shape.half_extent[0] <= 0 ||
-                shape.half_extent[1] <= 0 || shape.half_extent[2] <= 0) {
-                reason = "invalid box";
-                return false;
-            }
-            return true;
-        case ShapeKind::Sphere:
-            if (!std::isfinite(shape.radius) || shape.radius <= 0) {
-                reason = "invalid sphere";
-                return false;
-            }
-            return true;
-        case ShapeKind::Capsule:
-            if (shape.up_axis != 1) {
-                reason = "capsule up axis is not Y";
-                return false;
-            }
-            if (!std::isfinite(shape.radius) || shape.radius <= 0 ||
-                !std::isfinite(shape.half_height) || shape.half_height <= 0) {
-                reason = "invalid capsule";
-                return false;
-            }
-            return true;
-        case ShapeKind::Cylinder:
-            if (shape.up_axis != 1) {
-                reason = "cylinder up axis is not Y";
-                return false;
-            }
-            if (!std::isfinite(shape.radius) || shape.radius <= 0 ||
-                !std::isfinite(shape.half_height) || shape.half_height <= 0) {
-                reason = "invalid cylinder";
-                return false;
-            }
-            return true;
-        case ShapeKind::Plane:
-            if (!finite3(shape.plane_normal) || !std::isfinite(shape.plane_constant)) {
-                reason = "invalid plane";
-                return false;
-            }
-            if (std::fabs(shape.plane_normal[0]) > 1.0e-4f ||
-                std::fabs(shape.plane_normal[1] - 1.0f) > 1.0e-4f ||
-                std::fabs(shape.plane_normal[2]) > 1.0e-4f ||
-                std::fabs(shape.plane_constant) > 1.0e-4f) {
-                reason = "plane is not Y=0";
-                return false;
-            }
-            return true;
-        case ShapeKind::Compound:
-            reason = "compound shape";
-            return false;
-        case ShapeKind::ConvexHull:
-            reason = "convex hull shape";
-            return false;
-        case ShapeKind::TriangleMesh:
-            return true;
-        default:
-            reason = "unsupported shape kind";
-            return false;
-    }
-}
-
+thread_local std::vector<const void*> t_engine_call_impls;
 } // namespace
 
 bool Engine::ShapeKey::operator==(const ShapeKey& other) const {
@@ -141,29 +79,54 @@ void Engine::Log(int level, const std::string& message) const {
     if (log_fn_) log_fn_(log_user_, level, message.c_str());
 }
 
+bool Engine::OnCurrentThread(const Engine* engine) {
+    for (const void* item : t_engine_call_impls)
+        if (item == engine) return true;
+    return false;
+}
+
+void Engine::CallGuard::Release() {
+    if (!active || !engine) return;
+    active = false;
+    Engine* owner = engine;
+    engine = nullptr;
+    auto held = std::move(state);
+    owner->ReleaseCall(held);
+}
+
 bool Engine::Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api) {
+    std::lock_guard lock(mutex_);
     if (started_) return true;
     sdk_ = sdk;
     api_ = nullptr;
-    if (!sdk_) {
+    if (!sdk) {
         Log(4, "[physics_jolt] provider PhysicsJoltSdk unavailable");
+        sdk_ = nullptr;
         return false;
     }
     if (!api) {
         Log(4, "[physics_jolt] backend dj_backend unavailable (missing libdj_backend)");
+        sdk_ = nullptr;
         return false;
     }
     if (api->version != DJ_ABI_VERSION || api->size < sizeof(DJApi) ||
         !api->create || !api->destroy || !api->step || !api->release ||
-        (options.require_queries && (!api->ray_test || !api->aabb_test))) {
+        (options.require_queries &&
+         (!api->ray_test || !api->aabb_test || !api->ray_test_stream ||
+          !api->aabb_test_stream || !api->broadphase_ray_test_stream))) {
         Log(4, "[physics_jolt] backend ABI refused (version/size/queries mismatch)");
+        sdk_ = nullptr;
         return false;
     }
     api_ = api;
     stats_ = {};
     worlds_.clear();
-    if (!sdk_->Install(this)) {
+    shutdown_requested_ = false;
+    shutting_down_ = false;
+    active_calls_ = 0;
+    if (!sdk->Install(this)) {
         Log(4, "[physics_jolt] provider detour install refused; native Bullet intact");
+        sdk_ = nullptr;
         api_ = nullptr;
         return false;
     }
@@ -173,23 +136,68 @@ bool Engine::Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api) {
 }
 
 void Engine::Shutdown() {
-    if (!started_ && worlds_.empty()) return;
-    if (started_ && sdk_) sdk_->Uninstall();
-    for (auto &[world, state] : worlds_) {
-        if (state.jolt && api_) api_->destroy(state.jolt);
-        state.jolt = nullptr;
+    {
+        std::unique_lock lock(mutex_);
+        if (!started_ && worlds_.empty() && !shutdown_requested_) return;
+        shutdown_requested_ = true;
+        if (active_calls_ > 0) {
+            if (OnCurrentThread(this)) return; // completed at outer call boundary
+            cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
+            return;
+        }
     }
-    worlds_.clear();
+    FinalizeShutdown();
+}
+
+void Engine::FinalizeShutdown() {
+    std::vector<std::shared_ptr<WorldState>> states;
+    PhysicsJoltSdk::IPhysicsJolt* sdk = nullptr;
+    const DJApi* api = nullptr;
+    {
+        std::unique_lock lock(mutex_);
+        if (shutting_down_) return;
+        if (active_calls_ > 0) return;
+        shutting_down_ = true;
+        shutdown_requested_ = false;
+        sdk = sdk_;
+        api = api_;
+        for (auto &item : worlds_) {
+            item.second->cleaned = true;
+            states.push_back(item.second);
+        }
+        worlds_.clear();
+    }
+    if (sdk) sdk->Uninstall();
+    for (auto &state : states) {
+        if (state) DestroyState(*state, api, true);
+    }
     LogStatus("[physics_jolt] shutdown");
+    std::lock_guard lock(mutex_);
     started_ = false;
+    shutting_down_ = false;
     sdk_ = nullptr;
     api_ = nullptr;
+    shutdown_requested_ = false;
+    cv_.notify_all();
+}
+
+bool Engine::Started() const {
+    std::lock_guard lock(mutex_);
+    return started_;
+}
+
+bool Engine::BackendAvailable() const {
+    std::lock_guard lock(mutex_);
+    return api_ != nullptr;
 }
 
 unsigned int Engine::active_worlds() const {
+    std::lock_guard lock(mutex_);
     unsigned int count = 0;
-    for (const auto &[world, state] : worlds_)
-        if (!state.refused && !state.failed && state.jolt) ++count;
+    for (const auto &item : worlds_)
+        if (item.second && !item.second->failed && !item.second->retire_pending &&
+            item.second->jolt)
+            ++count;
     return count;
 }
 
@@ -208,6 +216,24 @@ void Engine::LogStatus(const char* prefix) const {
     Log(2, buffer);
 }
 
+void Engine::DestroyState(WorldState& state, const DJApi* api, bool log_destroyed) {
+    const bool active = state.jolt != nullptr && !state.failed;
+    const unsigned long long steps = state.steps;
+    const unsigned long long contacts = state.contacts;
+    if (state.jolt && api && api->destroy) api->destroy(state.jolt);
+    state.jolt = nullptr;
+    if (active) {
+        ++stats_.worlds_destroyed;
+        if (log_destroyed) {
+            char line[256];
+            std::snprintf(line, sizeof(line),
+                          "[physics_jolt] world destroyed world=%p active=1 steps=%llu contacts=%llu",
+                          state.world, steps, contacts);
+            Log(2, line);
+        }
+    }
+}
+
 Engine::ShapeKey Engine::MakeShapeKey(const PhysicsJoltSdk::BodyInfo& info) const {
     ShapeKey key;
     key.kind = static_cast<unsigned int>(info.shape.kind);
@@ -216,7 +242,8 @@ Engine::ShapeKey Engine::MakeShapeKey(const PhysicsJoltSdk::BodyInfo& info) cons
                 ((info.angular_factor[0] == 0.0f && info.angular_factor[1] == 0.0f &&
                   info.angular_factor[2] == 0.0f)
                          ? 4u
-                         : 0u);
+                         : 0u) |
+                ((info.collision_flags & 4u) ? 8u : 0u);
     key.dims[0] = info.shape.radius;
     key.dims[1] = info.shape.half_height;
     key.dims[2] = info.shape.half_extent[0];
@@ -232,40 +259,218 @@ Engine::ShapeKey Engine::MakeShapeKey(const PhysicsJoltSdk::BodyInfo& info) cons
     return key;
 }
 
-bool Engine::FillShapeCommand(const PhysicsJoltSdk::BodyInfo& info, DJBody* body) const {
-    if (!body) return false;
-    std::string ignored;
-    if (!shape_supported(info.shape, ignored)) return false;
+unsigned int Engine::EffectiveMask(const PhysicsJoltSdk::BodyInfo& info) {
+    unsigned int mask = info.mask;
+    if (info.shape.kind == PhysicsJoltSdk::ShapeKind::TriangleMesh)
+        mask &= ~64u; // original concave boat rim has no mesh/mesh response in Bullet
+    return mask;
+}
+
+bool Engine::ValidateBoatRim(const PhysicsJoltSdk::BodyInfo& info) const {
+    const bool angular_zero = info.angular_factor[0] == 0.0f &&
+                              info.angular_factor[1] == 0.0f &&
+                              info.angular_factor[2] == 0.0f;
+    const bool radius_ok = std::fabs(info.shape.radius - 3.95f) < 0.01f ||
+                           std::fabs(info.shape.radius - 4.2f) < 0.01f;
+    return info.dynamic != 0 && info.kinematic == 0 && info.group == 64 && info.mask == 2528 &&
+           std::fabs(info.inverse_mass - 0.001f) < 1.0e-7f && angular_zero && radius_ok &&
+           std::fabs(info.shape.offset[0]) < 1.0e-4f &&
+           std::fabs(info.shape.offset[1]) < 1.0e-4f &&
+           std::fabs(info.shape.offset[2]) < 1.0e-4f;
+}
+
+bool Engine::ValidateBoatHull(const PhysicsJoltSdk::BodyInfo& info) const {
+    if (!info.dynamic || info.kinematic) return false;
+    if (info.shape.kind != PhysicsJoltSdk::ShapeKind::Cylinder ||
+        info.shape.up_axis != 1)
+        return false;
+    if (info.group != 512 || info.mask != 736) return false;
+    if (std::fabs(info.inverse_mass - 0.002f) > 1.0e-5f) return false;
+    const bool radius_ok = std::fabs(info.shape.radius - 4.0f) < 0.01f ||
+                           std::fabs(info.shape.radius - 3.75f) < 0.01f;
+    if (!radius_ok || std::fabs(info.shape.half_height - 1.5f) > 0.05f) return false;
+    return std::fabs(info.shape.offset[0]) < 1.0e-3f &&
+           std::fabs(info.shape.offset[1] - 1.5f) < 0.05f &&
+           std::fabs(info.shape.offset[2]) < 1.0e-3f;
+}
+
+bool Engine::ValidateBody(const PhysicsJoltSdk::BodyInfo& info, std::string& reason) const {
     using PhysicsJoltSdk::ShapeKind;
+    if (!info.body) {
+        reason = "null body";
+        return false;
+    }
+    if (!finite3(info.position) || !finite4(info.rotation) ||
+        !finite3(info.linear_velocity) || !finite3(info.angular_velocity)) {
+        reason = "non-finite body state";
+        return false;
+    }
     switch (info.shape.kind) {
         case ShapeKind::Box:
-            body->shape = DJ_BOX;
-            body->half_extent = vec3(info.shape.half_extent);
-            break;
+            if (!finite3(info.shape.half_extent) || info.shape.half_extent[0] <= 0 ||
+                info.shape.half_extent[1] <= 0 || info.shape.half_extent[2] <= 0) {
+                reason = "invalid box";
+                return false;
+            }
+            return true;
         case ShapeKind::Sphere:
-            body->shape = DJ_SPHERE;
-            body->radius = info.shape.radius;
-            break;
+            if (!std::isfinite(info.shape.radius) || info.shape.radius <= 0) {
+                reason = "invalid sphere";
+                return false;
+            }
+            return true;
         case ShapeKind::Capsule:
-            body->shape = DJ_CAPSULE;
-            body->radius = info.shape.radius;
-            body->half_height = info.shape.half_height;
-            break;
+            if (info.shape.up_axis != 1) {
+                reason = "capsule up axis is not Y";
+                return false;
+            }
+            if (!std::isfinite(info.shape.radius) || info.shape.radius <= 0 ||
+                !std::isfinite(info.shape.half_height) || info.shape.half_height <= 0) {
+                reason = "invalid capsule";
+                return false;
+            }
+            return true;
         case ShapeKind::Cylinder:
-            body->shape = DJ_CYLINDER;
-            body->radius = info.shape.radius;
-            body->half_height = info.shape.half_height;
-            break;
+            if (info.shape.up_axis != 1) {
+                reason = "cylinder up axis is not Y";
+                return false;
+            }
+            if (!std::isfinite(info.shape.radius) || info.shape.radius <= 0 ||
+                !std::isfinite(info.shape.half_height) || info.shape.half_height <= 0) {
+                reason = "invalid cylinder";
+                return false;
+            }
+            return true;
         case ShapeKind::Plane:
-            body->shape = DJ_PLANE;
-            break;
+            if (!finite3(info.shape.plane_normal) || !std::isfinite(info.shape.plane_constant)) {
+                reason = "invalid plane";
+                return false;
+            }
+            if (std::fabs(info.shape.plane_normal[0]) > 1.0e-4f ||
+                std::fabs(info.shape.plane_normal[1] - 1.0f) > 1.0e-4f ||
+                std::fabs(info.shape.plane_normal[2]) > 1.0e-4f ||
+                std::fabs(info.shape.plane_constant) > 1.0e-4f) {
+                reason = "plane is not Y=0";
+                return false;
+            }
+            return true;
+        case ShapeKind::BoatRim:
+            if (!ValidateBoatRim(info) || std::fabs(info.shape.half_height - 1.5f) > 1.0e-4f ||
+                std::fabs(info.shape.offset[0]) > 1.0e-4f ||
+                std::fabs(info.shape.offset[1]) > 1.0e-4f ||
+                std::fabs(info.shape.offset[2]) > 1.0e-4f) {
+                reason = "boat rim profile mismatch";
+                return false;
+            }
+            return true;
         case ShapeKind::TriangleMesh:
-            body->shape = DJ_TERRAIN;
-            break;
+            if (info.dynamic || info.kinematic || info.inverse_mass != 0.0f) {
+                reason = "dynamic triangle mesh outside boat rim profile";
+                return false;
+            }
+            if (std::fabs(info.shape.offset[0]) > 1.0e-4f ||
+                std::fabs(info.shape.offset[1]) > 1.0e-4f ||
+                std::fabs(info.shape.offset[2]) > 1.0e-4f) {
+                reason = "translated triangle mesh terrain";
+                return false;
+            }
+            return ValidateTerrain(info, reason);
+        case ShapeKind::Compound:
+            reason = "compound shape";
+            return false;
+        case ShapeKind::ConvexHull:
+            reason = "convex hull shape";
+            return false;
         default:
+            reason = "unsupported shape kind";
             return false;
     }
-    body->offset = vec3(info.shape.offset);
+}
+
+bool Engine::ValidateTerrain(const PhysicsJoltSdk::BodyInfo& info, std::string& reason) const {
+    if (info.dynamic || info.kinematic || info.inverse_mass != 0.0f) {
+        reason = "dynamic triangle mesh";
+        return false;
+    }
+    const unsigned int parts = sdk_->BodyMeshPartCount(info.body);
+    if (parts == 0 || parts > 1024) {
+        reason = "unreadable triangle mesh";
+        return false;
+    }
+    unsigned long long total_triangles = 0;
+    for (unsigned int p = 0; p < parts; ++p) {
+        PhysicsJoltSdk::MeshInfo mesh{};
+        if (!sdk_->BodyMeshPart(info.body, p, &mesh)) {
+            reason = "invalid triangle mesh part " + std::to_string(p);
+            return false;
+        }
+        if (mesh.triangle_count == 0 || mesh.vertex_count == 0 || !mesh.vertices ||
+            !mesh.indices || (mesh.index_size != 2 && mesh.index_size != 4) ||
+            mesh.vertex_stride < 12 || mesh.index_stride < mesh.index_size * 3 ||
+            !finite3(mesh.scaling) || mesh.scaling[0] <= 0 || mesh.scaling[1] <= 0 ||
+            mesh.scaling[2] <= 0) {
+            reason = "invalid triangle mesh part " + std::to_string(p);
+            return false;
+        }
+        total_triangles += mesh.triangle_count;
+    }
+    if (total_triangles == 0 || total_triangles > 262144) {
+        reason = "triangle mesh too large";
+        return false;
+    }
+    return true;
+}
+
+bool Engine::ValidateConstraints(const void* world, const PhysicsJoltSdk::BodyInfo* infos,
+                                 unsigned int count, std::vector<std::pair<void*, void*>>& pairs,
+                                 std::string& reason) const {
+    pairs.clear();
+    const unsigned int constraints = sdk_->WorldConstraintCount(world);
+    if (constraints == 0) return true;
+    std::unordered_set<void*> used;
+    for (unsigned int i = 0; i < constraints; ++i) {
+        PhysicsJoltSdk::ConstraintInfo constraint{};
+        if (!sdk_->WorldConstraint(world, i, &constraint)) {
+            reason = "unreadable constraint " + std::to_string(i);
+            return false;
+        }
+        if (!constraint.enabled || constraint.type != 11u) { // FIXED_CONSTRAINT_TYPE
+            reason = "unsupported constraint type=" + std::to_string(constraint.type) +
+                     " enabled=" + std::to_string(constraint.enabled);
+            return false;
+        }
+        const PhysicsJoltSdk::BodyInfo* a = nullptr;
+        const PhysicsJoltSdk::BodyInfo* b = nullptr;
+        for (unsigned int j = 0; j < count; ++j) {
+            if (infos[j].body == constraint.body_a) a = &infos[j];
+            if (infos[j].body == constraint.body_b) b = &infos[j];
+        }
+        if (!a || !b || a->body == b->body) {
+            reason = "constraint references missing/invalid bodies";
+            return false;
+        }
+        const bool a_rim = a->shape.kind == PhysicsJoltSdk::ShapeKind::BoatRim;
+        const bool b_rim = b->shape.kind == PhysicsJoltSdk::ShapeKind::BoatRim;
+        if (a_rim == b_rim) {
+            reason = "fixed constraint is not a boat rim/hull pair";
+            return false;
+        }
+        const auto& rim = a_rim ? *a : *b;
+        const auto& hull = a_rim ? *b : *a;
+        if (!ValidateBoatHull(hull)) {
+            reason = "fixed constraint hull profile mismatch";
+            return false;
+        }
+        if (std::fabs((rim.shape.radius - 0.2f) - hull.shape.radius) > 0.001f) {
+            reason = "boat rim/hull radius mismatch";
+            return false;
+        }
+        if (!used.insert(rim.body).second || !used.insert(hull.body).second) {
+            reason = "unsupported boat constraint graph";
+            return false;
+        }
+        pairs.emplace_back(rim.body, hull.body);
+    }
     return true;
 }
 
@@ -307,208 +512,160 @@ void* Engine::BodyForHandle(const WorldState& state, DJHandle handle) const {
     return slot.body;
 }
 
-Engine::WorldState* Engine::EnsureWorldState(void* world) {
-    if (!world || !sdk_ || !api_) return nullptr;
-    auto found = worlds_.find(world);
-    if (found != worlds_.end()) return &found->second;
-    if (worlds_.size() >= options.max_worlds) {
-        Log(3, "[physics_jolt] world refused: max_worlds reached");
-        ++stats_.worlds_refused;
-        auto [it, ok] = worlds_.emplace(world, WorldState{});
-        it->second.world = world;
-        it->second.refused = true;
-        return nullptr;
-    }
-    if (!sdk_->IsPhysicsWorld(world)) return nullptr;
-    WorldState state;
-    state.world = world;
-    std::string reason;
-    if (!ValidateWorld(state, world, reason)) {
-        Log(3, "[physics_jolt] world refused: " + reason + "; native Bullet stays active");
-        ++stats_.worlds_refused;
-        state.refused = true;
-        auto [it, ok] = worlds_.emplace(world, std::move(state));
-        return nullptr;
-    }
-    DJConfig config{};
-    config.capacity = state.capacity;
-    config.threads = options.threads;
-    config.gravity = vec3(state.gravity);
-    state.jolt = api_->create(&config);
-    if (!state.jolt) {
-        Log(3, "[physics_jolt] world refused: dj_backend create failed; native Bullet stays active");
-        ++stats_.worlds_refused;
-        ++stats_.failures;
-        state.refused = true;
-        auto [it, ok] = worlds_.emplace(world, std::move(state));
-        return nullptr;
-    }
-    const unsigned int bodies = sdk_->WorldBodyCount(world);
-    state.slots.resize(state.capacity + 1);
-    state.commands.reserve(bodies * 2 + 8);
-    state.force_commands.reserve(bodies);
-    state.aabb_handles.reserve(256);
-    char line[256];
-    std::snprintf(line, sizeof(line),
-                  "[physics_jolt] world registered world=%p bodies=%u gravity=(%.2f,%.2f,%.2f) "
-                  "capacity=%u",
-                  world, bodies, state.gravity[0], state.gravity[1], state.gravity[2],
-                  state.capacity);
-    Log(2, line);
-    ++stats_.worlds_registered;
-    auto [it, ok] = worlds_.emplace(world, std::move(state));
-    return &it->second;
-}
-
-bool Engine::ValidateWorld(Engine::WorldState& state, const void* world, std::string& reason) {
-    const unsigned int constraints = sdk_->WorldConstraintCount(world);
-    if (constraints > 0) {
-        reason = "constraints=" + std::to_string(constraints);
-        return false;
-    }
-    float gravity[3] = {0, 0, 0};
-    if (!sdk_->WorldGravity(world, gravity) || !finite3(gravity)) {
-        reason = "invalid world gravity";
-        return false;
-    }
-    const unsigned int count = sdk_->WorldBodyCount(world);
-    if (count > options.capacity) {
-        reason = "body count " + std::to_string(count) + " exceeds capacity " +
-                 std::to_string(options.capacity);
-        return false;
-    }
-    for (unsigned int i = 0; i < count; ++i) {
-        PhysicsJoltSdk::BodyInfo info{};
-        if (!sdk_->WorldBody(world, i, &info)) {
-            reason = "cannot read body " + std::to_string(i);
+bool Engine::FillShapeCommand(const PhysicsJoltSdk::BodyInfo& info, DJBody* body) const {
+    if (!body) return false;
+    using PhysicsJoltSdk::ShapeKind;
+    std::string ignored;
+    switch (info.shape.kind) {
+        case ShapeKind::Box:
+            body->shape = DJ_BOX;
+            body->half_extent = vec3(info.shape.half_extent);
+            break;
+        case ShapeKind::Sphere:
+            body->shape = DJ_SPHERE;
+            body->radius = info.shape.radius;
+            break;
+        case ShapeKind::Capsule:
+            body->shape = DJ_CAPSULE;
+            body->radius = info.shape.radius;
+            body->half_height = info.shape.half_height;
+            break;
+        case ShapeKind::Cylinder:
+            body->shape = DJ_CYLINDER;
+            body->radius = info.shape.radius;
+            body->half_height = info.shape.half_height;
+            break;
+        case ShapeKind::Plane:
+            body->shape = DJ_PLANE;
+            break;
+        case ShapeKind::BoatRim:
+            body->shape = DJ_BOAT_RIM;
+            body->radius = info.shape.radius;
+            body->half_height = 1.5f;
+            body->offset = DJVec3{0.0f, 1.5f, 0.0f};
+            return true;
+        case ShapeKind::TriangleMesh:
+            body->shape = DJ_TERRAIN;
+            break;
+        default:
+            (void)ignored;
             return false;
-        }
-        if (!shape_supported(info.shape, reason)) {
-            reason = "body " + std::to_string(i) + " " + reason;
-            return false;
-        }
-        if (SkipDynamicTerrain(info)) continue;
-        if (info.shape.kind == PhysicsJoltSdk::ShapeKind::TriangleMesh &&
-            !ValidateTerrain(info, reason)) {
-            reason = "body " + std::to_string(i) + " " + reason;
-            return false;
-        }
-        if (!finite3(info.position) || !finite4(info.rotation) ||
-            !finite3(info.linear_velocity) || !finite3(info.angular_velocity)) {
-            reason = "body " + std::to_string(i) + " non-finite state";
-            return false;
-        }
     }
-    state.capacity = std::max<unsigned int>(count + 64, 1024);
-    if (state.capacity > options.capacity) state.capacity = options.capacity;
-    for (int i = 0; i < 3; ++i) state.gravity[i] = gravity[i];
+    body->offset = vec3(info.shape.offset);
     return true;
 }
 
-bool Engine::ValidateTerrain(const PhysicsJoltSdk::BodyInfo& info, std::string& reason) const {
-    if (info.dynamic || info.kinematic || info.inverse_mass != 0.0f) {
-        reason = "dynamic triangle mesh";
-        return false;
-    }
-    PhysicsJoltSdk::MeshInfo mesh{};
-    if (!sdk_->BodyMesh(info.body, &mesh)) {
-        reason = "unreadable triangle mesh";
-        return false;
-    }
-    if (mesh.triangle_count == 0 || mesh.vertex_count == 0 || !mesh.vertices || !mesh.indices ||
-        (mesh.index_size != 2 && mesh.index_size != 4) || mesh.vertex_stride < 12 ||
-        mesh.index_stride < mesh.index_size * 3) {
-        reason = "invalid triangle mesh";
-        return false;
-    }
-    if (mesh.triangle_count > 200000) {
-        reason = "triangle mesh too large";
-        return false;
-    }
-    return true;
-}
-
-bool Engine::AppendTerrainMesh(Engine::WorldState& state, void* body, unsigned int command_index) {
-    PhysicsJoltSdk::MeshInfo mesh{};
-    if (!sdk_->BodyMesh(body, &mesh) || mesh.triangle_count == 0 || mesh.vertex_count == 0 ||
-        !mesh.vertices || !mesh.indices || (mesh.index_size != 2 && mesh.index_size != 4) ||
-        mesh.vertex_stride < 12 || mesh.index_stride < mesh.index_size * 3)
-        return false;
-    const auto* vertices = static_cast<const std::uint8_t*>(mesh.vertices);
-    const auto* indices = static_cast<const std::uint8_t*>(mesh.indices);
-    const unsigned int vertex_offset = static_cast<unsigned int>(state.mesh_vertices.size());
-    state.mesh_vertices.reserve(state.mesh_vertices.size() +
-                                static_cast<std::size_t>(mesh.triangle_count) * 3);
-    for (unsigned int t = 0; t < mesh.triangle_count; ++t) {
-        for (unsigned int k = 0; k < 3; ++k) {
-            const std::size_t index_offset =
-                    static_cast<std::size_t>(t) * mesh.index_stride +
-                    static_cast<std::size_t>(k) * mesh.index_size;
-            std::uint32_t index = 0;
-            if (mesh.index_size == 4) {
-                std::memcpy(&index, indices + index_offset, sizeof(index));
-            } else {
-                std::uint16_t short_index = 0;
-                std::memcpy(&short_index, indices + index_offset, sizeof(short_index));
-                index = short_index;
+bool Engine::AppendTerrainMesh(WorldState& state, void* body, unsigned int command_index) {
+    const unsigned int parts = sdk_->BodyMeshPartCount(body);
+    if (parts == 0 || parts > 1024) return false;
+    const unsigned int start_vertex = static_cast<unsigned int>(state.mesh_vertices.size());
+    unsigned int total_triangles = 0;
+    for (unsigned int p = 0; p < parts; ++p) {
+        PhysicsJoltSdk::MeshInfo mesh{};
+        if (!sdk_->BodyMeshPart(body, p, &mesh) || mesh.triangle_count == 0 ||
+            mesh.vertex_count == 0 || !mesh.vertices || !mesh.indices ||
+            (mesh.index_size != 2 && mesh.index_size != 4) || mesh.vertex_stride < 12 ||
+            mesh.index_stride < mesh.index_size * 3 || !finite3(mesh.scaling))
+            return false;
+        const auto* vertices = static_cast<const std::uint8_t*>(mesh.vertices);
+        const auto* indices = static_cast<const std::uint8_t*>(mesh.indices);
+        state.mesh_vertices.reserve(state.mesh_vertices.size() +
+                                    static_cast<std::size_t>(mesh.triangle_count) * 3);
+        for (unsigned int t = 0; t < mesh.triangle_count; ++t) {
+            for (unsigned int k = 0; k < 3; ++k) {
+                const std::size_t index_offset =
+                        static_cast<std::size_t>(t) * mesh.index_stride +
+                        static_cast<std::size_t>(k) * mesh.index_size;
+                std::uint32_t index = 0;
+                if (mesh.index_size == 4) {
+                    std::memcpy(&index, indices + index_offset, sizeof(index));
+                } else {
+                    std::uint16_t short_index = 0;
+                    std::memcpy(&short_index, indices + index_offset, sizeof(short_index));
+                    index = short_index;
+                }
+                if (index >= mesh.vertex_count) return false;
+                const std::uint8_t* vertex =
+                        vertices + static_cast<std::size_t>(index) * mesh.vertex_stride;
+                float xyz[3];
+                std::memcpy(xyz, vertex, sizeof(xyz));
+                xyz[0] *= mesh.scaling[0];
+                xyz[1] *= mesh.scaling[1];
+                xyz[2] *= mesh.scaling[2];
+                if (!finite3(xyz) || std::fabs(xyz[0]) > 4096.0f ||
+                    std::fabs(xyz[1]) > 4096.0f || std::fabs(xyz[2]) > 4096.0f)
+                    return false;
+                state.mesh_vertices.push_back(DJVec3{xyz[0], xyz[1], xyz[2]});
             }
-            if (index >= mesh.vertex_count) return false;
-            const std::uint8_t* vertex = vertices + static_cast<std::size_t>(index) * mesh.vertex_stride;
-            float xyz[3];
-            std::memcpy(xyz, vertex, sizeof(xyz));
-            if (!finite3(xyz) || std::fabs(xyz[0]) > 4096.0f || std::fabs(xyz[1]) > 4096.0f ||
-                std::fabs(xyz[2]) > 4096.0f)
-                return false;
-            state.mesh_vertices.push_back(DJVec3{xyz[0], xyz[1], xyz[2]});
         }
+        total_triangles += mesh.triangle_count;
     }
-    state.pending_meshes.push_back(
-            {command_index, mesh.triangle_count, vertex_offset});
+    if (total_triangles == 0) return false;
+    state.pending_meshes.push_back({command_index, total_triangles, start_vertex});
     return true;
 }
 
-void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigned int max_substeps) {
+bool Engine::BuildCommands(WorldState& state, const void* world, unsigned int max_substeps,
+                           std::vector<void*>& clear_forces, std::string& reason) {
     (void)max_substeps;
     state.commands.clear();
     state.force_commands.clear();
     state.pending_meshes.clear();
     state.mesh_vertices.clear();
     state.meshes.clear();
+    clear_forces.clear();
+
     const unsigned int count = sdk_->WorldBodyCount(world);
+    if (count > options.capacity) {
+        reason = "body count exceeds capacity";
+        return false;
+    }
     std::vector<PhysicsJoltSdk::BodyInfo> current;
     current.reserve(count);
     std::unordered_set<void*> seen;
     seen.reserve(count * 2 + 1);
     for (unsigned int i = 0; i < count; ++i) {
         PhysicsJoltSdk::BodyInfo info{};
-        if (!sdk_->WorldBody(world, i, &info) || !info.body) continue;
-        std::string reason;
-        if (SkipDynamicTerrain(info)) {
-            if (!state.skipped_dynamic_terrain) {
-                state.skipped_dynamic_terrain = true;
-                Log(2, "[physics_jolt] skipping dynamic triangle-mesh collision body (unsupported in Jolt adapter)");
-            }
-            continue;
+        if (!sdk_->WorldBody(world, i, &info) || !info.body) {
+            reason = "cannot read body " + std::to_string(i);
+            return false;
         }
-        if (!shape_supported(info.shape, reason) ||
-            (info.shape.kind == PhysicsJoltSdk::ShapeKind::TriangleMesh &&
-             !ValidateTerrain(info, reason))) {
-            Log(3, "[physics_jolt] world unsupported after takeover: body_index=" +
-                       std::to_string(i) + " " + reason + "; falling back to native Bullet");
-            state.failed = true;
-            ++stats_.failures;
-            return;
+        if (!seen.insert(info.body).second) {
+            reason = "duplicate body pointer at index " + std::to_string(i);
+            return false;
         }
-        if (!seen.insert(info.body).second) continue;
+        if (!ValidateBody(info, reason)) {
+            reason = "body " + std::to_string(i) + " " + reason;
+            return false;
+        }
         current.push_back(info);
     }
+    std::vector<std::pair<void*, void*>> desired_pairs;
+    if (!ValidateConstraints(world, current.data(), static_cast<unsigned int>(current.size()),
+                             desired_pairs, reason))
+        return false;
 
-    // Bodies removed from the Bullet world. FreeSlot() erases from
-    // slot_by_body, so collect first and mutate after the scan.
+    // Phase 1: unbind every previously bound pair before any destroy/recreate.
+    std::vector<DJCommand> unbinds;
+    unbinds.reserve(state.bound_pairs.size());
+    for (const BoundPair &pair : state.bound_pairs) {
+        DJCommand cmd{};
+        cmd.op = DJ_UNBIND_FIXED;
+        cmd.body.motion.handle = {pair.slot_a, pair.generation_a};
+        cmd.body.group = pair.slot_b;
+        cmd.body.mask = pair.generation_b;
+        unbinds.push_back(cmd);
+    }
+    state.bound_pairs.clear();
+
+    std::vector<DJCommand> destroys;
+    std::vector<DJCommand> updates;
+    std::vector<DJCommand> binds;
+
+    // Phase 2: destroy removed bodies.
     std::vector<unsigned int> removed_slots;
     for (const auto &[body, slot_index] : state.slot_by_body) {
-        if (seen.find(body) != seen.end()) continue;
-        removed_slots.push_back(slot_index);
+        if (seen.find(body) == seen.end()) removed_slots.push_back(slot_index);
     }
     for (const unsigned int slot_index : removed_slots) {
         if (slot_index == 0 || slot_index >= state.slots.size()) continue;
@@ -517,7 +674,7 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
         DJCommand cmd{};
         cmd.op = DJ_DESTROY;
         cmd.body.motion.handle = {slot_index, slot.generation};
-        state.commands.push_back(cmd);
+        destroys.push_back(cmd);
         state.destroys++;
         ++stats_.bodies_destroyed;
         FreeSlot(state, slot_index);
@@ -535,7 +692,7 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
                 DJCommand destroy{};
                 destroy.op = DJ_DESTROY;
                 destroy.body.motion.handle = {slot_index, slot.generation};
-                state.commands.push_back(destroy);
+                destroys.push_back(destroy);
                 state.destroys++;
                 ++stats_.bodies_destroyed;
                 FreeSlot(state, slot_index);
@@ -545,18 +702,17 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
         if (need_create) {
             BodySlot *slot_ptr = nullptr;
             if (!AllocateSlot(state, info.body, &slot_ptr)) {
-                Log(3, "[physics_jolt] body capacity exhausted; falling back to native Bullet");
-                state.failed = true;
-                ++stats_.failures;
-                return;
+                reason = "body capacity exhausted";
+                return false;
             }
             slot_index = static_cast<unsigned int>(slot_ptr - state.slots.data());
             BodySlot &slot = *slot_ptr;
             slot.shape = key;
             slot.dynamic = info.dynamic != 0;
             slot.kinematic = info.kinematic != 0;
+            slot.sensor = (info.collision_flags & 4u) != 0;
             slot.group = info.group;
-            slot.mask = info.mask;
+            slot.mask = EffectiveMask(info);
             slot.damping[0] = info.linear_damping;
             slot.damping[1] = info.angular_damping;
             slot.friction = info.friction;
@@ -579,29 +735,27 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
             motion.angular = vec3(info.angular_velocity);
             motion.active = (info.active != 2 && info.active != 5) ? 1u : 0u;
             create.body.group = info.group;
-            create.body.mask = info.mask;
-            create.body.lock_rotation = key.flags & 4u ? 1u : 0u;
+            create.body.mask = EffectiveMask(info);
+            create.body.lock_rotation = (key.flags & 4u) ? 1u : 0u;
             create.body.mass = info.dynamic ? 1.0f / info.inverse_mass : 0.0f;
+            create.body.kinematic = info.kinematic ? 1u : 0u;
+            create.body.sensor = (info.collision_flags & 4u) ? 1u : 0u;
             create.body.friction = info.friction;
             create.body.restitution = info.restitution;
             create.body.linear_damping = info.linear_damping;
             create.body.angular_damping = info.angular_damping;
             if (!FillShapeCommand(info, &create.body)) {
-                state.failed = true;
-                ++stats_.failures;
-                return;
+                reason = "unsupported shape command";
+                return false;
             }
-            const unsigned int command_index =
-                    static_cast<unsigned int>(state.commands.size());
-            state.commands.push_back(create);
+            const unsigned int update_index = static_cast<unsigned int>(updates.size());
+            updates.push_back(create);
             state.creates++;
             ++stats_.bodies_created;
             if (info.shape.kind == PhysicsJoltSdk::ShapeKind::TriangleMesh) {
-                if (!AppendTerrainMesh(state, info.body, command_index)) {
-                    Log(3, "[physics_jolt] terrain mesh conversion failed; falling back to native Bullet");
-                    state.failed = true;
-                    ++stats_.failures;
-                    return;
+                if (!AppendTerrainMesh(state, info.body, update_index)) {
+                    reason = "terrain mesh conversion failed";
+                    return false;
                 }
             }
         } else {
@@ -614,7 +768,7 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
                 teleport.body.motion.handle = handle;
                 teleport.body.motion.position = vec3(info.position);
                 teleport.body.motion.rotation = quat(info.rotation);
-                state.commands.push_back(teleport);
+                updates.push_back(teleport);
                 std::copy(info.position, info.position + 3, slot.position);
                 std::copy(info.rotation, info.rotation + 4, slot.rotation);
                 ++stats_.teleports;
@@ -627,20 +781,21 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
                 velocity.body.motion.handle = handle;
                 velocity.body.motion.linear = vec3(info.linear_velocity);
                 velocity.body.motion.angular = vec3(info.angular_velocity);
-                state.commands.push_back(velocity);
+                updates.push_back(velocity);
                 std::copy(info.linear_velocity, info.linear_velocity + 3, slot.linear_velocity);
                 std::copy(info.angular_velocity, info.angular_velocity + 3, slot.angular_velocity);
                 ++stats_.velocity_writes;
             }
-            if (slot.group != info.group || slot.mask != info.mask) {
+            const unsigned int mask = EffectiveMask(info);
+            if (slot.group != info.group || slot.mask != mask) {
                 DJCommand filter{};
                 filter.op = DJ_FILTER;
                 filter.body.motion.handle = handle;
                 filter.body.group = info.group;
-                filter.body.mask = info.mask;
-                state.commands.push_back(filter);
+                filter.body.mask = mask;
+                updates.push_back(filter);
                 slot.group = info.group;
-                slot.mask = info.mask;
+                slot.mask = mask;
             }
             if (slot.damping[0] != info.linear_damping ||
                 slot.damping[1] != info.angular_damping) {
@@ -649,16 +804,14 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
                 damping.body.motion.handle = handle;
                 damping.body.linear_damping = info.linear_damping;
                 damping.body.angular_damping = info.angular_damping;
-                state.commands.push_back(damping);
+                updates.push_back(damping);
                 slot.damping[0] = info.linear_damping;
                 slot.damping[1] = info.angular_damping;
             }
             slot.activation = info.active;
         }
         if (info.dynamic) {
-            const auto it_slot = state.slot_by_body.find(info.body);
-            if (it_slot == state.slot_by_body.end()) continue;
-            const unsigned int force_slot = it_slot->second;
+            const unsigned int force_slot = state.slot_by_body[info.body];
             const BodySlot &slot = state.slots[force_slot];
             const float mass = 1.0f / info.inverse_mass;
             const float force[3] = {
@@ -675,33 +828,269 @@ void Engine::BuildCommands(Engine::WorldState& state, const void* world, unsigne
                 ++stats_.force_commands;
             }
         }
-        sdk_->ClearBodyForces(info.body);
+        clear_forces.push_back(info.body);
     }
+
+    for (const auto &pair : desired_pairs) {
+        auto ita = state.slot_by_body.find(pair.first);
+        auto itb = state.slot_by_body.find(pair.second);
+        if (ita == state.slot_by_body.end() || itb == state.slot_by_body.end()) {
+            reason = "constraint pair missing from exported body set";
+            return false;
+        }
+        const unsigned int slot_a = ita->second;
+        const unsigned int slot_b = itb->second;
+        BodySlot &a = state.slots[slot_a];
+        BodySlot &b = state.slots[slot_b];
+        DJCommand bind{};
+        bind.op = DJ_BIND_FIXED;
+        bind.body.motion.handle = {slot_a, a.generation};
+        bind.body.group = slot_b;
+        bind.body.mask = b.generation;
+        binds.push_back(bind);
+        state.bound_pairs.push_back({slot_a, a.generation, slot_b, b.generation});
+    }
+
+    const unsigned int prefix =
+            static_cast<unsigned int>(unbinds.size() + destroys.size());
+    state.commands.reserve(prefix + updates.size() + binds.size());
+    state.commands.insert(state.commands.end(), unbinds.begin(), unbinds.end());
+    state.commands.insert(state.commands.end(), destroys.begin(), destroys.end());
+    state.commands.insert(state.commands.end(), updates.begin(), updates.end());
+    state.commands.insert(state.commands.end(), binds.begin(), binds.end());
+
     state.meshes.clear();
     if (!state.pending_meshes.empty()) {
         state.meshes.reserve(state.pending_meshes.size());
         for (const auto &pending : state.pending_meshes) {
-            state.meshes.push_back(DJMesh{pending.command_index, pending.triangle_count,
+            state.meshes.push_back(DJMesh{pending.command_index + prefix, pending.triangle_count,
                                           state.mesh_vertices.data() + pending.vertex_offset});
         }
     }
+    return true;
+}
+
+bool Engine::ValidateWorld(Engine::WorldState& state, const void* world, std::string& reason) const {
+    float gravity[3] = {0, 0, 0};
+    if (!sdk_->WorldGravity(world, gravity) || !finite3(gravity)) {
+        reason = "invalid world gravity";
+        return false;
+    }
+    const unsigned int count = sdk_->WorldBodyCount(world);
+    if (count > options.capacity) {
+        reason = "body count " + std::to_string(count) + " exceeds capacity " +
+                 std::to_string(options.capacity);
+        return false;
+    }
+    std::vector<PhysicsJoltSdk::BodyInfo> infos;
+    infos.reserve(count);
+    for (unsigned int i = 0; i < count; ++i) {
+        PhysicsJoltSdk::BodyInfo info{};
+        if (!sdk_->WorldBody(world, i, &info) || !info.body) {
+            reason = "cannot read body " + std::to_string(i);
+            return false;
+        }
+        if (!ValidateBody(info, reason)) {
+            reason = "body " + std::to_string(i) + " " + reason;
+            return false;
+        }
+        infos.push_back(info);
+    }
+    std::vector<std::pair<void*, void*>> pairs;
+    if (!ValidateConstraints(world, infos.data(), static_cast<unsigned int>(infos.size()),
+                             pairs, reason))
+        return false;
+    state.capacity = std::max<unsigned int>(count + 64, 1024);
+    if (state.capacity > options.capacity) state.capacity = options.capacity;
+    for (int i = 0; i < 3; ++i) state.gravity[i] = gravity[i];
+    return true;
+}
+
+std::shared_ptr<Engine::WorldState> Engine::EnsureWorldState(void* world) {
+    if (!world) return nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        if (!sdk_ || !api_ || shutdown_requested_ || shutting_down_) return nullptr;
+        auto found = worlds_.find(world);
+        if (found != worlds_.end()) return found->second;
+        if (worlds_.size() >= options.max_worlds) {
+            Log(3, "[physics_jolt] world refused: max_worlds reached");
+            ++stats_.worlds_refused;
+            return nullptr;
+        }
+    }
+    if (!sdk_->IsPhysicsWorld(world)) return nullptr;
+    WorldState tmp;
+    tmp.world = world;
+    std::string reason;
+    if (!ValidateWorld(tmp, world, reason)) {
+        Log(3, "[physics_jolt] world refused: " + reason + "; native Bullet stays active");
+        ++stats_.worlds_refused;
+        return nullptr;
+    }
+    DJConfig config{};
+    config.capacity = tmp.capacity;
+    config.threads = options.threads;
+    config.gravity = vec3(tmp.gravity);
+    void* jolt = api_->create(&config);
+    if (!jolt) {
+        Log(3, "[physics_jolt] world refused: dj_backend create failed; native Bullet stays active");
+        ++stats_.worlds_refused;
+        ++stats_.failures;
+        return nullptr;
+    }
+    auto state = std::make_shared<WorldState>(std::move(tmp));
+    state->jolt = jolt;
+    const unsigned int bodies = sdk_->WorldBodyCount(world);
+    state->slots.resize(state->capacity + 1);
+    state->commands.reserve(bodies * 2 + 8);
+    state->force_commands.reserve(bodies);
+    {
+        std::lock_guard lock(mutex_);
+        if (!sdk_ || !api_ || shutdown_requested_ || shutting_down_ ||
+            worlds_.size() >= options.max_worlds) {
+            if (api_ && api_->destroy) api_->destroy(state->jolt);
+            state->jolt = nullptr;
+            if (shutdown_requested_ || shutting_down_) return nullptr;
+            Log(3, "[physics_jolt] world refused: max_worlds reached");
+            ++stats_.worlds_refused;
+            return nullptr;
+        }
+        auto [it, ok] = worlds_.emplace(world, state);
+        if (!ok) {
+            if (api_ && api_->destroy) api_->destroy(state->jolt);
+            state->jolt = nullptr;
+            return it->second;
+        }
+    }
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "[physics_jolt] world registered world=%p bodies=%u gravity=(%.2f,%.2f,%.2f) "
+                  "capacity=%u",
+                  world, bodies, state->gravity[0], state->gravity[1], state->gravity[2],
+                  state->capacity);
+    Log(2, line);
+    ++stats_.worlds_registered;
+    return state;
+}
+
+bool Engine::AcquireStepCall(const std::shared_ptr<WorldState>& state, CallGuard& guard) {
+    if (!state) return false;
+    {
+        std::lock_guard lock(mutex_);
+        if (!sdk_ || !api_ || shutdown_requested_ || shutting_down_) return false;
+        auto it = worlds_.find(state->world);
+        if (it == worlds_.end() || it->second != state) return false;
+        if (state->cleaned || state->destroy_pending || state->retire_pending || state->failed)
+            return false;
+        ++state->in_flight;
+        ++active_calls_;
+    }
+    t_engine_call_impls.push_back(this);
+    guard.engine = this;
+    guard.state = state;
+    guard.active = true;
+    return true;
+}
+
+bool Engine::AcquireExistingCall(void* world, CallGuard& guard) {
+    if (!world) return false;
+    std::shared_ptr<WorldState> state;
+    {
+        std::lock_guard lock(mutex_);
+        if (!sdk_ || !api_ || shutdown_requested_ || shutting_down_) return false;
+        auto it = worlds_.find(world);
+        if (it == worlds_.end()) return false;
+        state = it->second;
+        if (!state || state->cleaned || state->destroy_pending || state->retire_pending ||
+            state->failed || !state->jolt)
+            return false;
+        ++state->in_flight;
+        ++active_calls_;
+    }
+    t_engine_call_impls.push_back(this);
+    guard.engine = this;
+    guard.state = state;
+    guard.active = true;
+    return true;
+}
+
+void Engine::ReleaseCall(const std::shared_ptr<WorldState>& state) {
+    for (auto it = t_engine_call_impls.rbegin(); it != t_engine_call_impls.rend(); ++it) {
+        if (*it == this) {
+            t_engine_call_impls.erase(std::next(it).base());
+            break;
+        }
+    }
+    std::shared_ptr<WorldState> to_destroy;
+    bool do_shutdown = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (state) {
+            if (state->in_flight) --state->in_flight;
+            if (state->in_flight == 0 &&
+                (state->destroy_pending || state->retire_pending || state->failed) &&
+                !state->cleaned) {
+                state->cleaned = true;
+                auto it = worlds_.find(state->world);
+                if (it != worlds_.end() && it->second == state) worlds_.erase(it);
+                to_destroy = state;
+            }
+        }
+        if (active_calls_) --active_calls_;
+        if (active_calls_ == 0 && shutdown_requested_ && !shutting_down_) do_shutdown = true;
+    }
+    const DJApi* api = api_;
+    if (to_destroy) DestroyState(*to_destroy, api, to_destroy->destroy_pending);
+    if (do_shutdown) FinalizeShutdown();
+    cv_.notify_all();
+}
+
+void Engine::DestroyWorld(void* world) {
+    std::shared_ptr<WorldState> state;
+    bool immediate = false;
+    const DJApi* api = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        auto it = worlds_.find(world);
+        if (it == worlds_.end()) return;
+        state = it->second;
+        if (!state || state->cleaned) return;
+        if (state->in_flight > 0) {
+            state->destroy_pending = true;
+            return;
+        }
+        state->destroy_pending = true;
+        state->cleaned = true;
+        worlds_.erase(it);
+        api = api_;
+        immediate = true;
+    }
+    if (immediate && state) DestroyState(*state, api, true);
 }
 
 int Engine::StepWorld(void* world, float time_step, int max_substeps,
                       float fixed_time_step, int* out_steps) {
     if (out_steps) *out_steps = 0;
-    if (!sdk_ || !api_) return 0;
-    WorldState* state_ptr = EnsureWorldState(world);
+    if (!world) return 0;
+    std::shared_ptr<WorldState> state_ptr = EnsureWorldState(world);
     if (!state_ptr) return 0;
+    CallGuard guard;
+    if (!AcquireStepCall(state_ptr, guard)) return 0;
     WorldState &state = *state_ptr;
-    if (state.refused || state.failed || !state.jolt) return 0;
-    if (!std::isfinite(time_step) || time_step < 0.0f) return 0;
+    if (!std::isfinite(time_step) || time_step < 0.0f) {
+        state.retire_pending = true;
+        return 0;
+    }
 
     int num_substeps = 0;
     int actual_substeps = 0;
     float dt = fixed_time_step;
     if (max_substeps > 0) {
-        if (!(fixed_time_step > 0.0f) || fixed_time_step > 1.0f) return 0;
+        if (!(fixed_time_step > 0.0f) || fixed_time_step > 1.0f) {
+            state.retire_pending = true;
+            return 0;
+        }
         state.fixed_dt = fixed_time_step;
         state.local_time += time_step;
         if (state.local_time >= fixed_time_step) {
@@ -724,11 +1113,21 @@ int Engine::StepWorld(void* world, float time_step, int max_substeps,
     }
     if (!(dt > 0.0f) || dt > 1.0f) {
         Log(4, "[physics_jolt] step refused: invalid dt");
+        state.retire_pending = true;
         return 0;
     }
 
-    BuildCommands(state, world, static_cast<unsigned int>(actual_substeps));
-    if (state.failed) return 0;
+    std::vector<void*> clear_forces;
+    std::string reason;
+    if (!BuildCommands(state, world, static_cast<unsigned int>(actual_substeps), clear_forces,
+                       reason)) {
+        Log(3, "[physics_jolt] world unsupported after takeover: " + reason +
+                       "; falling back to native Bullet");
+        state.failed = true;
+        state.retire_pending = true;
+        ++stats_.failures;
+        return 0;
+    }
 
     std::vector<DJContact> contacts;
     std::vector<DJMotion> motions;
@@ -760,7 +1159,8 @@ int Engine::StepWorld(void* world, float time_step, int max_substeps,
                             static_cast<uint32_t>(combined.size()), dt, steps, &output);
         }
         if (rc != DJ_OK) {
-            if (rc == DJ_BUSY) api_->release(state.jolt);
+            // DJ_BUSY means another operation owns the sealed output; never
+            // release an output this call does not own.
             char detail[160];
             std::snprintf(detail, sizeof(detail),
                           "[physics_jolt] dj_backend step rc=%d commands=%zu dt=%.6f steps=%u",
@@ -791,16 +1191,20 @@ int Engine::StepWorld(void* world, float time_step, int max_substeps,
     if (!ok) {
         Log(4, "[physics_jolt] dj_backend step failed; marking world failed and returning to Bullet");
         state.failed = true;
+        state.retire_pending = true;
         ++stats_.failures;
         return 0;
     }
+
+    // Commit force consumption only after the full backend step succeeded.
+    for (void* body : clear_forces) sdk_->ClearBodyForces(body);
 
     for (const auto &motion : motions) {
         void* body = BodyForHandle(state, motion.handle);
         if (!body) continue;
         const unsigned int slot_index = motion.handle.slot;
         BodySlot &slot = state.slots[slot_index];
-        if (!slot.alive || !slot.dynamic) continue;
+        if (!slot.alive || (!slot.dynamic && !slot.kinematic)) continue;
         float position[3], rotation[4], linear[3], angular[3];
         to_array(motion.position, position);
         to_array(motion.rotation, rotation);
@@ -814,16 +1218,30 @@ int Engine::StepWorld(void* world, float time_step, int max_substeps,
         state.writes++;
         ++stats_.body_writes;
     }
+    if (state.destroy_pending || shutdown_requested_) {
+        if (out_steps) *out_steps = num_substeps;
+        return 1;
+    }
     sdk_->SynchronizeMotionStates(world);
+    if (state.destroy_pending || shutdown_requested_) {
+        if (out_steps) *out_steps = num_substeps;
+        return 1;
+    }
     for (const auto &contact : contacts) {
+        if (state.destroy_pending || shutdown_requested_) break;
         void* body_a = BodyForHandle(state, contact.a);
         void* body_b = BodyForHandle(state, contact.b);
         if (!body_a || !body_b) continue;
         const float point[3] = {contact.point.x, contact.point.y, contact.point.z};
         const float normal[3] = {contact.normal.x, contact.normal.y, contact.normal.z};
-        sdk_->DispatchContact(body_a, body_b, point, normal, 0.0f);
         state.contacts++;
         ++stats_.contacts;
+        sdk_->DispatchContact(world, body_a, body_b, point, normal, 0.0f);
+        if (state.destroy_pending || shutdown_requested_) break;
+    }
+    if (state.destroy_pending || shutdown_requested_) {
+        if (out_steps) *out_steps = num_substeps;
+        return 1;
     }
 
     state.steps++;
@@ -846,86 +1264,110 @@ int Engine::StepWorld(void* world, float time_step, int max_substeps,
     return 1;
 }
 
-void Engine::DestroyWorldState(Engine::WorldState& state) {
-    if (state.jolt && api_) {
-        api_->destroy(state.jolt);
-        state.jolt = nullptr;
-    }
-}
-
-void Engine::DestroyWorld(void* world) {
-    auto it = worlds_.find(world);
-    if (it == worlds_.end()) return;
-    WorldState &state = it->second;
-    const bool active = state.jolt != nullptr && !state.refused && !state.failed;
-    const unsigned long long steps = state.steps;
-    const unsigned long long contacts = state.contacts;
-    DestroyWorldState(state);
-    if (active) ++stats_.worlds_destroyed;
-    char line[256];
-    std::snprintf(line, sizeof(line),
-                  "[physics_jolt] world destroyed world=%p active=%d steps=%llu contacts=%llu",
-                  world, active ? 1 : 0, steps, contacts);
-    if (active) Log(2, line);
-    worlds_.erase(it);
-}
-
 int Engine::RayQuery(void* world, const float from[3], const float to[3],
-                     unsigned int group, unsigned int mask,
-                     PhysicsJoltSdk::RayHit* hits, unsigned int max_hits) {
-    auto it = worlds_.find(world);
-    if (it == worlds_.end()) return -1;
-    WorldState &state = it->second;
-    if (state.refused || state.failed || !state.jolt || !api_->ray_test) return -1;
-    if (!from || !to || !hits || max_hits == 0) return 0;
-    DJRayHit raw[1]{};
-    uint32_t count = 0;
-    const int rc = api_->ray_test(state.jolt, vec3(from), vec3(to), group, mask,
-                                  raw, 1, &count);
-    if (rc != DJ_OK) return -1;
-    state.ray_queries++;
+                     float max_fraction, void* query_context) {
+    CallGuard guard;
+    if (!AcquireExistingCall(world, guard)) return -1;
+    WorldState &state = *guard.state;
+    if (!from || !to || !api_->ray_test_stream) return -1;
+    ++state.ray_queries;
     ++stats_.ray_queries;
-    if (count == 0) return 0;
-    void* body = BodyForHandle(state, {raw[0].handle.slot, raw[0].handle.generation});
-    if (!body) return 0;
-    hits[0].body = body;
-    hits[0].point[0] = raw[0].point.x;
-    hits[0].point[1] = raw[0].point.y;
-    hits[0].point[2] = raw[0].point.z;
-    hits[0].normal[0] = raw[0].normal.x;
-    hits[0].normal[1] = raw[0].normal.y;
-    hits[0].normal[2] = raw[0].normal.z;
-    hits[0].fraction = raw[0].fraction;
-    state.ray_hits++;
-    ++stats_.ray_hits;
-    return 1;
+    struct Context {
+        Engine* engine;
+        WorldState* state;
+        void* provider_query;
+    } context{this, &state, query_context};
+    auto filter = [](void* user, DJHandle handle) -> int {
+        auto* ctx = static_cast<Context*>(user);
+        void* body = ctx->engine->BodyForHandle(*ctx->state, handle);
+        if (!body || ctx->state->destroy_pending || ctx->state->retire_pending ||
+            ctx->engine->shutdown_requested_)
+            return 0;
+        return ctx->engine->sdk_->QueryNeedsCollision(ctx->provider_query, body) ? 1 : 0;
+    };
+    auto visitor = [](void* user, const DJRayHit* hit) -> int {
+        auto* ctx = static_cast<Context*>(user);
+        if (!hit || ctx->state->destroy_pending || ctx->state->retire_pending ||
+            ctx->engine->shutdown_requested_)
+            return 0;
+        void* body = ctx->engine->BodyForHandle(*ctx->state, hit->handle);
+        if (!body) return 1;
+        ctx->state->ray_hits++;
+        ++ctx->engine->stats_.ray_hits;
+        float point[3] = {hit->point.x, hit->point.y, hit->point.z};
+        float normal[3] = {hit->normal.x, hit->normal.y, hit->normal.z};
+        const bool keep = ctx->engine->sdk_->QueryDeliverRayHit(
+                ctx->provider_query, body, point, normal, hit->fraction);
+        if (ctx->state->destroy_pending || ctx->state->retire_pending ||
+            ctx->engine->shutdown_requested_)
+            return 0;
+        return keep ? 1 : 0;
+    };
+    const int rc = api_->ray_test_stream(state.jolt, vec3(from), vec3(to), max_fraction,
+                                         0, 0, filter, &context, visitor, &context);
+    return rc == DJ_OK ? 0 : -1;
 }
 
 int Engine::AabbQuery(void* world, const float min[3], const float max[3],
-                      unsigned int group, unsigned int mask,
-                      void** bodies, unsigned int max_bodies) {
-    auto it = worlds_.find(world);
-    if (it == worlds_.end()) return -1;
-    WorldState &state = it->second;
-    if (state.refused || state.failed || !state.jolt || !api_->aabb_test) return -1;
-    if (!min || !max || !bodies || max_bodies == 0) return 0;
-    const unsigned int limit = std::min<unsigned int>(max_bodies, 4096);
-    state.aabb_handles.resize(limit);
-    uint32_t count = 0;
-    const int rc = api_->aabb_test(state.jolt, vec3(min), vec3(max), group, mask,
-                                   state.aabb_handles.data(), limit, &count);
-    if (rc != DJ_OK) return -1;
-    state.aabb_queries++;
+                      void* query_context) {
+    CallGuard guard;
+    if (!AcquireExistingCall(world, guard)) return -1;
+    WorldState &state = *guard.state;
+    if (!min || !max || !api_->aabb_test_stream) return -1;
+    ++state.aabb_queries;
     ++stats_.aabb_queries;
-    unsigned int written = 0;
-    for (uint32_t i = 0; i < count && written < limit; ++i) {
-        const DJHandle handle = state.aabb_handles[i];
-        void* body = BodyForHandle(state, {handle.slot, handle.generation});
-        if (body) bodies[written++] = body;
-    }
-    state.aabb_hits += written;
-    stats_.aabb_hits += written;
-    return static_cast<int>(written);
+    struct Context {
+        Engine* engine;
+        WorldState* state;
+        void* provider_query;
+        int delivered;
+    } context{this, &state, query_context, 0};
+    auto visitor = [](void* user, DJHandle handle) -> int {
+        auto* ctx = static_cast<Context*>(user);
+        if (ctx->state->destroy_pending || ctx->state->retire_pending ||
+            ctx->engine->shutdown_requested_)
+            return 0;
+        void* body = ctx->engine->BodyForHandle(*ctx->state, handle);
+        if (!body) return 1;
+        ++ctx->delivered;
+        ctx->state->aabb_hits++;
+        ++ctx->engine->stats_.aabb_hits;
+        const bool keep = ctx->engine->sdk_->QueryBroadphaseCandidate(ctx->provider_query, body);
+        if (ctx->state->destroy_pending || ctx->state->retire_pending ||
+            ctx->engine->shutdown_requested_)
+            return 0;
+        return keep ? 1 : 0;
+    };
+    const int rc = api_->aabb_test_stream(state.jolt, vec3(min), vec3(max), 0, 0,
+                                          visitor, &context);
+    return rc == DJ_OK ? context.delivered : -1;
+}
+
+int Engine::BroadphaseRayQuery(void* world, const float from[3], const float to[3],
+                               void* query_context) {
+    CallGuard guard;
+    if (!AcquireExistingCall(world, guard)) return -1;
+    WorldState &state = *guard.state;
+    if (!from || !to || !api_->broadphase_ray_test_stream) return -1;
+    struct Context {
+        Engine* engine;
+        WorldState* state;
+        void* provider_query;
+    } context{this, &state, query_context};
+    auto visitor = [](void* user, DJHandle handle) -> int {
+        auto* ctx = static_cast<Context*>(user);
+        if (ctx->state->destroy_pending || ctx->state->retire_pending) return 0;
+        void* body = ctx->engine->BodyForHandle(*ctx->state, handle);
+        if (!body) return 1;
+        const bool keep = ctx->engine->sdk_->QueryBroadphaseCandidate(ctx->provider_query, body);
+        if (ctx->state->destroy_pending || ctx->state->retire_pending ||
+            ctx->engine->shutdown_requested_)
+            return 0;
+        return keep ? 1 : 0;
+    };
+    const int rc = api_->broadphase_ray_test_stream(state.jolt, vec3(from), vec3(to),
+                                                    visitor, &context);
+    return rc == DJ_OK ? 0 : -1;
 }
 
 } // namespace physics_jolt_plugin

@@ -6,8 +6,7 @@
 #include "DstSdkDigest.hpp"
 #include "InjectorHostDigest.hpp"
 #include "PhysicsJoltEngine.hpp"
-
-#include "backend_api.h"
+#include "BackendLoader.hpp"
 
 #include <dlfcn.h>
 #include <string>
@@ -45,7 +44,9 @@ std::string dirname(std::string path) {
 
 const DJApi *load_backend(std::string &error) {
     std::string tried;
+    const DJApi *api = nullptr;
     void *handle = nullptr;
+    std::string first_error;
     const std::string plugin_path = plugin_module_dir();
     if (!plugin_path.empty()) {
         // <mod>/plugins/plugin_physics_jolt/plugin_physics_jolt.so
@@ -55,32 +56,20 @@ const DJApi *load_backend(std::string &error) {
         const std::string mod_root = dirname(plugins_dir);
         const std::string candidate = mod_root + "/deps/libdj_backend.so";
         tried = candidate;
-        handle = dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (physics_jolt_plugin::LoadBackendFile(candidate.c_str(), &api, &handle, error)) {
+            g_backend_handle = handle;
+            return api;
+        }
+        first_error = error;
     }
-    if (!handle) {
-        const char *last = dlerror();
-        error = last ? last : "dlopen failed";
-        handle = dlopen("libdj_backend.so", RTLD_NOW | RTLD_LOCAL);
+    if (physics_jolt_plugin::LoadBackendFile("libdj_backend.so", &api, &handle, error)) {
+        g_backend_handle = handle;
+        return api;
     }
-    if (!handle) {
-        const char *last = dlerror();
-        if (last) error += std::string("; ") + last;
-        if (!tried.empty()) error = "cannot load " + tried + " (" + error + ")";
-        return nullptr;
+    if (!tried.empty()) {
+        error = "cannot load " + tried + " (" + first_error + "); fallback: " + error;
     }
-    auto get_api = reinterpret_cast<const DJApi *(*)(uint32_t)>(
-            dlsym(handle, "dj_get_api"));
-    if (!get_api) {
-        error = "libdj_backend has no dj_get_api export";
-        return nullptr;
-    }
-    const DJApi *api = get_api(DJ_ABI_VERSION);
-    if (!api) {
-        error = "dj_get_api refused ABI version";
-        return nullptr;
-    }
-    g_backend_handle = handle;
-    return api;
+    return nullptr;
 }
 
 } // namespace

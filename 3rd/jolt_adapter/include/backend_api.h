@@ -35,6 +35,8 @@ typedef struct DJBody {
     float radius, half_height; /* capsule cylinder half height */
     float mass; /* zero means static */
     float friction, restitution, linear_damping, angular_damping;
+    uint32_t kinematic; /* nonzero: Jolt kinematic rather than static/dynamic */
+    uint32_t sensor;    /* nonzero: CF_NO_CONTACT_RESPONSE sensor */
 } DJBody;
 
 typedef struct DJCommand {
@@ -107,6 +109,20 @@ typedef struct DJApi {
                     DJRayHit *hits, uint32_t max_hits, uint32_t *hit_count);
     int (*aabb_test)(void *, DJVec3 min, DJVec3 max, uint32_t group, uint32_t mask,
                      DJHandle *handles, uint32_t max_handles, uint32_t *handle_count);
+    /* Streaming query suffix. The game callback is evaluated during traversal:
+     * ray_filter returns nonzero to allow a body; ray_visitor returns nonzero
+     * to continue after a hit. aabb_visitor / broadphase_visitor return
+     * nonzero to continue after a candidate. All callbacks are borrowed for
+     * the call. Return DJ_OK when the traversal completed, or a negative/error
+     * status to fall back to native Bullet. */
+    int (*ray_test_stream)(void *, DJVec3 from, DJVec3 to, float max_fraction,
+                           uint32_t group, uint32_t mask,
+                           int (*filter)(void *, DJHandle), void *filter_user,
+                           int (*on_hit)(void *, const DJRayHit *), void *hit_user);
+    int (*aabb_test_stream)(void *, DJVec3 min, DJVec3 max, uint32_t group, uint32_t mask,
+                            int (*visitor)(void *, DJHandle), void *user);
+    int (*broadphase_ray_test_stream)(void *, DJVec3 from, DJVec3 to,
+                                      int (*visitor)(void *, DJHandle), void *user);
 } DJApi;
 
 const DJApi *dj_get_api(uint32_t version);

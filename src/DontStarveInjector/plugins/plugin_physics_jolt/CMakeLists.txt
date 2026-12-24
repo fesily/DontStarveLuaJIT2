@@ -3,6 +3,7 @@
 # <mod>/deps; a missing backend fails module init and leaves native Bullet intact.
 ds_add_dynamic_plugin(plugin_physics_jolt
     plugin_physics_jolt.cpp
+    BackendLoader.cpp
     PhysicsJoltEngine.cpp)
 ds_sdk_link_contracts(plugin_physics_jolt DstSDK InjectorHost PhysicsJoltSdk)
 
