@@ -10,5 +10,5 @@ extern "C" long long native_sdk_base_tick() {
 }
 
 extern "C" const char *native_sdk_base_build_type() {
-    return dst::CoreVm::build_type(nullptr);
+    return dst::AppVersion::GetBranch(nullptr);
 }

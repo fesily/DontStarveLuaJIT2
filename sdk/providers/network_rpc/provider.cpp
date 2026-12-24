@@ -26,21 +26,21 @@ class NetworkRpcImpl final : public NetworkRpcSdk::INetworkRpc {
 public:
     unsigned long long Rpc4SignalAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::RPC4::Signal);
+        return reinterpret_cast<unsigned long long>(&dst::RakNet::RPC4::Signal);
 #else
         return 0;
 #endif
     }
     unsigned long long ComponentSerializeAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::NetworkComponent::Serialize);
+        return reinterpret_cast<unsigned long long>(&dst::cNetworkComponent::Serialize);
 #else
         return 0;
 #endif
     }
     unsigned long long OrderedStreamsAddress() const override {
 #ifdef _WIN32
-        return reinterpret_cast<unsigned long long>(&dst::ReliabilityLayer::InitializeVariables);
+        return reinterpret_cast<unsigned long long>(&dst::RakNet::ReliabilityLayer::InitializeVariables);
 #else
         return 0;
 #endif
@@ -67,7 +67,7 @@ public:
     void *Replica3Subobject(void *component) const override {
 #ifdef _WIN32
         if (!component) return nullptr;
-        return reinterpret_cast<void *>(&static_cast<dst::NetworkComponent *>(component)->vtablePtr);
+        return reinterpret_cast<void *>(&static_cast<dst::cNetworkComponent *>(component)->vtablePtr);
 #else
         (void)component;
         return nullptr;
@@ -77,7 +77,7 @@ public:
     void *GetComponentVtable(const void *component) const override {
 #ifdef _WIN32
         if (!component) return nullptr;
-        return reinterpret_cast<void *>(static_cast<const dst::NetworkComponent *>(component)->vtablePtr);
+        return reinterpret_cast<void *>(static_cast<const dst::cNetworkComponent *>(component)->vtablePtr);
 #else
         (void)component;
         return nullptr;
@@ -86,7 +86,7 @@ public:
     void SetComponentVtable(void *component, void *vtable_ptr) const override {
 #ifdef _WIN32
         if (!component) return;
-        static_cast<dst::NetworkComponent *>(component)->vtablePtr =
+        static_cast<dst::cNetworkComponent *>(component)->vtablePtr =
             reinterpret_cast<unsigned long long>(vtable_ptr);
 #else
         (void)component;
@@ -96,7 +96,7 @@ public:
     void *GetReplica3Vtable(const void *replica3) const override {
 #ifdef _WIN32
         if (!replica3) return nullptr;
-        return reinterpret_cast<void *>(static_cast<const dst::Replica3 *>(replica3)->vtablePtr);
+        return reinterpret_cast<void *>(static_cast<const dst::RakNet::Replica3 *>(replica3)->vtablePtr);
 #else
         (void)replica3;
         return nullptr;
@@ -105,7 +105,7 @@ public:
     void SetReplica3Vtable(void *replica3, void *vtable_ptr) const override {
 #ifdef _WIN32
         if (!replica3) return;
-        static_cast<dst::Replica3 *>(replica3)->vtablePtr =
+        static_cast<dst::RakNet::Replica3 *>(replica3)->vtablePtr =
             reinterpret_cast<unsigned long long>(vtable_ptr);
 #else
         (void)replica3;
@@ -153,7 +153,7 @@ public:
     }
     unsigned long long Replica3NetworkId(const void *replica3) const override {
         if (!replica3) return 0;
-        return static_cast<const dst::Replica3 *>(replica3)->networkID;
+        return static_cast<const dst::RakNet::Replica3 *>(replica3)->networkID;
     }
     void *DestructorVtableSlot(const void *vtable) const override {
         if (!vtable) return nullptr;
@@ -174,7 +174,7 @@ private:
         std::uint32_t sendReceipt;
     };
     struct SerializeParametersView {
-        dst::BitStream outputBitstream[1];
+        dst::RakNet::BitStream outputBitstream[1];
         void *lastSentBitstream[1];
         std::uint64_t messageTimestamp;
         SerializeProView pro[1];

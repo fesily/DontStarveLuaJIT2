@@ -689,7 +689,7 @@ const char *resolve_dst_build_type_string() {
     };
     callbacks.filters["FilteredLowest"] = callbacks.filters["VerifyReleaseString"];
     const auto &table = native_sdk::generated::symbols();
-    const auto it = table.find("CoreVm::build_type");
+    const auto it = table.find("AppVersion::GetBranch");
     if (it == table.end()) return nullptr;
     const auto rule = it->second.rules.find("linux");
     if (rule == it->second.rules.end()) return nullptr;
@@ -1827,7 +1827,7 @@ const char *resolve_dst_build_type_string() {
     std::string error;
     if (!build_native_image(game, native_module_format(), image, error)) return nullptr;
     const auto &table = native_sdk::generated::symbols();
-    const auto it = table.find("CoreVm::build_type");
+    const auto it = table.find("AppVersion::GetBranch");
     if (it == table.end()) return nullptr;
     const std::string platform = native_module_format() == native_sdk::PluginFormat::Pe
                                      ? "win"

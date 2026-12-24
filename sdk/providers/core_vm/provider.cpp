@@ -107,19 +107,19 @@ public:
 #if defined(__APPLE__)
         return 0;
 #else
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::build_type);
+        return reinterpret_cast<unsigned long long>(&dst::AppVersion::GetBranch);
 #endif
     }
     unsigned long long ExecutionErrorAddress() const override {
 #if defined(__APPLE__)
         return 0;
 #else
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::execution_error);
+        return reinterpret_cast<unsigned long long>(&dst::lua_setexecutionerror);
 #endif
     }
     unsigned long long MacosVersionAddress() const override {
 #if defined(__APPLE__)
-        return reinterpret_cast<unsigned long long>(&dst::CoreVm::macos_version);
+        return reinterpret_cast<unsigned long long>(&dst::AppVersion::GetRevisionString);
 #else
         return 0;
 #endif
@@ -133,7 +133,7 @@ public:
     }
     long long ReadGameVersionFromMemory() const override {
 #if defined(__APPLE__)
-        const auto accessor = reinterpret_cast<const char *(*)()>(&dst::CoreVm::macos_version);
+        const auto accessor = reinterpret_cast<const char *(*)()>(&dst::AppVersion::GetRevisionString);
         const char *text = accessor ? accessor() : nullptr;
         if (!text) return -1;
         std::uintptr_t version = 0;

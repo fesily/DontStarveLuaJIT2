@@ -13,5 +13,5 @@ constexpr Pop pop_symbol = &dst::FrameProfiler::Pop;
 constexpr auto &layout_probe = native_sdk::generated::imports;
 static_assert(sizeof(dst::HWBuffer) == 24);
 static_assert(offsetof(dst::HWBuffer, usageType) == 20);
-static_assert(offsetof(dst::Replica3, networkID) == 8);
+static_assert(offsetof(dst::RakNet::Replica3, networkID) == 8);
 } // namespace

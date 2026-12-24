@@ -60,9 +60,9 @@ foreach(required
     "static NATIVE_SDK_FUNC void InitializeVariables();"
     "static NATIVE_SDK_FUNC void SendBitStream(void*, void*, void*, void*, void*, unsigned long long);"
     "static NATIVE_SDK_FUNC void UpdateNetStats();"
-    "NATIVE_SDK_FUNC char const* build_type(void*);"
-    "NATIVE_SDK_FUNC char const* macos_version();"
-    "NATIVE_SDK_FUNC void execution_error();"
+    "NATIVE_SDK_FUNC char const* GetBranch(void*);"
+    "NATIVE_SDK_FUNC char const* GetRevisionString();"
+    "NATIVE_SDK_FUNC void lua_setexecutionerror();"
     "NATIVE_SDK_FUNC void lua_module();"
     "NATIVE_SDK_FUNC void register_debug_getsize();"
     "NATIVE_SDK_FUNC void notebook_config();"
@@ -91,10 +91,10 @@ endif()
 
 # The 20 restored functions are function exports, not DATA address slots.
 set(_legacy_address_symbols
-    CoreVm_lua_module CoreVm_register_debug_getsize CoreVm_execution_error CoreVm_build_type
-    CoreVm_macos_version FrameProfilerPush FrameProfilerPushSingleton FrameProfilerPop UpdateNetStats
-    FpsRender_notebook_mode FpsRender_notebook_config RPC4_Signal NetworkComponent_Serialize
-    ReliabilityLayer_InitializeVariables ReliabilityLayer_SendBitStream HWBuffer_Init Batcher_Flush
+    CoreVm_lua_module CoreVm_register_debug_getsize lua_setexecutionerror AppVersion_GetBranch
+    AppVersion_GetRevisionString FrameProfilerPush FrameProfilerPushSingleton FrameProfilerPop UpdateNetStats
+    FpsRender_notebook_mode FpsRender_notebook_config RakNet_RPC4_Signal cNetworkComponent_Serialize
+    RakNet_ReliabilityLayer_InitializeVariables RakNet_ReliabilityLayer_SendBitStream HWBuffer_Init Batcher_Flush
     NetworkTick_reset_value NetworkTick_client_tick_time NetworkTick_update_fps)
 foreach(alias IN LISTS _legacy_address_symbols)
     string(FIND "${dst_win_header}" "FunctionAddress ${alias};" found_header)

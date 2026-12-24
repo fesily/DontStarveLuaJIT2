@@ -44,7 +44,7 @@
 // ---------------------------------------------------------------------------
 
 // BitStream layout is owned by the generated DstSDK contract.
-using FakeBitStream = dst::BitStream;
+using FakeBitStream = dst::RakNet::BitStream;
 
 struct SystemAddressDeleter {
     void operator()(void *copy) const {
@@ -373,7 +373,7 @@ bool GameNetworkSimInstallHook(GumInterceptor* interceptor) {
     }
     // SendBitStream hook target from the generated DstSDK contract.
     const uintptr_t send_address =
-        reinterpret_cast<uintptr_t>(&dst::ReliabilityLayer::SendBitStream);
+        reinterpret_cast<uintptr_t>(&dst::RakNet::ReliabilityLayer::SendBitStream);
     const bool has_send = send_address != 0;
 
     // ~ReliabilityLayer destructor hook target from the generated DstSDK contract.

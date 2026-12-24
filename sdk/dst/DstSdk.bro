@@ -28,9 +28,13 @@ class cNetworkClientObject2 {
 namespace CoreVm {
     void lua_module();
     void register_debug_getsize();
-    void execution_error();
-    const char* build_type(void* self);
-    const char* macos_version();
+}
+
+void lua_setexecutionerror();
+
+namespace AppVersion {
+    const char* GetBranch(void* self);
+    const char* GetRevisionString();
 }
 
 namespace FpsRender {
@@ -38,25 +42,39 @@ namespace FpsRender {
     void notebook_config();
 }
 
-class NetworkComponent {
+class cNetworkComponent {
     unsigned long long vtablePtr;
     static void Serialize();
 }
 
-class Replica3 {
-    unsigned long long vtablePtr;
-    unsigned long long networkID;
-}
+namespace RakNet {
+    class Replica3 {
+        unsigned long long vtablePtr;
+        unsigned long long networkID;
+    }
 
-class RPC4 {
-    static void Signal();
-}
+    class RPC4 {
+        static void Signal();
+    }
 
-class ReliabilityLayer {
-    static void InitializeVariables();
-    static void SendBitStream(void* self, void* socket, void* sysAddress, void* bitStream,
-                              void* rnRandom, unsigned long long currentTime);
-    ~ReliabilityLayer();
+    class ReliabilityLayer {
+        static void InitializeVariables();
+        static void SendBitStream(void* self, void* socket, void* sysAddress, void* bitStream,
+                                  void* rnRandom, unsigned long long currentTime);
+        ~ReliabilityLayer();
+    }
+
+    // RakNet BitStream prefix + internal stack buffer (complete layout).
+    value BitStream {
+        unsigned int numberOfBitsUsed;
+        unsigned int numberOfBitsAllocated;
+        unsigned int readOffset;
+        unsigned int reserved0;
+        unsigned char* data;
+        unsigned char copyData;
+        unsigned char stackData[256];
+        unsigned char tailPad[7];
+    }
 }
 
 class NetworkComponentReplica3 {
@@ -96,16 +114,4 @@ class cEntity {
 
 class EntityLuaProxy {
     cEntity* entity;
-}
-
-// RakNet BitStream prefix + internal stack buffer (complete layout).
-value BitStream {
-    unsigned int numberOfBitsUsed;
-    unsigned int numberOfBitsAllocated;
-    unsigned int readOffset;
-    unsigned int reserved0;
-    unsigned char* data;
-    unsigned char copyData;
-    unsigned char stackData[256];
-    unsigned char tailPad[7];
 }
