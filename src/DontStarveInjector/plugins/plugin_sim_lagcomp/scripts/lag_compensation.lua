@@ -152,12 +152,23 @@ if not sim_mt then
     return
 end
 local original_FindEntities = sim_mt.FindEntities
+local pcall = GLOBAL.pcall
+local error = GLOBAL.error
+local select = GLOBAL.select
+local unpack = GLOBAL.unpack
+
+local function pack_call(...)
+    return select("#", ...), { ... }
+end
 
 sim_mt.FindEntities = function(...)
     apply_all()
-    local results = { original_FindEntities(...) }
+    local n, results = pack_call(pcall(original_FindEntities, ...))
     restore_all()
-    return unpack(results)
+    if not results[1] then
+        error(results[2], 0)
+    end
+    return unpack(results, 2, n)
 end
 
 local add_sim_post_init = ctx.mod_env and rawget(ctx.mod_env, "AddSimPostInit")
