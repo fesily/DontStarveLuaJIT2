@@ -4,6 +4,7 @@
 #include "DstSdk.hpp"
 #include "DstBindings.hpp"
 #include "DstImports.hpp"
+#include "PhysicsJoltSdk.hpp"
 
 namespace {
 using Push = void (*)();
@@ -11,6 +12,12 @@ using Pop = void (*)();
 constexpr Push push_symbol = &dst::FrameProfiler::Push;
 constexpr Pop pop_symbol = &dst::FrameProfiler::Pop;
 constexpr auto &layout_probe = native_sdk::generated::imports;
+using PhysicsJoltGet = PhysicsJoltSdk::IPhysicsJolt* (*)();
+constexpr PhysicsJoltGet physics_jolt_get = &PhysicsJoltSdk::GetPhysicsJolt;
+static_assert(offsetof(PhysicsJoltSdk::BodyInfo, body) == 0);
+static_assert(offsetof(PhysicsJoltSdk::ShapeInfo, kind) == 0);
+static_assert(offsetof(PhysicsJoltSdk::RayHit, body) == 0);
+static_assert(sizeof(PhysicsJoltSdk::ShapeInfo) >= 36);
 static_assert(sizeof(dst::HWBuffer) == 24);
 static_assert(offsetof(dst::HWBuffer, usageType) == 20);
 static_assert(offsetof(dst::RakNet::Replica3, networkID) == 8);

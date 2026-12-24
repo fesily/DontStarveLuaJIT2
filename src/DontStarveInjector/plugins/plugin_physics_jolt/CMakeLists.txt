@@ -1,0 +1,12 @@
+# physics.jolt: optional Linux x86_64 Jolt 5.7 backend for the Bullet 2.82 world.
+# The Jolt adapter is built as libdj_backend.so and loaded at runtime from
+# <mod>/deps; a missing backend fails module init and leaves native Bullet intact.
+ds_add_dynamic_plugin(plugin_physics_jolt
+    plugin_physics_jolt.cpp
+    PhysicsJoltEngine.cpp)
+ds_sdk_link_contracts(plugin_physics_jolt DstSDK InjectorHost PhysicsJoltSdk)
+
+target_include_directories(plugin_physics_jolt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/3rd/jolt_adapter/include)
+target_link_libraries(plugin_physics_jolt PRIVATE ${CMAKE_DL_LIBS})

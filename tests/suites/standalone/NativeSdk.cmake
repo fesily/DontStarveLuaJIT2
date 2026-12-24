@@ -133,6 +133,40 @@ foreach(_ds_cross IN ITEMS win imac)
         "${_ds_cross_out}/DstImports.hpp"
         "${_ds_cross_out}/DstSdkDigest.hpp"
         "${_ds_cross_out}/NativeModule.hpp")
+    # Provider contract generation is platform-independent; validate the
+    # Linux Jolt provider contract headers for both win and imac targets too.
+    file(MAKE_DIRECTORY "${_ds_cross_out}/ext")
+    add_custom_command(OUTPUT
+            "${_ds_cross_out}/ext/PhysicsJoltSdk.hpp"
+            "${_ds_cross_out}/ext/PhysicsJoltSdkImports.hpp"
+            "${_ds_cross_out}/ext/PhysicsJoltSdkBindings.hpp"
+        COMMAND $<TARGET_FILE:native-sdk> --extension PhysicsJoltSdk
+            "${CMAKE_SOURCE_DIR}/sdk/providers/PhysicsJoltSdk.hpp"
+            --target "${_ds_cross_triple}" --emit-cpp "${_ds_cross_out}/ext"
+        DEPENDS native-sdk "${CMAKE_SOURCE_DIR}/sdk/providers/PhysicsJoltSdk.hpp" VERBATIM)
+    add_custom_command(OUTPUT
+            "${_ds_cross_out}/ext/PhysicsJoltSdkQuery.hpp"
+            "${_ds_cross_out}/ext/PhysicsJoltSdkDigest.hpp"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${_ds_cross_out}/ext" "-DOUTPUT=${_ds_cross_out}/ext"
+            -DEXTENSION=PhysicsJoltSdk
+            -DDIGEST_HEADER=PhysicsJoltSdkDigest.hpp
+            -DDIGEST_MACRO=DS_PHYSICS_JOLT_SDK_DIGEST
+            -P "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/GenerateModule.cmake"
+        DEPENDS
+            "${_ds_cross_out}/ext/PhysicsJoltSdk.hpp"
+            "${_ds_cross_out}/ext/PhysicsJoltSdkImports.hpp"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/GenerateModule.cmake"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/NativeModule.hpp.in"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/cmake/Query.hpp.in"
+            "${PROJECT_SOURCE_DIR}/3rd/native-sdk/common/include/NativeService.hpp"
+        VERBATIM)
+    add_custom_target("ds_physics_jolt_${_ds_cross}_contract" ALL DEPENDS
+        "${_ds_cross_out}/ext/PhysicsJoltSdk.hpp"
+        "${_ds_cross_out}/ext/PhysicsJoltSdkImports.hpp"
+        "${_ds_cross_out}/ext/PhysicsJoltSdkBindings.hpp"
+        "${_ds_cross_out}/ext/PhysicsJoltSdkQuery.hpp"
+        "${_ds_cross_out}/ext/PhysicsJoltSdkDigest.hpp")
     add_library("ds_native_sdk_${_ds_cross}_contract_check" OBJECT
         "${CMAKE_CURRENT_SOURCE_DIR}/plugin/cross_platform_contract_check.cpp")
     string(TOUPPER "${_ds_cross}" _ds_cross_upper)
@@ -142,9 +176,11 @@ foreach(_ds_cross IN ITEMS win imac)
     target_compile_features("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE cxx_std_20)
     target_include_directories("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE
         "${_ds_cross_out}"
+        "${_ds_cross_out}/ext"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime")
-    add_dependencies("ds_native_sdk_${_ds_cross}_contract_check" "ds_dst_sdk_${_ds_cross}_contract")
+    add_dependencies("ds_native_sdk_${_ds_cross}_contract_check"
+        "ds_dst_sdk_${_ds_cross}_contract" "ds_physics_jolt_${_ds_cross}_contract")
     # The Windows header uses __declspec only when the compiler defines _WIN32;
     # the Linux check deliberately includes the generated declaration under the
     # host compiler while the .bro rules remain the Windows rule set.

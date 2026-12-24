@@ -8,3 +8,6 @@
 [submodule "3rd/frida-gum-src"]
 	path = 3rd/frida-gum-src
 	url = https://github.com/frida/frida-gum.git
+[submodule "3rd/JoltPhysics"]
+	path = 3rd/JoltPhysics
+	url = https://github.com/jrouwe/JoltPhysics.git

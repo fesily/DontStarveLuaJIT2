@@ -19,6 +19,8 @@
 #include "NetworkStatsSdkQuery.hpp"
 #include "NetworkSimSdkBindings.hpp"
 #include "NetworkSimSdkQuery.hpp"
+#include "PhysicsJoltSdkBindings.hpp"
+#include "PhysicsJoltSdkQuery.hpp"
 #include "NetworkTickSdkBindings.hpp"
 #include "NetworkTickSdkQuery.hpp"
 #include "SimLagCompSdkBindings.hpp"
@@ -570,6 +572,9 @@ struct NativeModuleHost::Impl {
         catalog.add("NetworkSimSdk",
                     std::string(native_sdk::generated::NetworkSimSdk::Contract::digest),
                     native_sdk::generated::NetworkSimSdk::symbols());
+        catalog.add("PhysicsJoltSdk",
+                    std::string(native_sdk::generated::PhysicsJoltSdk::Contract::digest),
+                    native_sdk::generated::PhysicsJoltSdk::symbols());
         const auto &table = native_sdk::generated::InjectorHost::symbols();
         const auto it = table.find(kInjectorHostAccessorKey);
         if (it == table.end())
@@ -1426,7 +1431,7 @@ bool ensure_sdk_stub_search_paths(const std::filesystem::path &module_path, std:
     }
     static constexpr const char *kContracts[] = {
         "DstSDK", "InjectorHost", "NetworkStatsSdk", "CoreVmSdk", "FpsRenderSdk",
-        "NetworkRpcSdk", "NetworkTickSdk", "SimLagCompSdk", "NetworkSimSdk"};
+        "NetworkRpcSdk", "NetworkTickSdk", "SimLagCompSdk", "NetworkSimSdk", "PhysicsJoltSdk"};
     std::vector<std::filesystem::path> existing;
     for (const auto &candidate : candidates) {
         std::error_code ec;
@@ -1785,6 +1790,9 @@ struct NativeModuleHost::Impl {
         catalog.add("NetworkSimSdk",
                     std::string(native_sdk::generated::NetworkSimSdk::Contract::digest),
                     native_sdk::generated::NetworkSimSdk::symbols());
+        catalog.add("PhysicsJoltSdk",
+                    std::string(native_sdk::generated::PhysicsJoltSdk::Contract::digest),
+                    native_sdk::generated::PhysicsJoltSdk::symbols());
         const auto &table = native_sdk::generated::InjectorHost::symbols();
         const auto it = table.find(kInjectorHostAccessorKey);
         if (it == table.end())
