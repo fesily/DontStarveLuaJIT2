@@ -47,6 +47,11 @@ set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
 set(DEBUG_RENDERER_IN_DISTRIBUTION OFF CACHE BOOL "" FORCE)
 set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
 set(PROFILER_IN_DISTRIBUTION OFF CACHE BOOL "" FORCE)
+if (MSVC)
+    # Jolt's default is static /MT; dj_backend and the plugins use dynamic /MD.
+    # Keep every MSVC binary on the same app-local Release CRT.
+    set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+endif ()
 
 if (DS_JOLT_SOURCE_DIR)
     set(DS_JOLT_ROOT "${DS_JOLT_SOURCE_DIR}")
