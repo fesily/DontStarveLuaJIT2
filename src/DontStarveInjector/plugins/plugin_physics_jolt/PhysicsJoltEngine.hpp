@@ -59,7 +59,10 @@ public:
     void SetLogger(LogFn fn, void* user);
 
     bool Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api);
-    void Shutdown();
+    // Returns true when shutdown completed/drained (including external wait);
+    // returns false when deferred because this thread is inside an active
+    // engine callback and the outer call boundary will finish shutdown.
+    bool Shutdown();
     bool Started() const;
     bool BackendAvailable() const;
     const EngineStats& stats() const {

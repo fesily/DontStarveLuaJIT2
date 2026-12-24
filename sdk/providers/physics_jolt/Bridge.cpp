@@ -560,10 +560,11 @@ struct Bridge::Impl {
             reinterpret_cast<std::uintptr_t>(anchors.step_simulation))
             return;
         entry.original_vtable = original_vtable;
-        constexpr std::size_t kWorldSlots = 48;
+        constexpr std::size_t kWorldSlots = bullet::world_vtable::kWorldVtableSlots;
 #if DS_PHYSICS_JOLT_MSVC_GAME_ABI
         // MSVC DST has one scalar deleting dtor at slot 0. Never read
         // original_vtable[-2]/[-1]: in the real game [-2] points into .text!
+        // Copy only the verified 44-slot target extent; no trailing read.
         entry.clone_storage = new void*[kWorldSlots];
         entry.clone_vtable = entry.clone_storage;
         std::memcpy(entry.clone_vtable, original_vtable, kWorldSlots * sizeof(void*));
@@ -605,7 +606,8 @@ struct Bridge::Impl {
             std::memcpy(&entry.original_broadphase_vtable, broadphase,
                         sizeof(entry.original_broadphase_vtable));
             if (entry.original_broadphase_vtable) {
-                constexpr std::size_t kBroadphaseSlots = 16;
+                constexpr std::size_t kBroadphaseSlots =
+                        bullet::broadphase_vtable::kBroadphaseVtableSlots;
 #if DS_PHYSICS_JOLT_MSVC_GAME_ABI
                 entry.clone_broadphase_storage = new void*[kBroadphaseSlots];
                 entry.clone_broadphase_vtable = entry.clone_broadphase_storage;
@@ -828,7 +830,17 @@ struct Bridge::Impl {
         // entered call until they have returned.
         t_call_impls.push_back(impl);
         if (callback) callback->DestroyWorld(self);
+        // MSVC's scalar deleting destructor returns `this` even when
+        // destruction is deferred to the outer call boundary. The deferred
+        // path is intended for reentrant destruction initiated from an
+        // in-flight callback; external flags==0 callers must not reclaim or
+        // reuse storage while another thread is still inside a step.
+        // FinalizeDestroyed later invokes the original destructor when the
+        // last in-flight call unwinds.
         void* result = nullptr;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        if (!finalize_now) result = self;
+#endif
         if (finalize_now) result = FinalizeDestroyed(impl, entry);
         t_call_impls.pop_back();
         ReleaseLifecycle(impl);

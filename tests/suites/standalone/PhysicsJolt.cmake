@@ -50,24 +50,35 @@ add_dependencies(test_physics_jolt_bridge
 if(WIN32)
     # The linked backend, Jolt (when shared) and Frida runtime DLLs are loaded
     # from the executable directory; test backend DLL fixtures are loaded by
-    # explicit path.
+    # explicit path. Stage these with an always-checked dependency-tracked
+    # target (not POST_BUILD on the executable), so a dependency-only rebuild
+    # refreshes tests/Release without relinking test_physics_jolt_bridge.
+    set(_jolt_test_deps_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
     set(_jolt_runtime_copy "")
+    set(_jolt_runtime_dep "")
     if(TARGET Jolt)
         get_target_property(_jolt_type Jolt TYPE)
         if(_jolt_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
             list(APPEND _jolt_runtime_copy COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Jolt>" "$<TARGET_FILE_DIR:test_physics_jolt_bridge>")
+                "$<TARGET_FILE:Jolt>" "${_jolt_test_deps_dir}")
+            set(_jolt_runtime_dep Jolt)
         endif()
         unset(_jolt_type)
     endif()
-    add_custom_command(TARGET test_physics_jolt_bridge POST_BUILD
+    add_custom_target(stage_physics_jolt_test_deps
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_jolt_test_deps_dir}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:dj_backend>" "$<TARGET_FILE_DIR:test_physics_jolt_bridge>"
+            "$<TARGET_FILE:dj_backend>" "${_jolt_test_deps_dir}"
         ${_jolt_runtime_copy}
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${FRIDA_GUM_RUNTIME}" "$<TARGET_FILE_DIR:test_physics_jolt_bridge>"
+            "${FRIDA_GUM_RUNTIME}" "${_jolt_test_deps_dir}"
+        DEPENDS "${FRIDA_GUM_RUNTIME}"
         VERBATIM)
+    add_dependencies(stage_physics_jolt_test_deps dj_backend ${_jolt_runtime_dep})
+    add_dependencies(test_physics_jolt_bridge stage_physics_jolt_test_deps)
     unset(_jolt_runtime_copy)
+    unset(_jolt_runtime_dep)
+    unset(_jolt_test_deps_dir)
 endif()
 ds_add_test(offline_physics physics_jolt_bridge COMMAND test_physics_jolt_bridge)
 

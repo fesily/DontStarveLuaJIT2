@@ -249,6 +249,8 @@ std::atomic<int> g_reentrant_calls{0};
 std::atomic<int> g_reentrant_return{0};
 std::atomic<int> g_reentrant_other_return{0};
 std::atomic<int> g_pending_queries_completed{0};
+std::atomic<void*> g_contact_dtor_result{nullptr};
+std::atomic<bool> g_shutdown_reported_complete{true};
 
 void run_destroy_then_query();
 
@@ -269,7 +271,7 @@ bool fake_contact_callback(void* manifold, void* body0, void* body1) {
     if (mode == ContactMode::DestroyWorld && g_contact_world) {
         g_contact_mode = ContactMode::None;
         auto** table = *reinterpret_cast<void***>(g_contact_world);
-        call_world_dtor(table, g_contact_world, true);
+        g_contact_dtor_result.store(call_world_dtor(table, g_contact_world, true));
     } else if (mode == ContactMode::DestroyThenQuery) {
         g_contact_mode = ContactMode::None;
         run_destroy_then_query();
@@ -288,7 +290,8 @@ bool fake_contact_callback(void* manifold, void* body0, void* body1) {
         }
     } else if (mode == ContactMode::ShutdownEngine) {
         g_contact_mode = ContactMode::None;
-        if (g_contact_engine) g_contact_engine->Shutdown();
+        g_shutdown_reported_complete.store(
+                g_contact_engine ? g_contact_engine->Shutdown() : false);
     } else if (mode == ContactMode::UninstallBridge) {
         g_contact_mode = ContactMode::None;
         if (g_contact_bridge) g_contact_bridge->Uninstall();
@@ -351,6 +354,29 @@ void** alloc_guarded_vtable(std::size_t slots, void*& raw_out) {
     raw_out = raw;
     return table;
 }
+
+// Trailing guard: table ends exactly at the readable page boundary so the
+// page immediately after the last slot is PAGE_NOACCESS. Any forward overread
+// (for example copying 48 world pointers instead of the verified 44) faults.
+// A page cannot simultaneously place guard pages immediately before and after
+// a 352-byte table, so the preceding guard fixture above and this trailing
+// fixture cover both boundaries.
+void** alloc_trailing_guarded_vtable(std::size_t slots, void*& raw_out) {
+    constexpr std::size_t kPage = 4096;
+    void* raw = VirtualAlloc(nullptr, kPage * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!raw) return nullptr;
+    DWORD old_protect = 0;
+    if (!VirtualProtect(static_cast<std::uint8_t*>(raw) + kPage, kPage, PAGE_NOACCESS,
+                        &old_protect)) {
+        VirtualFree(raw, 0, MEM_RELEASE);
+        return nullptr;
+    }
+    auto** table = reinterpret_cast<void**>(
+            static_cast<std::uint8_t*>(raw) + kPage - slots * sizeof(void*));
+    std::memset(table, 0, slots * sizeof(void*));
+    raw_out = raw;
+    return table;
+}
 #endif
 
 struct FakeWorld {
@@ -392,7 +418,7 @@ struct FakeWorld {
         world = nullptr;
     }
 
-    void init(void* existing_world = nullptr) {
+    void init(void* existing_world = nullptr, bool trailing_guard = false) {
         if (existing_world) {
             world = static_cast<std::uint8_t*>(existing_world);
             owns_world = false;
@@ -403,23 +429,35 @@ struct FakeWorld {
 #if DS_PHYSICS_JOLT_MSVC_GAME_ABI
         void* world_vt_raw = nullptr;
         void* bp_vt_raw = nullptr;
-        vtable = alloc_guarded_vtable(48, world_vt_raw);
-        bp_vtable = alloc_guarded_vtable(16, bp_vt_raw);
+        if (trailing_guard) {
+            vtable = alloc_trailing_guarded_vtable(
+                    bb::world_vtable::kWorldVtableSlots, world_vt_raw);
+            bp_vtable = alloc_trailing_guarded_vtable(
+                    bb::broadphase_vtable::kBroadphaseVtableSlots, bp_vt_raw);
+        } else {
+            vtable = alloc_guarded_vtable(bb::world_vtable::kWorldVtableSlots, world_vt_raw);
+            bp_vtable = alloc_guarded_vtable(
+                    bb::broadphase_vtable::kBroadphaseVtableSlots, bp_vt_raw);
+        }
         guarded_vtables.push_back(world_vt_raw);
         guarded_vtables.push_back(bp_vt_raw);
         if (!vtable || !bp_vtable) std::abort();
         vtable[bb::world_vtable::kDtor] = reinterpret_cast<void*>(&fake_world_dtor_scalar);
 #else
-        void** vt_base = reinterpret_cast<void**>(alloc(50 * sizeof(void*)));
+        void** vt_base = reinterpret_cast<void**>(
+                alloc((bb::world_vtable::kWorldVtableSlots + 2) * sizeof(void*)));
         vtable = vt_base + 2;
         vtable[-2] = nullptr;
         vtable[-1] = const_cast<std::type_info*>(g_fake_typeinfo);
-        void** bp_base = reinterpret_cast<void**>(alloc(18 * sizeof(void*)));
+        void** bp_base = reinterpret_cast<void**>(
+                alloc((bb::broadphase_vtable::kBroadphaseVtableSlots + 2) * sizeof(void*)));
         bp_vtable = bp_base + 2;
         bp_vtable[-2] = nullptr;
         bp_vtable[-1] = const_cast<std::type_info*>(g_fake_bp_typeinfo);
-        for (std::size_t i = 0; i < 48; ++i) vtable[i] = nullptr;
-        for (std::size_t i = 0; i < 16; ++i) bp_vtable[i] = nullptr;
+        for (std::size_t i = 0; i < bb::world_vtable::kWorldVtableSlots; ++i)
+            vtable[i] = nullptr;
+        for (std::size_t i = 0; i < bb::broadphase_vtable::kBroadphaseVtableSlots; ++i)
+            bp_vtable[i] = nullptr;
         vtable[bb::world_vtable::kDtorComplete] =
                 reinterpret_cast<void*>(&fake_world_dtor_complete);
         vtable[bb::world_vtable::kDtorDeleting] =
@@ -816,6 +854,8 @@ void reset_globals() {
     g_reentrant_return = 0;
     g_reentrant_other_return = 0;
     g_pending_queries_completed = 0;
+    g_contact_dtor_result = nullptr;
+    g_shutdown_reported_complete = true;
     g_dtor_gate_enabled = false;
     {
         std::lock_guard lock(g_dtor_gate_mutex);
@@ -1079,7 +1119,7 @@ void test_bridge_basic() {
     CHECK(any_log_contains("world destroyed"));
     CHECK(step_world(w1, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
 
-    engine.Shutdown();
+    CHECK(engine.Shutdown());
     CHECK(!bridge.Installed());
     CHECK(!engine.Started());
     CHECK(load_at<void*>(w1.world, 0) == static_cast<void*>(w1.vtable));
@@ -1132,7 +1172,29 @@ void test_msvc_abi_specifics() {
         // Bridge must restore original_vtable BEFORE invoking the original dtor.
         CHECK(g_dtor_vtable_restored.load() == 1);
         g_dtor_expected_world_vtable = nullptr;
-        engine.Shutdown();
+        CHECK(engine.Shutdown());
+    }
+
+    // R1: trailing guard page immediately after both verified MSVC table
+    // extents. A 48-slot world copy or 16-slot broadphase copy faults here;
+    // the verified 44/13 extents must succeed without reading the guard page.
+    {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init(nullptr, true);
+        add_plane_and_sphere(w, nullptr, 2.0f);
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        auto** clone = world_clone_vtable(w);
+        CHECK(clone != w.vtable);
+        CHECK(load_at<void*>(w.broadphase, 0) != w.bp_vtable);
+        CHECK(engine.Shutdown());
     }
 
     // Corrupted/negative MSVC gContactProcessedCallback decoder patterns must
@@ -1448,10 +1510,15 @@ void test_lifecycle() {
             step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
         CHECK(g_original_dtor_deleting.load() == 1);
         CHECK(g_contacts_dispatched.load() == 1);
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        // B2: the MSVC scalar deleting destructor returns self even when the
+        // contact callback's destruction is deferred until step unwinds.
+        CHECK(g_contact_dtor_result.load() == w.world);
+#endif
         CHECK(engine.active_worlds() == 0);
         g_dtor_delete_world = false;
         w.release_world_ownership();
-        engine.Shutdown();
+        CHECK(engine.Shutdown());
         CHECK(!bridge.Installed());
     }
 
@@ -1508,11 +1575,15 @@ void test_lifecycle() {
         for (int i = 0; i < 200 && g_contacts_dispatched.load() == 0 && engine.Started(); ++i)
             step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f);
         CHECK(g_contacts_dispatched.load() == 1);
+        // R4: reentrant Shutdown must report deferral so the plugin keeps the
+        // backend loaded while backend code is still on the call stack.
+        CHECK(!g_shutdown_reported_complete.load());
         CHECK(!engine.Started());
         CHECK(!bridge.Installed());
         CHECK(load_at<void*>(w.world, 0) == static_cast<void*>(w.vtable));
         CHECK(load_at<void*>(w.broadphase, 0) == static_cast<void*>(w.bp_vtable));
         CHECK(g_original_steps.load() == 0);
+        CHECK(engine.Shutdown());
     }
 
     // (b2) Direct Bridge::Uninstall requested from a contact callback is

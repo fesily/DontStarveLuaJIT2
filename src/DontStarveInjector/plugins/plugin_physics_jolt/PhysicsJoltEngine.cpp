@@ -143,9 +143,10 @@ bool Engine::Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api) {
     return true;
 }
 
-void Engine::Shutdown() {
+bool Engine::Shutdown() {
     PhysicsJoltSdk::IPhysicsJolt* provider = nullptr;
     bool external = false;
+    bool deferred = false;
     {
         std::unique_lock lock(mutex_);
         // With no entered calls this thread cannot be one, and shutdown may run
@@ -154,14 +155,21 @@ void Engine::Shutdown() {
         if (external) provider = sdk_;
         if (shutting_down_) {
             cv_.wait(lock, [&] { return !shutting_down_; });
+            // If the thread that owned the shutdown was reentrant, it could
+            // have deferred finalization; an external caller still waits for
+            // the draining boundary, an entered caller reports deferral.
+            deferred = !external && shutdown_requested_;
         } else if (!started_ && worlds_.empty() && !shutdown_requested_ &&
                    active_calls_ == 0) {
             // Nothing to finalize.
         } else {
             shutdown_requested_ = true;
             if (active_calls_ > 0) {
-                if (!external) return; // completed at outer call boundary
-                cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
+                if (!external) {
+                    deferred = true; // completed at outer call boundary
+                } else {
+                    cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
+                }
             } else {
                 lock.unlock();
                 FinalizeShutdown();
@@ -171,6 +179,7 @@ void Engine::Shutdown() {
     // The entered thread can only defer provider uninstall until its callback
     // returns; an external waiter must join the provider's drain itself.
     if (external && provider) provider->Uninstall();
+    return !deferred;
 }
 
 void Engine::FinalizeShutdown() {

@@ -121,6 +121,9 @@ namespace world {
 // complete dtor on Itanium). Post-dtor MSVC slots are Linux slot - 1.
 namespace world_vtable {
 #if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    // Verified MSVC btDiscreteDynamicsWorld vtable extent: 44 slots
+    // (0..43); slot 43 is updateVehicles. The table has no Itanium metadata.
+    constexpr std::size_t kWorldVtableSlots = 44;
     constexpr std::size_t kDtor = 0;
     constexpr std::size_t kDtorComplete = 0;
     constexpr std::size_t kDtorDeleting = 0; // MSVC has one scalar deleting dtor slot
@@ -140,6 +143,9 @@ namespace world_vtable {
     constexpr std::size_t kApplyGravity = 41;
     constexpr std::size_t kUpdateVehicles = 43;
 #else
+    // Itanium has paired complete/deleting destructors, one more slot than
+    // MSVC: 45 entries at the address point (0..44).
+    constexpr std::size_t kWorldVtableSlots = 45;
     constexpr std::size_t kDtor = 0;
     constexpr std::size_t kDtorComplete = 0;
     constexpr std::size_t kDtorDeleting = 1;
@@ -371,6 +377,10 @@ namespace point {
 namespace broadphase_vtable {
     // btBroadphaseInterface virtual order from the address point.
 #if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    // Verified MSVC btDbvtBroadphase extent (server 0x1404c1ca0, client
+    // 0x14054f090): 13 slots (0..12). Slot 12 is printStats/resetPool tail;
+    // slot 13 is the next vtable's scalar deleting destructor.
+    constexpr std::size_t kBroadphaseVtableSlots = 13;
     constexpr std::size_t kDtor = 0;
     constexpr std::size_t kDtorComplete = 0;
     constexpr std::size_t kDtorDeleting = 0;
@@ -382,6 +392,8 @@ namespace broadphase_vtable {
     constexpr std::size_t kAabbTest = 6;
     constexpr std::size_t kCalculateOverlappingPairs = 7;
 #else
+    // Itanium has paired destructors: 14 entries at the address point.
+    constexpr std::size_t kBroadphaseVtableSlots = 14;
     constexpr std::size_t kDtor = 0;
     constexpr std::size_t kDtorComplete = 0;
     constexpr std::size_t kDtorDeleting = 1;
@@ -540,6 +552,8 @@ static_assert(shape::kIndexedMeshSize == 0x30);
 static_assert(shape::kIndexedMeshVertexType == 0x28);
 
 #if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+static_assert(world_vtable::kWorldVtableSlots == 44);
+static_assert(broadphase_vtable::kBroadphaseVtableSlots == 13);
 static_assert(world_vtable::kRayTest == 7);
 static_assert(world_vtable::kStepSimulation == 12);
 static_assert(world_vtable::kSynchronizeMotionStates == 19);
@@ -586,6 +600,8 @@ static_assert(manifold::kBody1 == 0x318);
 static_assert(manifold::kCachedPoints == 0x320);
 static_assert(manifold::kBreakingThreshold == 0x324);
 #else
+static_assert(world_vtable::kWorldVtableSlots == 45);
+static_assert(broadphase_vtable::kBroadphaseVtableSlots == 14);
 static_assert(world_vtable::kDtorDeleting == 1);
 static_assert(world_vtable::kRayTest == 8);
 static_assert(world_vtable::kStepSimulation == 13);

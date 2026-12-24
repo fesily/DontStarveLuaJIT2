@@ -131,10 +131,15 @@ NATIVE_MODULE_INITIALIZE {
 }
 
 NATIVE_MODULE_SHUTDOWN {
-    engine_instance().Shutdown();
-    if (g_backend_handle) {
-        unload_backend(g_backend_handle);
-        g_backend_handle = nullptr;
+    if (engine_instance().Shutdown()) {
+        if (g_backend_handle) {
+            unload_backend(g_backend_handle);
+            g_backend_handle = nullptr;
+        }
+    } else {
+        // Reentrant shutdown from an active backend callback: its code is
+        // still on the call stack, so never FreeLibrary/dlclose it here.
+        ds::native_host::log(4, "[physics_jolt] shutdown deferred while backend callback active; keeping backend loaded");
     }
     ds::native_host::clear_host();
 }
