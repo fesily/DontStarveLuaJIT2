@@ -1,3 +1,8 @@
+#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_NETWORKSIMSDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#define NATIVE_SDK_FUNC __declspec(dllimport)
+#else
+#define NATIVE_SDK_FUNC
+#endif
 namespace NetworkSimSdk {
     struct INetworkSim {
         // Deep-copy and replay an engine SystemAddress record. The record's
@@ -9,5 +14,6 @@ namespace NetworkSimSdk {
     protected:
         ~INetworkSim() = default;
     };
-    INetworkSim* GetNetworkSim();
+    NATIVE_SDK_FUNC INetworkSim* GetNetworkSim();
 }
+#undef NATIVE_SDK_FUNC

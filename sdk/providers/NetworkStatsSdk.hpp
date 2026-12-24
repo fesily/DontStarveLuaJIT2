@@ -1,3 +1,8 @@
+#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_NETWORKSTATSSDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#define NATIVE_SDK_FUNC __declspec(dllimport)
+#else
+#define NATIVE_SDK_FUNC
+#endif
 namespace NetworkStatsSdk {
     struct INetworkStats {
         virtual unsigned long long UpdateNetStatsAddress() const = 0;
@@ -6,5 +11,6 @@ namespace NetworkStatsSdk {
     protected:
         ~INetworkStats() = default;
     };
-    INetworkStats* GetNetworkStats();
+    NATIVE_SDK_FUNC INetworkStats* GetNetworkStats();
 }
+#undef NATIVE_SDK_FUNC

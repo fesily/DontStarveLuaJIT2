@@ -35,6 +35,12 @@ int main(int argc, char **argv) try {
     const auto other = generate_cpp(build_model(reordered, rules));
     check(headers.declarations == other.declarations && headers.bindings == other.bindings && headers.imports == other.imports,
           "stable output order");
+    check(headers.declarations.find("#define NATIVE_SDK_FUNC __declspec(dllimport)") != std::string::npos &&
+          headers.declarations.find("static NATIVE_SDK_FUNC void Inspect(Entity const*)") != std::string::npos &&
+          headers.declarations.find("NATIVE_SDK_FUNC void Update(float)") != std::string::npos &&
+          headers.declarations.find("NATIVE_SDK_FUNC bool IsPaused() const") != std::string::npos &&
+          headers.declarations.find("#undef NATIVE_SDK_FUNC") != std::string::npos,
+          "function declarations carry NATIVE_SDK_FUNC");
     check(headers.imports == generate_cpp(build_model(input)).imports, "link identity independent of implementation");
     auto method = bound.lookup("Simulation::Update(float)").sources.front();
     auto contract = [&] { return import_contracts(build_model({method})).at(0); };
@@ -76,8 +82,11 @@ int main(int argc, char **argv) try {
     const auto native = generate_cpp(full).declarations;
     check(native.find("int z;") < native.find("float a;") && native.find("float a;") != native.npos &&
           native.find("sizeof(Game::Pair) == 8") != native.npos && native.find("Pair() = delete") == native.npos &&
-          native.find("~Hash();") != native.npos && native.find("Registry() = delete") != native.npos &&
-          native.find("Game::Pair Read(Game::Hash) const") != native.npos, "native object declarations");
+          native.find("NATIVE_SDK_FUNC ~Hash();") != native.npos &&
+          native.find("NATIVE_SDK_FUNC Hash(Game::Hash const&);") != native.npos &&
+          native.find("Registry() = delete") != native.npos &&
+          native.find("NATIVE_SDK_FUNC Game::Pair Read(Game::Hash) const") != native.npos,
+          "native object declarations");
     const auto hash_entries = build_model(records, parse(R"(
         bind Game::Hash::Hash(const Game::Hash&) [ctor] = symbol("copy");
         bind Game::Hash::~Hash() [dtor] as DestroyHash = symbol("destroy");

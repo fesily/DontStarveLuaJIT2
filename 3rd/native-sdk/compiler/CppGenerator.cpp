@@ -90,7 +90,7 @@ namespace native_sdk {
                 return;
             }
             if (sig.is_static) out << "static ";
-            out << sig.type << ' ';
+            out << "NATIVE_SDK_FUNC " << sig.type << ' ';
             if (offsets) offsets->emplace(contract.key, static_cast<unsigned>(out.tellp()));
             out << d.name << '(';
             for (std::size_t i = 0; i < sig.parameters.size(); ++i) {
@@ -731,8 +731,16 @@ inline const BindingTable& symbols() {
         NameOffsets offsets;
         std::ostringstream out;
         out << banner;
+        std::string contract_macro = "NATIVE_SDK_BUILDING_";
+        for (unsigned char c: product.name)
+            contract_macro += static_cast<char>(std::toupper(c));
+        const auto func_macro =
+                "#if defined(_WIN32) && !defined(" + contract_macro +
+                ") && !defined(NATIVE_SDK_BUILDING_NATIVE_SDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)\n"
+                "#define NATIVE_SDK_FUNC __declspec(dllimport)\n#else\n#define NATIVE_SDK_FUNC\n#endif\n";
         if (target) {
             for (const auto &header: includes) out << "#include <" << header << ">\n";
+            out << func_macro;
             out << "namespace " << product.ns << " { inline namespace sdk_v" << product.abi << " {\n";
         } else
             out << R"(#include <stddef.h>
@@ -751,7 +759,7 @@ inline const BindingTable& symbols() {
 #define DST_SDK_LINK(name) __asm__(name)
 #endif
 
-namespace )" << product.ns << " {\n";
+)" << func_macro << "namespace " << product.ns << " {\n";
         std::set<std::string> projected;
         std::vector<CppDeclarations::Reference> references;
         auto emit = [&](const ImportContract *fn) {
@@ -989,7 +997,7 @@ namespace )" << product.ns << " {\n";
                     members << ";\n";
                 }
                 for (auto sig: special_members[name]) {
-                    members << "    " << (sig->kind == Kind::Destructor ? "~" : "") << id << '(';
+                    members << "    NATIVE_SDK_FUNC " << (sig->kind == Kind::Destructor ? "~" : "") << id << '(';
                     for (std::size_t i = 0; i < sig->parameters.size(); ++i)
                         members << (i ? ", " : "") << sig->parameters[i];
                     if (sig->variadic) members << (sig->parameters.empty() ? "..." : ", ...");
@@ -1094,7 +1102,7 @@ namespace )" << product.ns << " {\n";
                 throw std::runtime_error("reserved SDK name: LookupService");
             out << "}} // namespace " << product.ns << "::sdk_v" << product.abi
                 << "\nnamespace native_sdk { inline namespace abi_v1 {\n";
-            out << "bool ";
+            out << "NATIVE_SDK_FUNC bool ";
             offsets.emplace(service_lookup_key, static_cast<unsigned>(out.tellp()));
             out << "LookupService(const char *, const char *, const char *, unsigned, void (**)()) noexcept;\n";
             contracts.push_back({service_lookup_key, CallForm::Free,
@@ -1117,6 +1125,7 @@ namespace )" << product.ns << " {\n";
             }
         } else
             out << "} // namespace " << product.ns << "\n#undef DST_SDK_LINK\n";
+        out << "#undef NATIVE_SDK_FUNC\n";
         CppHeaders headers{out.str(), metadata(model, contracts, {}, product.ns, tables), {}, {}};
         emit_imports(headers, contracts, target ? target->triple : "", {}, product.name);
         return headers;

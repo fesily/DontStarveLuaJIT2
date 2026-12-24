@@ -7,6 +7,7 @@ file(STRINGS "${contract}" core_exports REGEX "^    \\?LocalOnly@")
 list(JOIN base_exports "\n" base_exports)
 file(CONFIGURE OUTPUT base.def CONTENT "EXPORTS\n@base_exports@\n" @ONLY)
 add_library(provider MODULE ../ImportProvider.cpp "${CMAKE_CURRENT_BINARY_DIR}/base.def")
+target_compile_definitions(provider PRIVATE NATIVE_SDK_LOCAL_EXPORTS)
 set_target_properties(provider PROPERTIES OUTPUT_NAME DstSDK)
 
 # Make a test-only import library for the real DLL name, not a dependency on the module target.

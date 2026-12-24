@@ -60,16 +60,14 @@ private:
 
     bool Prepare(bool is_client) {
         if (!is_client) {
-            const auto gate = const_cast<void *>(
-                dst::address_of(dst::symbols::FpsRender_notebook_config));
+            const auto gate = reinterpret_cast<void *>(&dst::FpsRender::notebook_config);
             auto *interceptor = gum_interceptor_obtain();
             if (interceptor && gate) {
                 gum_interceptor_replace(interceptor, gate,
                                         reinterpret_cast<gpointer>(&config_gate_noop), nullptr, nullptr);
             }
         }
-        const uintptr_t setter = reinterpret_cast<uintptr_t>(
-            dst::address_of(dst::symbols::FpsRender_notebook_mode));
+        const uintptr_t setter = reinterpret_cast<uintptr_t>(&dst::FpsRender::notebook_mode);
         if (!setter || !function_relocation::init_ctx()) return false;
         function_relocation::disasm ds{reinterpret_cast<uint8_t *>(setter), 256};
         int seen = 0;

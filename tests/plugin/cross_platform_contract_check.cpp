@@ -6,8 +6,10 @@
 #include "DstImports.hpp"
 
 namespace {
-const void *push_symbol = dst::address_of(dst::symbols::FrameProfilerPush);
-const void *pop_symbol = dst::address_of(dst::symbols::FrameProfilerPop);
+using Push = void (*)();
+using Pop = void (*)();
+constexpr Push push_symbol = &dst::FrameProfiler::Push;
+constexpr Pop pop_symbol = &dst::FrameProfiler::Pop;
 constexpr auto &layout_probe = native_sdk::generated::imports;
 static_assert(sizeof(dst::HWBuffer) == 24);
 static_assert(offsetof(dst::HWBuffer, usageType) == 20);

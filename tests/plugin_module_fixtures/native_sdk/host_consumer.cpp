@@ -48,8 +48,7 @@ extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     std::thread worker([&] { thread_ok = ds::native_host::get_bool("flag"); });
     worker.join();
     if (!thread_ok) return false;
-    g_tick = static_cast<long long>(reinterpret_cast<uintptr_t>(
-        dst::address_of(dst::symbols::CoreVm_lua_module)));
+    g_tick = static_cast<long long>(reinterpret_cast<uintptr_t>(&dst::CoreVm::lua_module));
     return true;
 }
 

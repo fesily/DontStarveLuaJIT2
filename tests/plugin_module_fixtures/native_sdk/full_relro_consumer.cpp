@@ -38,7 +38,7 @@ extern "C" NATIVE_SDK_ENTRY void NativeModuleShutdown() {
 }
 
 extern "C" void *full_relro_native_address() {
-    return const_cast<void *>(dst::address_of(dst::symbols::CoreVm_lua_module));
+    return reinterpret_cast<void *>(&dst::CoreVm::lua_module);
 }
 extern "C" int full_relro_data_value() { return g_writable; }
 extern "C" void *full_relro_data_address() { return &g_writable; }

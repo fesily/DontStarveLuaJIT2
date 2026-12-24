@@ -1,9 +1,15 @@
 #ifndef NATIVE_SDK_SERVICE_QUERY_HPP
 #define NATIVE_SDK_SERVICE_QUERY_HPP
 
+#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_NATIVE_SDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#define NATIVE_SDK_FUNC __declspec(dllimport)
+#else
+#define NATIVE_SDK_FUNC
+#endif
+
 namespace native_sdk {
     inline namespace abi_v1 {
-        bool LookupService(const char *, const char *, const char *, unsigned, void (**)()) noexcept;
+        NATIVE_SDK_FUNC bool LookupService(const char *, const char *, const char *, unsigned, void (**)()) noexcept;
     }
 
     template<class T>
@@ -40,4 +46,5 @@ namespace native_sdk {
         return detail::get_service<T>(ServiceMode::Query);
     }
 }
+#undef NATIVE_SDK_FUNC
 #endif

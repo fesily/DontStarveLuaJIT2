@@ -1,3 +1,8 @@
+#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_INJECTORHOST) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#define NATIVE_SDK_FUNC __declspec(dllimport)
+#else
+#define NATIVE_SDK_FUNC
+#endif
 namespace InjectorHost {
     struct IInjectorHost {
         virtual bool IsClient() const = 0;
@@ -13,5 +18,6 @@ namespace InjectorHost {
     protected:
         ~IInjectorHost() = default;
     };
-    IInjectorHost* GetInjectorHost();
+    NATIVE_SDK_FUNC IInjectorHost* GetInjectorHost();
 }
+#undef NATIVE_SDK_FUNC

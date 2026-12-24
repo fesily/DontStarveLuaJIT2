@@ -1,3 +1,8 @@
+#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_NETWORKRPCSDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#define NATIVE_SDK_FUNC __declspec(dllimport)
+#else
+#define NATIVE_SDK_FUNC
+#endif
 namespace NetworkRpcSdk {
     using Replica3Destructor = void (*)(void* replica3, char);
     struct INetworkRpc {
@@ -27,5 +32,6 @@ namespace NetworkRpcSdk {
     protected:
         ~INetworkRpc() = default;
     };
-    INetworkRpc* GetNetworkRpc();
+    NATIVE_SDK_FUNC INetworkRpc* GetNetworkRpc();
 }
+#undef NATIVE_SDK_FUNC

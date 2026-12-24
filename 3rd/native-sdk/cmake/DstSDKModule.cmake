@@ -41,6 +41,7 @@ function(dst_sdk_windows_implementation target sdk)
     list(REMOVE_DUPLICATES definitions)
     add_library(${target}_objects OBJECT ${ARGN})
     target_link_libraries(${target}_objects PRIVATE ${sdk})
+    target_compile_definitions(${target}_objects PRIVATE NATIVE_SDK_LOCAL_EXPORTS)
     find_program(llvm_nm llvm-nm REQUIRED)
     set(def "${CMAKE_CURRENT_BINARY_DIR}/${target}-$<CONFIG>.def")
     add_custom_command(OUTPUT "${def}"

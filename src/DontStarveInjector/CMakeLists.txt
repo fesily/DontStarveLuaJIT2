@@ -138,7 +138,8 @@ endif ()
 add_library(Injector SHARED ${SOURCES})
 target_link_libraries(Injector PRIVATE ds_puc51_dump)
 if(DS_NATIVE_SDK_HOST_ENABLED)
-    target_compile_definitions(Injector PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
+    target_compile_definitions(Injector PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1
+        NATIVE_SDK_BUILDING_INJECTORHOST=1)
     if(WIN32 AND DEFINED DS_SDK_WINDOWS_STUB_DIR)
         target_compile_definitions(Injector PRIVATE
             "DS_NATIVE_SDK_STUB_DIR=\"${DS_SDK_WINDOWS_STUB_DIR}\"")

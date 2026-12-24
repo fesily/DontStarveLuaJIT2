@@ -25,13 +25,10 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_replace_profiler_api() {
 #else
     // FrameProfiler addresses come from the base DstSDK contract. The generated
     // header is the single owner of patterns/FDE rules.
-    const auto push_addr = reinterpret_cast<uintptr_t>(
-        dst::address_of(dst::symbols::FrameProfilerPush));
-    const auto pop_addr = reinterpret_cast<uintptr_t>(
-        dst::address_of(dst::symbols::FrameProfilerPop));
+    const auto push_addr = reinterpret_cast<uintptr_t>(&dst::FrameProfiler::Push);
+    const auto pop_addr = reinterpret_cast<uintptr_t>(&dst::FrameProfiler::Pop);
 #ifdef __linux__
-    const auto singleton_addr = reinterpret_cast<uintptr_t>(
-        dst::address_of(dst::symbols::FrameProfilerPushSingleton));
+    const auto singleton_addr = reinterpret_cast<uintptr_t>(&dst::FrameProfiler::PushSingleton);
     if (!singleton_addr) {
         return 0;
     }

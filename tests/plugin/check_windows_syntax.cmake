@@ -115,9 +115,21 @@ set(_common_args
     "-I${PROJECT_ROOT}/src/DontStarveInjector/core"
     "-I${PROJECT_ROOT}/3rd/luajit/src")
 
-foreach(provider IN ITEMS core_vm network_stats fps_render network_rpc network_sim network_tick sim_lagcomp)
+set(_provider_build_macros
+    "core_vm|NATIVE_SDK_BUILDING_COREVMSDK"
+    "network_stats|NATIVE_SDK_BUILDING_NETWORKSTATSSDK"
+    "fps_render|NATIVE_SDK_BUILDING_FPSRENDERSDK"
+    "network_rpc|NATIVE_SDK_BUILDING_NETWORKRPCSDK"
+    "network_sim|NATIVE_SDK_BUILDING_NETWORKSIMSDK"
+    "network_tick|NATIVE_SDK_BUILDING_NETWORKTICKSDK"
+    "sim_lagcomp|NATIVE_SDK_BUILDING_SIMLAGCOMPSDK")
+foreach(entry IN LISTS _provider_build_macros)
+    string(REPLACE "|" ";" parts "${entry}")
+    list(GET parts 0 provider)
+    list(GET parts 1 build_macro)
     execute_process(
-        COMMAND "${CLANGXX}" ${_common_args} "${PROJECT_ROOT}/sdk/providers/${provider}/provider.cpp"
+        COMMAND "${CLANGXX}" ${_common_args} "-D${build_macro}=1"
+            "${PROJECT_ROOT}/sdk/providers/${provider}/provider.cpp"
         RESULT_VARIABLE rc OUTPUT_VARIABLE out_text ERROR_VARIABLE err_text)
     if(NOT rc EQUAL 0)
         message(FATAL_ERROR "Windows provider syntax failed for ${provider}:\n${out_text}\n${err_text}")
@@ -127,6 +139,7 @@ endforeach()
 execute_process(
     COMMAND "${CLANGXX}" ${_common_args}
         "-DDS_NATIVE_SDK_HOST_ENABLED=1" "-DDS_INJECTOR_BUILD=1"
+        "-DNATIVE_SDK_BUILDING_INJECTORHOST=1" "-DNATIVE_SDK_BUILDING_NATIVE_SDK=1"
         "${PROJECT_ROOT}/src/DontStarveInjector/core/NativeModuleHost.cpp"
         "${PROJECT_ROOT}/src/DontStarveInjector/core/NativeElfLoader.cpp"
     RESULT_VARIABLE rc OUTPUT_VARIABLE out_text ERROR_VARIABLE err_text)

@@ -12,6 +12,25 @@ set(expected_files cmake/DstSDKConfig.cmake cmake/DstSDKContract.cpp cmake/DstSD
 if(NOT packaged STREQUAL expected_files)
     message(FATAL_ERROR "Unexpected SDK package contents: ${packaged}")
 endif()
+file(READ "${gen}/DstSdk.hpp" windows_header)
+foreach(required
+    "#define NATIVE_SDK_FUNC __declspec(dllimport)"
+    "#undef NATIVE_SDK_FUNC"
+    "NATIVE_SDK_FUNC Simulation* GetSimulation();"
+    "NATIVE_SDK_FUNC bool HasSimulation() const;"
+    "static NATIVE_SDK_FUNC void Inspect(Entity const*);"
+    "NATIVE_SDK_FUNC bool IsPaused() const;"
+    "NATIVE_SDK_FUNC void Update(double);"
+    "NATIVE_SDK_FUNC void Update(float);"
+    "NATIVE_SDK_FUNC int Add(int, int);"
+    "NATIVE_SDK_FUNC int LocalOnly();"
+    "NATIVE_SDK_FUNC void LogEvent(char const*, ...);"
+    "NATIVE_SDK_FUNC bool LookupService(")
+    string(FIND "${windows_header}" "${required}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Windows DstSdk.hpp lacks NATIVE_SDK_FUNC declaration: ${required}")
+    endif()
+endforeach()
 
 function(build_fixtures dir)
     execute_process(COMMAND "${CMAKE_COMMAND}" -G Ninja -S "${src}/windows" -B "${OUT}/${dir}"

@@ -62,6 +62,7 @@ if(TARGET luajit-5.1 AND TARGET ds_test_doctest)
         ${CMAKE_BINARY_DIR}/generated/sdk-providers/CoreVmSdk
         ${CMAKE_SOURCE_DIR}/3rd)
     target_compile_features(test_injector_file_hijack_host PRIVATE cxx_std_23)
+    target_compile_definitions(test_injector_file_hijack_host PRIVATE NATIVE_SDK_BUILDING_COREVMSDK=1)
     if(TARGET ds_sdk_contract_CoreVmSdk)
         add_dependencies(test_injector_file_hijack_host ds_sdk_contract_CoreVmSdk)
     endif()

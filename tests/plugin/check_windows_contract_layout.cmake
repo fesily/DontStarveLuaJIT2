@@ -42,68 +42,83 @@ endfunction()
 check_def(DstSDK "${DST_WIN_OUT}/DstSDK.def" "${DST_WIN_OUT}/DstImports.hpp")
 file(READ "${DST_WIN_OUT}/DstSdk.hpp" dst_win_header)
 file(READ "${DST_WIN_OUT}/DstImports.hpp" dst_win_imports)
-set(_address_imports
-    "CoreVm::lua_module|CoreVm_lua_module"
-    "CoreVm::register_debug_getsize|CoreVm_register_debug_getsize"
-    "CoreVm::execution_error|CoreVm_execution_error"
-    "CoreVm::build_type|CoreVm_build_type"
-    "CoreVm::macos_version|CoreVm_macos_version"
-    "FrameProfiler::Push|FrameProfilerPush"
-    "FrameProfiler::PushSingleton|FrameProfilerPushSingleton"
-    "FrameProfiler::Pop|FrameProfilerPop"
-    "cNetworkClientObject2::UpdateNetStats|UpdateNetStats"
-    "FpsRender::notebook_mode|FpsRender_notebook_mode"
-    "FpsRender::notebook_config|FpsRender_notebook_config"
-    "RPC4::Signal|RPC4_Signal"
-    "NetworkComponent::Serialize|NetworkComponent_Serialize"
-    "ReliabilityLayer::InitializeVariables|ReliabilityLayer_InitializeVariables"
-    "ReliabilityLayer::SendBitStream|ReliabilityLayer_SendBitStream"
-    "HWBuffer::Init|HWBuffer_Init"
-    "Batcher::Flush|Batcher_Flush"
-    "NetworkTick::reset_value|NetworkTick_reset_value"
-    "NetworkTick::client_tick_time|NetworkTick_client_tick_time"
-    "NetworkTick::update_fps|NetworkTick_update_fps")
-foreach(entry IN LISTS _address_imports)
-    string(FIND "${entry}" "|" split)
-    string(SUBSTRING "${entry}" 0 ${split} key)
-    math(EXPR start "${split} + 1")
-    string(SUBSTRING "${entry}" ${start} -1 alias)
+file(STRINGS "${DST_WIN_OUT}/DstSDK.def" dst_def_lines)
+
+# Imported function declarations carry __declspec(dllimport) on Windows unless
+# the contract/implementation itself is being built.
+foreach(required
+    "#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_DSTSDK) && !defined(NATIVE_SDK_BUILDING_NATIVE_SDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)"
+    "#define NATIVE_SDK_FUNC __declspec(dllimport)"
+    "#undef NATIVE_SDK_FUNC"
+    "static NATIVE_SDK_FUNC void Flush(void*);"
+    "static NATIVE_SDK_FUNC void Pop();"
+    "static NATIVE_SDK_FUNC void Push();"
+    "static NATIVE_SDK_FUNC void PushSingleton();"
+    "static NATIVE_SDK_FUNC void Init(void*, void const*);"
+    "static NATIVE_SDK_FUNC void Serialize();"
+    "static NATIVE_SDK_FUNC void Signal();"
+    "static NATIVE_SDK_FUNC void InitializeVariables();"
+    "static NATIVE_SDK_FUNC void SendBitStream(void*, void*, void*, void*, void*, unsigned long long);"
+    "static NATIVE_SDK_FUNC void UpdateNetStats();"
+    "NATIVE_SDK_FUNC char const* build_type(void*);"
+    "NATIVE_SDK_FUNC char const* macos_version();"
+    "NATIVE_SDK_FUNC void execution_error();"
+    "NATIVE_SDK_FUNC void lua_module();"
+    "NATIVE_SDK_FUNC void register_debug_getsize();"
+    "NATIVE_SDK_FUNC void notebook_config();"
+    "NATIVE_SDK_FUNC void notebook_mode();"
+    "NATIVE_SDK_FUNC void client_tick_time();"
+    "NATIVE_SDK_FUNC void reset_value();"
+    "NATIVE_SDK_FUNC void update_fps();"
+    "NATIVE_SDK_FUNC bool LookupService(")
+    string(FIND "${dst_win_header}" "${required}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Windows DstSdk.hpp lacks NATIVE_SDK_FUNC declaration: ${required}")
+    endif()
+endforeach()
+
+# Remaining address/inline-data anchors stay NATIVE_SDK_DATA slots.
+foreach(alias IN ITEMS HwBufferDestroy NetworkComponentReplica3Ctor NetworkComponentReplica3Dtor ReliabilityLayerDtor)
     string(FIND "${dst_win_header}" "NATIVE_SDK_DATA const FunctionAddress ${alias};" found)
     if(found EQUAL -1)
-        message(FATAL_ERROR "Windows DstSdk.hpp lacks address data slot ${alias} for ${key}")
-    endif()
-    string(FIND "${dst_win_imports}" "\"${key}\"" found_key)
-    if(found_key EQUAL -1)
-        message(FATAL_ERROR "Windows DstImports.hpp lacks address import key ${key}")
+        message(FATAL_ERROR "Windows DstSdk.hpp lacks address data slot ${alias}")
     endif()
 endforeach()
-set(_forbidden_normal_declarations
-    "void lua_module()"
-    "void register_debug_getsize()"
-    "void execution_error()"
-    "char const* build_type(void*)"
-    "char const* macos_version()"
-    "void Push()"
-    "void PushSingleton()"
-    "void Pop()"
-    "void UpdateNetStats()"
-    "void notebook_mode()"
-    "void notebook_config()"
-    "void Serialize()"
-    "void Signal()"
-    "void InitializeVariables()"
-    "void SendBitStream("
-    "void Init("
-    "void Flush("
-    "void reset_value()"
-    "void client_tick_time()"
-    "void update_fps()")
-foreach(decl IN LISTS _forbidden_normal_declarations)
-    string(FIND "${dst_win_header}" "${decl}" found_decl)
-    if(NOT found_decl EQUAL -1)
-        message(FATAL_ERROR "Windows DstSdk.hpp kept normal function declaration: ${decl}")
+string(FIND "${dst_win_header}" "static NATIVE_SDK_DATA HWBufferVTable vtable;" found)
+if(found EQUAL -1)
+    message(FATAL_ERROR "Windows DstSdk.hpp lacks NATIVE_SDK_DATA HWBuffer::vtable")
+endif()
+
+# The 20 restored functions are function exports, not DATA address slots.
+set(_legacy_address_symbols
+    CoreVm_lua_module CoreVm_register_debug_getsize CoreVm_execution_error CoreVm_build_type
+    CoreVm_macos_version FrameProfilerPush FrameProfilerPushSingleton FrameProfilerPop UpdateNetStats
+    FpsRender_notebook_mode FpsRender_notebook_config RPC4_Signal NetworkComponent_Serialize
+    ReliabilityLayer_InitializeVariables ReliabilityLayer_SendBitStream HWBuffer_Init Batcher_Flush
+    NetworkTick_reset_value NetworkTick_client_tick_time NetworkTick_update_fps)
+foreach(alias IN LISTS _legacy_address_symbols)
+    string(FIND "${dst_win_header}" "FunctionAddress ${alias};" found_header)
+    string(FIND "${dst_win_imports}" "${alias}@symbols" found_imports)
+    if(NOT found_header EQUAL -1 OR NOT found_imports EQUAL -1)
+        message(FATAL_ERROR "Windows contract kept legacy address slot ${alias}")
     endif()
 endforeach()
+set(_function_exports 0)
+set(_data_exports 0)
+foreach(def_line IN LISTS dst_def_lines)
+    string(STRIP "${def_line}" def_entry)
+    if(def_entry STREQUAL "" OR def_entry STREQUAL "EXPORTS" OR def_entry MATCHES "^LIBRARY[ \t]+" OR def_entry MATCHES "^;")
+        continue()
+    endif()
+    if(def_entry MATCHES "[ \t]+DATA$")
+        math(EXPR _data_exports "${_data_exports} + 1")
+    else()
+        math(EXPR _function_exports "${_function_exports} + 1")
+    endif()
+endforeach()
+if(NOT _function_exports EQUAL 21 OR NOT _data_exports EQUAL 5)
+    message(FATAL_ERROR "Unexpected DstSDK export split: functions=${_function_exports} data=${_data_exports}")
+endif()
 set(_all_defs "${DST_WIN_OUT}/DstSDK.def")
 set(_all_imports "${DST_WIN_OUT}/DstImports.hpp")
 

@@ -321,6 +321,10 @@ endfunction()
 function(ds_sdk_provider_module target output_name contract_name)
     add_library(${target} MODULE ${ARGN})
     target_compile_features(${target} PRIVATE cxx_std_23)
+    string(TOUPPER "${contract_name}" _contract_build_macro)
+    target_compile_definitions(${target} PRIVATE
+        "NATIVE_SDK_BUILDING_${_contract_build_macro}")
+    unset(_contract_build_macro)
     get_property(contract_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${contract_name}")
     target_include_directories(${target} PRIVATE
         "${contract_dir}"

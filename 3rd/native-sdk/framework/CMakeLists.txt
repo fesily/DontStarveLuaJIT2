@@ -2,6 +2,7 @@ add_library(native_sdk_framework STATIC ModuleRuntime.cpp ModuleDiscovery.cpp Mo
 set_target_properties(native_sdk_framework PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(native_sdk_framework PUBLIC include PRIVATE internal)
 target_link_libraries(native_sdk_framework PUBLIC native_sdk_runtime)
+target_compile_definitions(native_sdk_framework PUBLIC NATIVE_SDK_BUILDING_NATIVE_SDK)
 
 function(native_sdk_add_loader target)
     cmake_parse_arguments(PARSE_ARGV 1 loader "" "ENTRY" "BACKEND")

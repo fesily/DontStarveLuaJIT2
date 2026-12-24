@@ -317,7 +317,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/elf"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/platform/gum"
         "${PROJECT_SOURCE_DIR}/3rd/frida-gum/linux64/include")
-    target_compile_definitions(${target} PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
+    target_compile_definitions(${target} PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1
+        NATIVE_SDK_BUILDING_INJECTORHOST=1)
     target_link_libraries(${target} PRIVATE
         native_sdk_framework native_sdk_runtime native_sdk_elf native_sdk_gum_imports
         Frida::Gum ${CMAKE_DL_LIBS})
@@ -349,7 +350,8 @@ add_executable(test_native_sdk_provider
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp")
 target_compile_features(test_native_sdk_provider PRIVATE cxx_std_23)
-target_compile_definitions(test_native_sdk_provider PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
+target_compile_definitions(test_native_sdk_provider PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1
+    NATIVE_SDK_BUILDING_INJECTORHOST=1)
 target_include_directories(test_native_sdk_provider PRIVATE
     "${DS_DST_SDK_OUTPUT}"
     "${DS_INJECTOR_HOST_OUTPUT}"
