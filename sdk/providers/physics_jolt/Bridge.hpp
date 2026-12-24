@@ -51,7 +51,7 @@ public:
     bool QueryNeedsCollision(void* query_context, void* body) const override;
     bool QueryDeliverRayHit(void* query_context, void* body,
                             const float point[3], const float normal[3],
-                            float fraction) override;
+                            float fraction, float* io_clip_fraction) override;
     bool QueryBroadphaseCandidate(void* query_context, void* body) override;
 
     /* Test/introspection diagnostics. */

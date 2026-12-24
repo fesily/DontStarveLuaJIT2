@@ -6,6 +6,7 @@
 #include "PhysicsJoltSdk.hpp"
 #include "backend_api.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -70,10 +71,11 @@ public:
                   float fixed_time_step, int* out_steps) override;
     void DestroyWorld(void* world) override;
     int RayQuery(void* world, const float from[3], const float to[3],
-                 float max_fraction, void* query_context) override;
+                 float max_fraction, unsigned int ray_flags, void* query_context) override;
     int AabbQuery(void* world, const float min[3], const float max[3],
                   void* query_context) override;
     int BroadphaseRayQuery(void* world, const float from[3], const float to[3],
+                           const float sweep_min[3], const float sweep_max[3],
                            void* query_context) override;
 
 private:
@@ -116,13 +118,13 @@ private:
         float gravity[3] = {0, 0, 0};
         float local_time = 0;
         float fixed_dt = 0;
-        bool failed = false;
+        std::atomic<bool> failed{false};
         bool first_step_logged = false;
         unsigned int log_counter = 0;
         unsigned int in_flight = 0;
-        bool destroy_pending = false;
-        bool retire_pending = false;
-        bool cleaned = false;
+        std::atomic<bool> destroy_pending{false};
+        std::atomic<bool> retire_pending{false};
+        std::atomic<bool> cleaned{false};
         unsigned long long steps = 0;
         unsigned long long substeps = 0;
         unsigned long long creates = 0;
@@ -150,6 +152,11 @@ private:
         std::vector<BoundPair> bound_pairs;
     };
     struct CallGuard {
+        CallGuard() = default;
+        CallGuard(const CallGuard&) = delete;
+        CallGuard& operator=(const CallGuard&) = delete;
+        CallGuard(CallGuard&&) = delete;
+        CallGuard& operator=(CallGuard&&) = delete;
         Engine* engine = nullptr;
         std::shared_ptr<WorldState> state;
         bool active = false;
@@ -191,9 +198,9 @@ private:
     const DJApi* api_ = nullptr;
     LogFn log_fn_ = nullptr;
     void* log_user_ = nullptr;
-    bool started_ = false;
-    bool shutdown_requested_ = false;
-    bool shutting_down_ = false;
+    std::atomic<bool> started_{false};
+    std::atomic<bool> shutdown_requested_{false};
+    std::atomic<bool> shutting_down_{false};
     unsigned int active_calls_ = 0;
     EngineStats stats_{};
     std::unordered_map<void*, std::shared_ptr<WorldState>> worlds_;

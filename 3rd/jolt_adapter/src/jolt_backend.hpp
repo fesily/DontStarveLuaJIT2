@@ -43,8 +43,10 @@ public:
     /* Callback-filtered narrow-phase traversal. filter(body) is evaluated during
      * traversal (rejected bodies do not mask farther hits); visitor receives all
      * accepted hits in ascending fraction order and returns false to stop.
-     * Returns 0 on completion, nonzero on invalid input. */
-    int rayTestStream(Vec3 from, Vec3 to, float maxFraction, uint32_t group, uint32_t mask,
+     * rayFlags uses the neutral DJ_RAY_* bits. Returns 0 on completion, nonzero
+     * on invalid input. */
+    int rayTestStream(Vec3 from, Vec3 to, float maxFraction, uint32_t rayFlags,
+                      uint32_t group, uint32_t mask,
                       const std::function<bool(EntityHandle)> &filter,
                       const std::function<bool(const RayHit &)> &visitor) const;
     // Broad-phase AABB overlap query (Bullet btDbvtBroadphase::aabbTest equivalent).
@@ -54,7 +56,8 @@ public:
     int aabbTestStream(Vec3 min, Vec3 max, uint32_t group, uint32_t mask,
                        const std::function<bool(EntityHandle)> &visitor) const;
     // Streaming broad-phase ray/AABB candidates; visitor returns false to stop.
-    int broadphaseRayTestStream(Vec3 from, Vec3 to,
+    // sweepMin/sweepMax are Bullet's broadphase rayTest margins (swept AABB extents).
+    int broadphaseRayTestStream(Vec3 from, Vec3 to, Vec3 sweepMin, Vec3 sweepMax,
                                 const std::function<bool(EntityHandle)> &visitor) const;
 
 private:

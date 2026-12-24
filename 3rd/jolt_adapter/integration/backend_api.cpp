@@ -342,7 +342,7 @@ namespace {
             std::function<bool(EntityHandle)> no_filter;
             uint32_t count = 0;
             const int rc = w.backend.rayTestStream(
-                    vec(from), vec(to), 1.0f, group, mask, no_filter,
+                    vec(from), vec(to), 1.0f, 0, group, mask, no_filter,
                     [&](const JoltBackend::RayHit &result) {
                         if (count >= maxHits) return false;
                         hits[count++] = {pack(result.handle), pack(result.point),
@@ -382,7 +382,7 @@ namespace {
     }
 
     int queryRayStream(void *ptr, DJVec3 from, DJVec3 to, float maxFraction,
-                       uint32_t group, uint32_t mask,
+                       uint32_t rayFlags, uint32_t group, uint32_t mask,
                        int (*filter)(void *, DJHandle), void *filterUser,
                        int (*onHit)(void *, const DJRayHit *), void *hitUser) {
         if (!ptr || !onHit) return DJ_INVALID;
@@ -397,7 +397,7 @@ namespace {
                 };
             }
             const int rc = w.backend.rayTestStream(
-                    vec(from), vec(to), maxFraction, group, mask, filterFn,
+                    vec(from), vec(to), maxFraction, rayFlags, group, mask, filterFn,
                     [&](const JoltBackend::RayHit &result) {
                         DJRayHit hit{pack(result.handle), pack(result.point),
                                      pack(result.normal), result.fraction};
@@ -427,6 +427,7 @@ namespace {
     }
 
     int queryBroadphaseRayStream(void *ptr, DJVec3 from, DJVec3 to,
+                                 DJVec3 sweepMin, DJVec3 sweepMax,
                                  int (*visitor)(void *, DJHandle), void *user) {
         if (!ptr || !visitor) return DJ_INVALID;
         auto &w = *static_cast<World *>(ptr);
@@ -434,7 +435,8 @@ namespace {
         if (w.backend.outputSealed()) return DJ_BUSY;
         try {
             const int rc = w.backend.broadphaseRayTestStream(
-                    vec(from), vec(to), [&](EntityHandle handle) {
+                    vec(from), vec(to), vec(sweepMin), vec(sweepMax),
+                    [&](EntityHandle handle) {
                         return visitor(user, pack(handle)) != 0;
                     });
             return rc == 0 ? DJ_OK : DJ_FAILED;

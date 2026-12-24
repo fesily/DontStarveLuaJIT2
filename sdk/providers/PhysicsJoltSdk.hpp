@@ -4,6 +4,12 @@
 #define NATIVE_SDK_FUNC
 #endif
 namespace PhysicsJoltSdk {
+    /* Neutral ray-query option bits, matching Bullet's RayResultCallback flags. */
+    enum RayFlags : unsigned int {
+        RAY_FILTER_BACKFACES = 1u << 0,
+        RAY_KEEP_UNFLIPPED_NORMAL = 1u << 1,
+    };
+
     enum class ShapeKind : unsigned int {
         Unknown = 0,
         Box,
@@ -95,10 +101,12 @@ namespace PhysicsJoltSdk {
          * evaluation through IPhysicsJolt::Query* while the plugin traverses the
          * backend. Return >= 0 when handled, or -1 to fall back to native Bullet. */
         virtual int RayQuery(void* world, const float from[3], const float to[3],
-                             float max_fraction, void* query_context) = 0;
+                             float max_fraction, unsigned int ray_flags,
+                             void* query_context) = 0;
         virtual int AabbQuery(void* world, const float min[3], const float max[3],
                               void* query_context) = 0;
         virtual int BroadphaseRayQuery(void* world, const float from[3], const float to[3],
+                                       const float sweep_min[3], const float sweep_max[3],
                                        void* query_context) = 0;
     protected:
         ~IPhysicsJoltCallbacks() = default;
@@ -136,7 +144,7 @@ namespace PhysicsJoltSdk {
         virtual bool QueryNeedsCollision(void* query_context, void* body) const = 0;
         virtual bool QueryDeliverRayHit(void* query_context, void* body,
                                         const float point[3], const float normal[3],
-                                        float fraction) = 0;
+                                        float fraction, float* io_clip_fraction) = 0;
         virtual bool QueryBroadphaseCandidate(void* query_context, void* body) = 0;
     protected:
         ~IPhysicsJolt() = default;

@@ -371,8 +371,8 @@ struct Bridge::Impl {
     unsigned int active_calls = 0;
     std::unordered_map<void*, std::shared_ptr<WorldEntry>> worlds;
 
-    static Impl*& active() {
-        static Impl* instance = nullptr;
+    static std::atomic<Impl*>& active() {
+        static std::atomic<Impl*> instance{nullptr};
         return instance;
     }
 
@@ -402,6 +402,14 @@ struct Bridge::Impl {
     struct CallScope {
         Impl* impl = nullptr;
         std::shared_ptr<WorldEntry> entry;
+        CallScope() = default;
+        CallScope(const CallScope&) = delete;
+        CallScope& operator=(const CallScope&) = delete;
+        CallScope(CallScope&& other) noexcept
+                : impl(other.impl), entry(std::move(other.entry)) {
+            other.impl = nullptr;
+        }
+        CallScope& operator=(CallScope&&) = delete;
         ~CallScope() { Release(); }
         void Release() {
             if (impl) {
@@ -419,10 +427,22 @@ struct Bridge::Impl {
         }
     };
 
-    void ReleaseCall(Impl* impl, const std::shared_ptr<WorldEntry>& entry) {
-        (void)this;
-        std::shared_ptr<WorldEntry> to_finalize;
+    enum class AcquireResult { Acquired, PendingDestroy, NotFound };
+
+    static void ReleaseLifecycle(Impl* impl) {
         bool do_uninstall = false;
+        {
+            std::lock_guard lock(impl->mutex);
+            if (impl->active_calls) --impl->active_calls;
+            if (impl->active_calls == 0 && impl->uninstall_requested && !impl->finalizing)
+                do_uninstall = true;
+        }
+        impl->cv.notify_all();
+        if (do_uninstall) CompleteUninstall(impl);
+    }
+
+    void ReleaseCall(Impl* impl, const std::shared_ptr<WorldEntry>& entry) {
+        std::shared_ptr<WorldEntry> to_finalize;
         {
             std::lock_guard lock(impl->mutex);
             if (entry) {
@@ -434,16 +454,13 @@ struct Bridge::Impl {
                     to_finalize = entry;
                 }
             }
-            if (impl->active_calls) --impl->active_calls;
-            if (impl->active_calls == 0 && impl->uninstall_requested && !impl->finalizing)
-                do_uninstall = true;
         }
-        if (to_finalize) FinalizeDestroyed(to_finalize);
-        if (do_uninstall) CompleteUninstall(impl);
-        (void)this;
+        // Keep this entered-call count until finalization has returned.
+        if (to_finalize) FinalizeDestroyed(impl, to_finalize);
+        ReleaseLifecycle(impl);
     }
 
-    static void FinalizeDestroyed(const std::shared_ptr<WorldEntry>& entry) {
+    static void FinalizeDestroyed(Impl* impl, const std::shared_ptr<WorldEntry>& entry) {
         if (!entry) return;
         void* world = entry->world;
         if (entry->original_vtable) {
@@ -468,7 +485,10 @@ struct Bridge::Impl {
         entry->original_dtor[1] = nullptr;
         entry->original_vtable = nullptr;
         entry->original_broadphase_vtable = nullptr;
+        const bool pushed = impl && !on_current_thread(impl);
+        if (pushed) t_call_impls.push_back(impl);
         if (original_dtor) original_dtor(world);
+        if (pushed) t_call_impls.pop_back();
     }
 
     void ActivateLocked(WorldEntry& entry) {
@@ -591,36 +611,37 @@ struct Bridge::Impl {
         return true;
     }
 
-    bool AcquireExistingCall(void* world, std::shared_ptr<WorldEntry>& out) {
-        if (!world) return false;
+    AcquireResult AcquireExistingCall(void* world, std::shared_ptr<WorldEntry>& out) {
+        if (!world) return AcquireResult::NotFound;
         std::lock_guard lock(mutex);
         auto it = worlds.find(world);
-        if (it == worlds.end() || it->second->destroy_requested) return false;
+        if (it == worlds.end()) return AcquireResult::NotFound;
+        if (it->second->destroy_requested) return AcquireResult::PendingDestroy;
         out = it->second;
         ++out->in_flight;
         ++active_calls;
-        return true;
+        return AcquireResult::Acquired;
     }
 
-    bool AcquireBroadphaseCall(void* broadphase, std::shared_ptr<WorldEntry>& out,
-                               void*& world) {
-        if (!broadphase) return false;
+    AcquireResult AcquireBroadphaseCall(void* broadphase, std::shared_ptr<WorldEntry>& out,
+                                        void*& world) {
+        if (!broadphase) return AcquireResult::NotFound;
         std::lock_guard lock(mutex);
         for (auto &item : worlds) {
-            if (item.second->broadphase == broadphase && !item.second->destroy_requested) {
-                out = item.second;
-                world = out->world;
-                ++out->in_flight;
-                ++active_calls;
-                return true;
-            }
+            if (item.second->broadphase != broadphase) continue;
+            if (item.second->destroy_requested) return AcquireResult::PendingDestroy;
+            out = item.second;
+            world = out->world;
+            ++out->in_flight;
+            ++active_calls;
+            return AcquireResult::Acquired;
         }
-        return false;
+        return AcquireResult::NotFound;
     }
 
     static int step_thunk(void* self, float time_step, int max_substeps,
                           float fixed_time_step) {
-        auto* impl = active();
+        Impl* impl = active().load(std::memory_order_acquire);
         if (!impl) return 0;
         // Any stepSimulation re-entry while another Jolt step owns this thread
         // is a bounded no-op; never delegate to native Bullet.
@@ -689,7 +710,7 @@ struct Bridge::Impl {
     static void world_deleting_dtor_thunk(void* self) { DestroyWorld(self, 1); }
 
     static void DestroyWorld(void* self, int which) {
-        auto* impl = active();
+        Impl* impl = active().load(std::memory_order_acquire);
         if (!impl) return;
         std::shared_ptr<WorldEntry> entry;
         PhysicsJoltSdk::IPhysicsJoltCallbacks* callback = nullptr;
@@ -709,21 +730,32 @@ struct Bridge::Impl {
                 impl->worlds.erase(it);
                 finalize_now = true;
             }
+            ++impl->active_calls;
         }
+        // Destroy callback and original destructor finalization both own an
+        // entered call until they have returned.
+        t_call_impls.push_back(impl);
         if (callback) callback->DestroyWorld(self);
-        if (finalize_now) FinalizeDestroyed(entry);
+        if (finalize_now) FinalizeDestroyed(impl, entry);
+        t_call_impls.pop_back();
+        ReleaseLifecycle(impl);
     }
 
     static void world_ray_test_thunk(void* self, const void* from, const void* to, void* cb) {
-        auto* impl = active();
+        Impl* impl = active().load(std::memory_order_acquire);
         if (!impl) return;
         std::shared_ptr<WorldEntry> entry;
-        if (!impl->AcquireExistingCall(self, entry)) {
-            // No bridge entry: get original from the live vtable and forward.
+        const AcquireResult acquired = impl->AcquireExistingCall(self, entry);
+        if (acquired == AcquireResult::PendingDestroy) return;
+        if (acquired == AcquireResult::NotFound) {
+            // No bridge entry: get original from the live vtable and forward,
+            // but never call a slot that still points at this thunk.
             auto** table = reinterpret_cast<void***>(self);
             if (table && *table) {
                 auto fn = reinterpret_cast<RayTestFn>((*table)[bullet::world_vtable::kRayTest]);
-                if (fn) fn(self, from, to, cb);
+                if (fn && reinterpret_cast<void*>(fn) !=
+                                  reinterpret_cast<void*>(&world_ray_test_thunk))
+                    fn(self, from, to, cb);
             }
             return;
         }
@@ -747,8 +779,12 @@ struct Bridge::Impl {
             float max_fraction = ray_cb->closest_hit_fraction;
             if (!std::isfinite(max_fraction)) max_fraction = 0.0f;
             max_fraction = std::clamp(max_fraction, 0.0f, 1.0f);
+            unsigned int ray_flags = 0;
+            if (ray_cb->flags & 1u) ray_flags |= PhysicsJoltSdk::RAY_FILTER_BACKFACES;
+            if (ray_cb->flags & 2u) ray_flags |= PhysicsJoltSdk::RAY_KEEP_UNFLIPPED_NORMAL;
             QueryContext qctx{self, ray_cb, nullptr};
-            const int delivered = callback->RayQuery(self, from_v, to_v, max_fraction, &qctx);
+            const int delivered = callback->RayQuery(self, from_v, to_v, max_fraction,
+                                                    ray_flags, &qctx);
             bool destroyed = false;
             {
                 std::lock_guard lock(impl->mutex);
@@ -768,11 +804,11 @@ struct Bridge::Impl {
     }
 
     static void broadphase_aabb_thunk(void* self, const void* min, const void* max, void* cb) {
-        auto* impl = active();
+        Impl* impl = active().load(std::memory_order_acquire);
         if (!impl) return;
         std::shared_ptr<WorldEntry> entry;
         void* world = nullptr;
-        if (!impl->AcquireBroadphaseCall(self, entry, world)) return;
+        if (impl->AcquireBroadphaseCall(self, entry, world) != AcquireResult::Acquired) return;
         t_call_impls.push_back(impl);
         CallScope scope = CallScope::Adopt(impl, entry);
         AabbTestFn original = nullptr;
@@ -810,19 +846,13 @@ struct Bridge::Impl {
         scope.Release();
     }
 
-    static bool zero_vec3(const void* p) {
-        if (!p) return true;
-        const auto* f = static_cast<const float*>(p);
-        return f[0] == 0.0f && f[1] == 0.0f && f[2] == 0.0f;
-    }
-
     static void broadphase_ray_thunk(void* self, const void* from, const void* to,
                                      void* cb, const void* aabb_min, const void* aabb_max) {
-        auto* impl = active();
+        Impl* impl = active().load(std::memory_order_acquire);
         if (!impl) return;
         std::shared_ptr<WorldEntry> entry;
         void* world = nullptr;
-        if (!impl->AcquireBroadphaseCall(self, entry, world)) return;
+        if (impl->AcquireBroadphaseCall(self, entry, world) != AcquireResult::Acquired) return;
         t_call_impls.push_back(impl);
         CallScope scope = CallScope::Adopt(impl, entry);
         BroadRayFn original = nullptr;
@@ -834,16 +864,21 @@ struct Bridge::Impl {
             callback = impl->callbacks;
             active_world = entry->taken_over && !entry->destroy_requested;
         }
-        const bool zero_margins = zero_vec3(aabb_min) && zero_vec3(aabb_max);
+        const float zero[3] = {0.0f, 0.0f, 0.0f};
+        const auto* lo = aabb_min ? static_cast<const float*>(aabb_min) : zero;
+        const auto* hi = aabb_max ? static_cast<const float*>(aabb_max) : zero;
+        float sweep_min[3] = {lo[0], lo[1], lo[2]};
+        float sweep_max[3] = {hi[0], hi[1], hi[2]};
         auto* cb_vtable = cb ? *reinterpret_cast<void***>(cb) : nullptr;
-        if (active_world && zero_margins && callback && world && from && to && cb &&
+        if (active_world && callback && world && from && to && cb &&
             cb_vtable && cb_vtable[2]) {
             const auto* f = static_cast<const float*>(from);
             const auto* t = static_cast<const float*>(to);
             float from_v[3] = {f[0], f[1], f[2]};
             float to_v[3] = {t[0], t[1], t[2]};
             QueryContext qctx{world, nullptr, cb};
-            const int handled = callback->BroadphaseRayQuery(world, from_v, to_v, &qctx);
+            const int handled = callback->BroadphaseRayQuery(world, from_v, to_v,
+                                                            sweep_min, sweep_max, &qctx);
             bool destroyed = false;
             {
                 std::lock_guard lock(impl->mutex);
@@ -856,8 +891,6 @@ struct Bridge::Impl {
             }
             if (!destroyed && original) original(self, from, to, cb, aabb_min, aabb_max);
         } else if (original) {
-            // Non-zero Bullet swept margins cannot be faithfully represented
-            // by the Jolt broadphase query, so fall back explicitly to native.
             original(self, from, to, cb, aabb_min, aabb_max);
         }
         t_call_impls.pop_back();
@@ -910,7 +943,9 @@ struct Bridge::Impl {
             std::lock_guard lock(impl->mutex);
             impl->original_step = nullptr;
             impl->finalizing = false;
-            if (active() == impl) active() = nullptr;
+            Impl* expected = impl;
+            if (active().load(std::memory_order_relaxed) == impl)
+                active().compare_exchange_strong(expected, nullptr);
             impl->cv.notify_all();
         }
     }
@@ -938,14 +973,16 @@ bool Bridge::Install(PhysicsJoltSdk::IPhysicsJoltCallbacks* callbacks) {
     }
     if (!impl_->interceptor) impl_->interceptor = gum_interceptor_obtain();
     if (!impl_->interceptor) return false;
-    Impl::active() = impl_.get();
+    Impl::active().store(impl_.get(), std::memory_order_release);
     impl_->callbacks = callbacks;
     gpointer original = nullptr;
-    const GumReplaceReturn replaced = gum_interceptor_replace(
+    // Fast replacement has no per-thread recursion bypass: a same-thread
+    // recursive call into the native anchor re-enters step_thunk.
+    const GumReplaceReturn replaced = gum_interceptor_replace_fast(
             impl_->interceptor, impl_->anchors.step_simulation,
             reinterpret_cast<gpointer>(&Impl::step_thunk), &original, nullptr);
     if (replaced != GUM_REPLACE_OK) {
-        Impl::active() = nullptr;
+        Impl::active().store(nullptr, std::memory_order_release);
         impl_->callbacks = nullptr;
         return false;
     }
@@ -1199,7 +1236,7 @@ void Bridge::WriteBodyMotion(void* body, const float position[3], const float ro
 void Bridge::SynchronizeMotionStates(void* world) {
     if (!world || !impl_) return;
     std::shared_ptr<Impl::WorldEntry> entry;
-    if (!impl_->AcquireExistingCall(world, entry)) return;
+    if (impl_->AcquireExistingCall(world, entry) != Impl::AcquireResult::Acquired) return;
     Impl::t_call_impls.push_back(impl_.get());
     Impl::CallScope scope = Impl::CallScope::Adopt(impl_.get(), entry);
     using SyncFn = void (*)(void*);
@@ -1236,7 +1273,7 @@ void Bridge::DispatchContact(void* world, void* body0, void* body1,
                              const float point[3], const float normal[3], float distance) {
     if (!impl_ || !world || !body0 || !body1 || !point || !normal) return;
     std::shared_ptr<Impl::WorldEntry> entry;
-    if (!impl_->AcquireExistingCall(world, entry)) return;
+    if (impl_->AcquireExistingCall(world, entry) != Impl::AcquireResult::Acquired) return;
     Impl::t_call_impls.push_back(impl_.get());
     Impl::CallScope scope = Impl::CallScope::Adopt(impl_.get(), entry);
     void** slot = impl_->contact_slot;
@@ -1281,7 +1318,8 @@ bool Bridge::QueryNeedsCollision(void* query_context, void* body) const {
 }
 
 bool Bridge::QueryDeliverRayHit(void* query_context, void* body,
-                                const float point[3], const float normal[3], float fraction) {
+                                const float point[3], const float normal[3],
+                                float fraction, float* io_clip_fraction) {
     auto* ctx = static_cast<QueryContext*>(query_context);
     if (!ctx || !ctx->ray_cb || !body || !point || !normal) return false;
     RayResultCallbackAbi* ray_cb = ctx->ray_cb;
@@ -1295,9 +1333,11 @@ bool Bridge::QueryDeliverRayHit(void* query_context, void* body,
     hit.normal[1] = normal[1];
     hit.normal[2] = normal[2];
     hit.fraction = fraction;
-    callback_add_ray_result(ray_cb, hit);
-    return ray_cb->closest_hit_fraction > 0.0f &&
-           ray_cb->closest_hit_fraction > fraction;
+    const float returned = callback_add_ray_result(ray_cb, hit);
+    float clipping = std::min(ray_cb->closest_hit_fraction, returned);
+    if (!std::isfinite(clipping) || clipping < 0.0f) clipping = 0.0f;
+    if (io_clip_fraction) *io_clip_fraction = std::min(*io_clip_fraction, clipping);
+    return clipping > fraction;
 }
 
 bool Bridge::QueryBroadphaseCandidate(void* query_context, void* body) {

@@ -148,6 +148,9 @@ def check_common(text: str, scenario: str) -> list[str]:
     elif scenario in ("disabled", "plugin_absent"):
         if "[physics_jolt] installed" in text or "world registered" in text or "[physics_jolt] status" in text:
             errors.append(f"Jolt plugin active while {scenario}")
+        if ("loaded module: sdk.physics_jolt" in text or
+                "loaded module: physics.jolt" in text):
+            errors.append(f"physics.jolt provider/plugin loaded while {scenario}")
     elif scenario in ("missing_backend", "missing_libjolt", "missing_provider"):
         if "[physics_jolt] installed" in text or "world registered" in text:
             errors.append(f"plugin installed despite {scenario}")

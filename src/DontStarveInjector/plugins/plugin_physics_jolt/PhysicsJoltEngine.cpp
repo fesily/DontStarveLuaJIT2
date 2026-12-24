@@ -12,6 +12,13 @@
 
 namespace physics_jolt_plugin {
 
+static_assert(static_cast<unsigned int>(PhysicsJoltSdk::RAY_FILTER_BACKFACES) ==
+                      static_cast<unsigned int>(DJ_RAY_FILTER_BACKFACES),
+              "neutral ray flag values must match the backend ABI");
+static_assert(static_cast<unsigned int>(PhysicsJoltSdk::RAY_KEEP_UNFLIPPED_NORMAL) ==
+                      static_cast<unsigned int>(DJ_RAY_KEEP_UNFLIPPED_NORMAL),
+              "neutral ray flag values must match the backend ABI");
+
 namespace {
 
 constexpr float kPositionEpsilonSq = 1.0e-8f;
@@ -136,16 +143,19 @@ bool Engine::Initialize(PhysicsJoltSdk::IPhysicsJolt* sdk, const DJApi* api) {
 }
 
 void Engine::Shutdown() {
-    {
-        std::unique_lock lock(mutex_);
-        if (!started_ && worlds_.empty() && !shutdown_requested_) return;
-        shutdown_requested_ = true;
-        if (active_calls_ > 0) {
-            if (OnCurrentThread(this)) return; // completed at outer call boundary
-            cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
-            return;
-        }
+    std::unique_lock lock(mutex_);
+    if (shutting_down_) {
+        cv_.wait(lock, [&] { return !shutting_down_; });
+        return;
     }
+    if (!started_ && worlds_.empty() && !shutdown_requested_) return;
+    shutdown_requested_ = true;
+    if (active_calls_ > 0) {
+        if (OnCurrentThread(this)) return; // completed at outer call boundary
+        cv_.wait(lock, [&] { return !shutdown_requested_ && !shutting_down_; });
+        return;
+    }
+    lock.unlock();
     FinalizeShutdown();
 }
 
@@ -939,7 +949,10 @@ std::shared_ptr<Engine::WorldState> Engine::EnsureWorldState(void* world) {
         ++stats_.failures;
         return nullptr;
     }
-    auto state = std::make_shared<WorldState>(std::move(tmp));
+    auto state = std::make_shared<WorldState>();
+    state->world = tmp.world;
+    state->capacity = tmp.capacity;
+    for (int i = 0; i < 3; ++i) state->gravity[i] = tmp.gravity[i];
     state->jolt = jolt;
     const unsigned int bodies = sdk_->WorldBodyCount(world);
     state->slots.resize(state->capacity + 1);
@@ -1016,13 +1029,8 @@ bool Engine::AcquireExistingCall(void* world, CallGuard& guard) {
 }
 
 void Engine::ReleaseCall(const std::shared_ptr<WorldState>& state) {
-    for (auto it = t_engine_call_impls.rbegin(); it != t_engine_call_impls.rend(); ++it) {
-        if (*it == this) {
-            t_engine_call_impls.erase(std::next(it).base());
-            break;
-        }
-    }
     std::shared_ptr<WorldState> to_destroy;
+    const DJApi* api = nullptr;
     bool do_shutdown = false;
     {
         std::lock_guard lock(mutex_);
@@ -1035,38 +1043,60 @@ void Engine::ReleaseCall(const std::shared_ptr<WorldState>& state) {
                 auto it = worlds_.find(state->world);
                 if (it != worlds_.end() && it->second == state) worlds_.erase(it);
                 to_destroy = state;
+                api = api_;
             }
         }
-        if (active_calls_) --active_calls_;
-        if (active_calls_ == 0 && shutdown_requested_ && !shutting_down_) do_shutdown = true;
+        if (!to_destroy) {
+            if (active_calls_) --active_calls_;
+            if (active_calls_ == 0 && shutdown_requested_ && !shutting_down_) do_shutdown = true;
+        }
     }
-    const DJApi* api = api_;
-    if (to_destroy) DestroyState(*to_destroy, api, to_destroy->destroy_pending);
-    if (do_shutdown) FinalizeShutdown();
+    // Keep the entered-call count until backend destruction has returned.
+    if (to_destroy) {
+        DestroyState(*to_destroy, api, to_destroy->destroy_pending);
+        {
+            std::lock_guard lock(mutex_);
+            if (active_calls_) --active_calls_;
+            if (active_calls_ == 0 && shutdown_requested_ && !shutting_down_) do_shutdown = true;
+        }
+    }
+    for (auto it = t_engine_call_impls.rbegin(); it != t_engine_call_impls.rend(); ++it) {
+        if (*it == this) {
+            t_engine_call_impls.erase(std::next(it).base());
+            break;
+        }
+    }
     cv_.notify_all();
+    if (do_shutdown) FinalizeShutdown();
 }
 
 void Engine::DestroyWorld(void* world) {
+    if (!world) return;
     std::shared_ptr<WorldState> state;
-    bool immediate = false;
     const DJApi* api = nullptr;
+    CallGuard guard;
     {
         std::lock_guard lock(mutex_);
         auto it = worlds_.find(world);
         if (it == worlds_.end()) return;
         state = it->second;
         if (!state || state->cleaned) return;
-        if (state->in_flight > 0) {
-            state->destroy_pending = true;
-            return;
-        }
         state->destroy_pending = true;
+        if (state->in_flight > 0) return;
         state->cleaned = true;
         worlds_.erase(it);
         api = api_;
-        immediate = true;
+        ++state->in_flight;
+        ++active_calls_;
+        guard.engine = this;
+        guard.state = state;
+        guard.active = true;
+        t_engine_call_impls.push_back(this);
     }
-    if (immediate && state) DestroyState(*state, api, true);
+    // Backend destruction stays inside an entered call; the guard releases the
+    // ownership count only after DestroyState has returned.
+    DestroyState(*state, api, true);
+    guard.Release();
 }
 
 int Engine::StepWorld(void* world, float time_step, int max_substeps,
@@ -1265,18 +1295,21 @@ int Engine::StepWorld(void* world, float time_step, int max_substeps,
 }
 
 int Engine::RayQuery(void* world, const float from[3], const float to[3],
-                     float max_fraction, void* query_context) {
+                     float max_fraction, unsigned int ray_flags, void* query_context) {
     CallGuard guard;
     if (!AcquireExistingCall(world, guard)) return -1;
     WorldState &state = *guard.state;
     if (!from || !to || !api_->ray_test_stream) return -1;
     ++state.ray_queries;
     ++stats_.ray_queries;
+    const float initial_clip = std::isfinite(max_fraction)
+            ? std::clamp(max_fraction, 0.0f, 1.0f) : 1.0f;
     struct Context {
         Engine* engine;
         WorldState* state;
         void* provider_query;
-    } context{this, &state, query_context};
+        float clip_fraction;
+    } context{this, &state, query_context, initial_clip};
     auto filter = [](void* user, DJHandle handle) -> int {
         auto* ctx = static_cast<Context*>(user);
         void* body = ctx->engine->BodyForHandle(*ctx->state, handle);
@@ -1290,21 +1323,24 @@ int Engine::RayQuery(void* world, const float from[3], const float to[3],
         if (!hit || ctx->state->destroy_pending || ctx->state->retire_pending ||
             ctx->engine->shutdown_requested_)
             return 0;
+        if (!(hit->fraction >= 0.0f && hit->fraction < ctx->clip_fraction)) return 0;
         void* body = ctx->engine->BodyForHandle(*ctx->state, hit->handle);
         if (!body) return 1;
         ctx->state->ray_hits++;
         ++ctx->engine->stats_.ray_hits;
         float point[3] = {hit->point.x, hit->point.y, hit->point.z};
         float normal[3] = {hit->normal.x, hit->normal.y, hit->normal.z};
+        float next_clip = ctx->clip_fraction;
         const bool keep = ctx->engine->sdk_->QueryDeliverRayHit(
-                ctx->provider_query, body, point, normal, hit->fraction);
+                ctx->provider_query, body, point, normal, hit->fraction, &next_clip);
+        ctx->clip_fraction = std::min(ctx->clip_fraction, next_clip);
         if (ctx->state->destroy_pending || ctx->state->retire_pending ||
             ctx->engine->shutdown_requested_)
             return 0;
-        return keep ? 1 : 0;
+        return keep && ctx->clip_fraction > hit->fraction ? 1 : 0;
     };
-    const int rc = api_->ray_test_stream(state.jolt, vec3(from), vec3(to), max_fraction,
-                                         0, 0, filter, &context, visitor, &context);
+    const int rc = api_->ray_test_stream(state.jolt, vec3(from), vec3(to), initial_clip,
+                                         ray_flags, 0, 0, filter, &context, visitor, &context);
     return rc == DJ_OK ? 0 : -1;
 }
 
@@ -1344,11 +1380,15 @@ int Engine::AabbQuery(void* world, const float min[3], const float max[3],
 }
 
 int Engine::BroadphaseRayQuery(void* world, const float from[3], const float to[3],
+                               const float sweep_min[3], const float sweep_max[3],
                                void* query_context) {
     CallGuard guard;
     if (!AcquireExistingCall(world, guard)) return -1;
     WorldState &state = *guard.state;
     if (!from || !to || !api_->broadphase_ray_test_stream) return -1;
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    const float* smin = sweep_min ? sweep_min : zero;
+    const float* smax = sweep_max ? sweep_max : zero;
     struct Context {
         Engine* engine;
         WorldState* state;
@@ -1366,7 +1406,7 @@ int Engine::BroadphaseRayQuery(void* world, const float from[3], const float to[
         return keep ? 1 : 0;
     };
     const int rc = api_->broadphase_ray_test_stream(state.jolt, vec3(from), vec3(to),
-                                                    visitor, &context);
+                                                    vec3(smin), vec3(smax), visitor, &context);
     return rc == DJ_OK ? 0 : -1;
 }
 

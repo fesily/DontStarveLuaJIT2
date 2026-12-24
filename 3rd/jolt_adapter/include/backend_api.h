@@ -7,8 +7,9 @@
 extern "C" {
 #endif
 
-enum { DJ_ABI_VERSION = 1 };
+enum { DJ_ABI_VERSION = 2 }; /* v2: DJBody/DJCommand kinematic+sensor fields, query flags/sweeps */
 enum { DJ_PLANE, DJ_SPHERE, DJ_CAPSULE, DJ_BOX, DJ_CYLINDER, DJ_BOAT_RIM, DJ_TERRAIN };
+enum { DJ_RAY_FILTER_BACKFACES = 1u << 0, DJ_RAY_KEEP_UNFLIPPED_NORMAL = 1u << 1 };
 enum { DJ_CREATE, DJ_DESTROY, DJ_TELEPORT, DJ_VELOCITY, DJ_DAMPING, DJ_FILTER,
        DJ_BIND_FIXED, DJ_UNBIND_FIXED, DJ_FORCE };
 enum { DJ_OK, DJ_INVALID, DJ_BUSY, DJ_FAILED };
@@ -116,12 +117,13 @@ typedef struct DJApi {
      * the call. Return DJ_OK when the traversal completed, or a negative/error
      * status to fall back to native Bullet. */
     int (*ray_test_stream)(void *, DJVec3 from, DJVec3 to, float max_fraction,
-                           uint32_t group, uint32_t mask,
+                           uint32_t ray_flags, uint32_t group, uint32_t mask,
                            int (*filter)(void *, DJHandle), void *filter_user,
                            int (*on_hit)(void *, const DJRayHit *), void *hit_user);
     int (*aabb_test_stream)(void *, DJVec3 min, DJVec3 max, uint32_t group, uint32_t mask,
                             int (*visitor)(void *, DJHandle), void *user);
     int (*broadphase_ray_test_stream)(void *, DJVec3 from, DJVec3 to,
+                                      DJVec3 sweep_min, DJVec3 sweep_max,
                                       int (*visitor)(void *, DJHandle), void *user);
 } DJApi;
 
