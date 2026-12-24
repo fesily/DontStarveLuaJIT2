@@ -22,14 +22,17 @@ struct EntitySnapshot {
     Vec3   pos;
     Vec3   vel;
     Vec3   extrapolated;
+    Vec3   saved_pos;
     double last_time = 0.0;
     float  half_rtt  = 0.0f;
     void*  entity    = nullptr;
     bool   valid     = false;
+    bool   has_saved = false;
 };
 
 static int             g_max_slots = 0;
 static EntitySnapshot* g_snapshots = nullptr;
+static int             g_apply_depth = 0;
 
 static double now_seconds() {
     using namespace std::chrono;
@@ -68,6 +71,7 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_init(int max_slots) {
     delete[] g_snapshots;
     g_max_slots = max_slots > 0 ? max_slots : 0;
     g_snapshots = g_max_slots > 0 ? new EntitySnapshot[g_max_slots]{} : nullptr;
+    g_apply_depth = 0;
 }
 
 DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_clear_slot(int slot) {
@@ -118,21 +122,30 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_update_snapshot(
 }
 
 DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_apply_all() {
-    if (!g_snapshots) return;
+    auto *api = sim_lagcomp();
+    if (!g_snapshots || !api) return;
+    ++g_apply_depth;
     for (int i = 0; i < g_max_slots; ++i) {
         auto& snap = g_snapshots[i];
         if (!snap.valid || !snap.entity) continue;
-        if (auto *api = sim_lagcomp())
-            api->WriteWorldPosXZ(snap.entity, snap.extrapolated.x, snap.extrapolated.z);
+        if (!snap.has_saved) {
+            api->ReadWorldPos(snap.entity, &snap.saved_pos.x, &snap.saved_pos.y, &snap.saved_pos.z);
+            snap.has_saved = true;
+        }
+        api->WriteWorldPosXZ(snap.entity, snap.extrapolated.x, snap.extrapolated.z);
     }
 }
 
 DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_lag_comp_restore_all() {
     if (!g_snapshots) return;
+    if (g_apply_depth > 0) --g_apply_depth;
+    if (g_apply_depth > 0) return;
+    auto *api = sim_lagcomp();
+    if (!api) return;
     for (int i = 0; i < g_max_slots; ++i) {
         auto& snap = g_snapshots[i];
-        if (!snap.valid || !snap.entity) continue;
-        if (auto *api = sim_lagcomp())
-            api->WriteWorldPos(snap.entity, snap.pos.x, snap.pos.y, snap.pos.z);
+        if (!snap.entity || !snap.has_saved) continue;
+        api->WriteWorldPos(snap.entity, snap.saved_pos.x, snap.saved_pos.y, snap.saved_pos.z);
+        snap.has_saved = false;
     }
 }
