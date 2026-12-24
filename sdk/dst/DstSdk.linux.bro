@@ -8,9 +8,9 @@ layout HWBuffer {
     usageType = 0x14;
 }
 layout cEntity {
-    worldPosX = 0x1f0;
-    worldPosY = 0x1f4;
-    worldPosZ = 0x1f8;
+    worldPosX = 0x1e8;
+    worldPosY = 0x1ec;
+    worldPosZ = 0x1f0;
 }
 layout EntityLuaProxy { entity = 0; }
 layout cNetworkComponent { vtablePtr = 0x20; }
@@ -32,4 +32,4 @@ bind cNetworkClientObject2::UpdateNetStats() = sig("41 56 41 55 41 54 55 53 48 8
 bind CoreVm::lua_module() = sig("81 FE F1 D8 FF FF 7D ?? 81 FE EF D8 FF FF 74 ?? 81 FE F0 D8 FF FF").map(LinuxFdeEntry);
 bind CoreVm::register_debug_getsize() = sig("48 8B 45 18 48 89 EF 48 8B 40 10 48 8B 70 20").map(LinuxFdeEntry);
 bind lua_setexecutionerror() = sig("F3 0F 1E FA 48 83 3D ?? ?? ?? ?? 00 74 02 C3 90 41 54 55 48 89 FD 53 48 85 FF 74 ?? 4C 8D 25 ?? ?? ?? ?? 4C 39 E7 74 ?? E8 ?? ?? ?? ?? 48 89 C3 48 3D FF 0F 00 00 76 ?? BB FF 0F 00 00 EB ?? 90 48 83 EB 01 74 ?? 0F B6 44 1D 00 83 E0 C0 3C 80 74 ?? B9 00 10 00 00 48 89 DA 48 89 EE 48 8D 3D ?? ?? ?? ?? E8 ?? ?? ?? ?? 41 C6 04 1C 00 5B 5D");
-bind AppVersion::GetBranch(void*) = sig("48 8D 05 ?? ?? ?? ?? C3").where(VerifyReleaseString).map(LinuxFdeEntry);
+bind AppVersion::GetBranch() = sig("48 8D 05 ?? ?? ?? ?? C3").where(VerifyReleaseString).map(LinuxFdeEntry);

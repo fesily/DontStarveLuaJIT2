@@ -70,11 +70,10 @@ using namespace ds::plugin;
 // Only Windows and Linux define core.vm.build_type. macOS has no such accessor,
 // so there the flag stays injector-side (modconfiguration_*_dev / modindex_dev).
 #if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
-using GetBuildTypeFn = const char *(*)(void *self);
+using GetBuildTypeFn = const char *(*)();
 GetBuildTypeFn original_get_build_type = nullptr;
 
-const char *forced_get_build_type(void *self) {
-    (void) self;
+const char *forced_get_build_type() {
     return "dev";
 }
 #endif

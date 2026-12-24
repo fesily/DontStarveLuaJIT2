@@ -8,9 +8,9 @@ layout HWBuffer {
     usageType = 0x14;
 }
 layout cEntity {
-    worldPosX = 0x1f0;
-    worldPosY = 0x1f4;
-    worldPosZ = 0x1f8;
+    worldPosX = 0x200;
+    worldPosY = 0x204;
+    worldPosZ = 0x208;
 }
 layout EntityLuaProxy { entity = 0; }
 layout cNetworkComponent { vtablePtr = 0x20; }
@@ -29,7 +29,7 @@ bind CoreVm::lua_module() = sig("41 B8 EE D8 FF FF 41 3B D0 74 64 81 FA EF D8 FF
 bind CoreVm::register_debug_getsize() = sig("4C 8B 5B 18 48 8B CB 49 8B").offset(-0x27);
 // Locate-only anchor for instruction decoding (see base file).
 bind lua_setexecutionerror() = sig("48 83 EC 28 48 83 3D ?? ?? ?? ?? 00 75 76 48 85 C9 48 8D 15 ?? ?? ?? ?? 48 89 5C 24 30 48 8D 1D ?? ?? ?? ?? 48 0F 45 D1 48 3B D3 74 4B 48 83 C9 FF 48 89 7C 24 20 33 C0 48 8B FA F2 AE 48 F7 D1 48 FF C9 48 8B F9 48 81 F9 00 10 00 00 72 15 BF FF 0F 00 00 0F B6 04 17 24 C0 3C 80 75 06 48 83 EF 01 75 F0 4C 8B C7 48 8B CB E8 ?? ?? ?? ?? C6 04 1F 00 48 8B 7C 24 20 48 89 1D ?? ?? ?? ?? 48 8B 5C 24 30 48 83 C4 28 C3").where(VerifyExecutionErrorStorage);
-bind AppVersion::GetBranch(void*) = sig("48 8B 05 ?? ?? ?? ?? C3").where(VerifyReleaseString);
+bind AppVersion::GetBranch() = sig("48 8B 05 ?? ?? ?? ?? C3").where(VerifyReleaseString);
 
 // Windows-only patch anchors (see base file).
 bind FpsRender::notebook_mode() = sig("F3 0F 11 89 D8 01 00 00").offset(-0x3E).where(VerifyNotebookMode);

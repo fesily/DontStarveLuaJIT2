@@ -135,6 +135,10 @@ foreach(_ds_cross IN ITEMS win imac)
         "${_ds_cross_out}/NativeModule.hpp")
     add_library("ds_native_sdk_${_ds_cross}_contract_check" OBJECT
         "${CMAKE_CURRENT_SOURCE_DIR}/plugin/cross_platform_contract_check.cpp")
+    string(TOUPPER "${_ds_cross}" _ds_cross_upper)
+    target_compile_definitions("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE
+        "DS_NATIVE_SDK_CONTRACT_${_ds_cross_upper}=1")
+    unset(_ds_cross_upper)
     target_compile_features("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE cxx_std_20)
     target_include_directories("ds_native_sdk_${_ds_cross}_contract_check" PRIVATE
         "${_ds_cross_out}"
@@ -288,8 +292,9 @@ add_dependencies(ds_native_sdk_ext_aux_consumer ds_native_sdk_test_contracts)
 ds_native_sdk_fixture_module(ds_native_sdk_sim_consumer sim_consumer
     "${DS_NS_FIXTURE_SRC}/sim_consumer.cpp")
 target_include_directories(ds_native_sdk_sim_consumer PRIVATE
-    "${CMAKE_BINARY_DIR}/generated/sdk-providers/SimLagCompSdk")
-add_dependencies(ds_native_sdk_sim_consumer ds_sdk_contract_SimLagCompSdk)
+    "${CMAKE_BINARY_DIR}/generated/sdk-providers/SimLagCompSdk"
+    "${DS_DST_SDK_OUTPUT}")
+add_dependencies(ds_native_sdk_sim_consumer DstSDK ds_sdk_contract_SimLagCompSdk)
 
 # --- Host test executable (base contract and alternate binding rules) --------
 function(ds_native_sdk_test_target target generated_dst_dir)

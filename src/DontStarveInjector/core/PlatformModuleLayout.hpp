@@ -46,6 +46,7 @@ struct PeImageInfo {
     std::uint32_t image_size = 0;
     std::uint32_t headers_size = 0;
     std::uint32_t entry_point = 0;
+    std::uint64_t image_base = 0;
     std::uint32_t section_table_offset = 0;
     std::uint16_t section_count = 0;
     std::uint32_t import_rva = 0;
@@ -165,8 +166,10 @@ inline bool parse_pe64_headers(const std::uint8_t *bytes, std::size_t size,
     const std::size_t opt = static_cast<std::size_t>(lfanew) + kNtOptionalOffset;
     std::uint32_t image_size = 0, headers_size = 0, entry_point = 0, directory_count = 0;
     std::uint16_t machine = 0;
+    std::uint64_t image_base = 0;
     if (!view.read_u16(file_header, machine) ||
         !view.read_u32(opt + 16, entry_point) ||
+        !view.read_u64(opt + 24, image_base) ||
         !view.read_u32(opt + 56, image_size) ||
         !view.read_u32(opt + 60, headers_size) ||
         !view.read_u32(opt + 108, directory_count)) {
@@ -214,6 +217,7 @@ inline bool parse_pe64_headers(const std::uint8_t *bytes, std::size_t size,
     out.optional_magic = optional_magic;
     out.optional_header_size = optional_size;
     out.image_size = image_size;
+    out.image_base = image_base;
     out.headers_size = headers_size;
     out.entry_point = entry_point;
     out.section_table_offset = static_cast<std::uint32_t>(optional_offset);
@@ -269,6 +273,55 @@ inline bool collect_pe64_ranges(const PeImageInfo &info, std::size_t image_size,
         if (sec.characteristics & 0x20000000u) executable.push_back(range); // IMAGE_SCN_MEM_EXECUTE
     }
     return true;
+}
+
+// Verifies an x86-64 build-type accessor candidate returning a string.
+// Supported return forms:
+//   48 8D 05 <disp32> C3  LEA rax, [rip+disp]  -> direct "release\0" string
+//   48 8B 05 <disp32> C3  MOV rax, [rip+disp]  -> pointer slot holding a VA
+// The MOV form reads the slot's 8-byte absolute pointer, rebases it through
+// `image_base` (the runtime address of bytes[0]) and requires both the slot and
+// the dereferenced string to lie inside mapped readable ranges.
+inline bool verify_release_string_candidate(
+    const std::uint8_t *bytes, std::size_t size, std::uint64_t image_base,
+    std::size_t candidate_offset,
+    const std::vector<std::pair<std::size_t, std::size_t>> &readable) {
+    constexpr std::size_t kInstructionSize = 7;
+    constexpr std::size_t kReleaseStringSize = 8; // "release\0"
+    if (!bytes || candidate_offset > size ||
+        candidate_offset > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()) ||
+        kInstructionSize > size - candidate_offset)
+        return false;
+    const auto *code = bytes + candidate_offset;
+    const bool is_lea = code[0] == 0x48 && code[1] == 0x8D && code[2] == 0x05;
+    const bool is_mov = code[0] == 0x48 && code[1] == 0x8B && code[2] == 0x05;
+    if (!is_lea && !is_mov) return false;
+    std::int32_t displacement = 0;
+    std::memcpy(&displacement, code + 3, sizeof(displacement));
+    const auto target = static_cast<std::int64_t>(candidate_offset) + kInstructionSize + displacement;
+    if (target < 0 || static_cast<std::uint64_t>(target) >= size) return false;
+    const auto target_offset = static_cast<std::size_t>(target);
+    const auto mapped = [&](std::size_t offset, std::size_t width) {
+        for (const auto &[begin, end] : readable)
+            if (offset >= begin && offset <= end && width <= end - offset) return true;
+        return false;
+    };
+    if (is_lea) {
+        if (target_offset > size || kReleaseStringSize > size - target_offset) return false;
+        if (!mapped(target_offset, kReleaseStringSize)) return false;
+        return std::memcmp(bytes + target_offset, "release", kReleaseStringSize) == 0;
+    }
+    if (target_offset > size || sizeof(std::uint64_t) > size - target_offset) return false;
+    if (!mapped(target_offset, sizeof(std::uint64_t))) return false;
+    std::uint64_t pointer_va = 0;
+    std::memcpy(&pointer_va, bytes + target_offset, sizeof(pointer_va));
+    if (pointer_va < image_base) return false;
+    const std::uint64_t rva = pointer_va - image_base;
+    if (rva > size) return false;
+    const auto string_offset = static_cast<std::size_t>(rva);
+    if (kReleaseStringSize > size - string_offset) return false;
+    if (!mapped(string_offset, kReleaseStringSize)) return false;
+    return std::memcmp(bytes + string_offset, "release", kReleaseStringSize) == 0;
 }
 
 struct PeImportRef {

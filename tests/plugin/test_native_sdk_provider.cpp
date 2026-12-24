@@ -149,6 +149,13 @@ int main(int argc, char **argv) {
             std::cerr << "provider not linked on demand\n";
             break;
         }
+        const auto sentinel_probe = reinterpret_cast<int (*)()>(
+            host.module_symbol("sim.consumer", "sim_consumer_sentinel_probe"));
+        if (!sentinel_probe || sentinel_probe() != 0) {
+            std::cerr << "consumer sentinel probe failed: "
+                      << (sentinel_probe ? sentinel_probe() : -99) << "\n";
+            break;
+        }
         const auto probe = reinterpret_cast<int (*)()>(
             host.module_symbol("sim.consumer", "sim_consumer_probe"));
         if (!probe || probe() != 0) {

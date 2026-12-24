@@ -19,12 +19,12 @@
 enum class eUsageType : unsigned int {
     STATIC_DRAW = 9,
     STREAM_DRAW = 10,
-    STATIC_COPY = 12,
+    DYNAMIC_DRAW = 12,
     STATIC_READ = 17,
     STREAM_READ = 18,
-    STREAM_COPY = 20,
-    DYNAMIC_READ = 33,
-    DYNAMIC_DRAW = 34,
+    DYNAMIC_READ = 20,
+    STATIC_COPY = 33,
+    STREAM_COPY = 34,
     DYNAMIC_COPY = 36
 }
 
@@ -68,7 +68,7 @@ namespace CoreVm {
 void lua_setexecutionerror();
 
 namespace AppVersion {
-    const char* GetBranch(void* self);
+    const char* GetBranch();
     const char* GetRevisionString();
 }
 

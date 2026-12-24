@@ -697,8 +697,8 @@ const char *resolve_dst_build_type_string() {
     const auto target = result.target();
     if (!target) return nullptr;
     const auto address = reinterpret_cast<uintptr_t>(range->base_address) + *target;
-    using GetBuildTypeFn = const char *(*)(void *);
-    return reinterpret_cast<GetBuildTypeFn>(address)(nullptr);
+    using GetBuildTypeFn = const char *(*)();
+    return reinterpret_cast<GetBuildTypeFn>(address)();
 }
 
 NativeModuleHost::NativeModuleHost() : impl_(std::make_unique<Impl>()) {}
@@ -1345,18 +1345,17 @@ bool build_native_image(const NativeGameImage &game, native_sdk::PluginFormat fo
         error = "game image has no readable/executable ranges";
         return false;
     }
-    image.callbacks.filters["VerifyReleaseString"] = [](native_sdk::Image img, native_sdk::Candidate candidate) -> bool {
-        if (candidate.current + 7 > img.size()) return false;
-        const auto *bytes = img.data() + candidate.current;
-        if (!((bytes[0] == 0x48 && bytes[1] == 0x8B && bytes[2] == 0x05) ||
-              (bytes[0] == 0x48 && bytes[1] == 0x8D && bytes[2] == 0x05))) return false;
-        std::int32_t displacement{};
-        std::memcpy(&displacement, bytes + 3, sizeof(displacement));
-        const auto target = static_cast<std::int64_t>(candidate.current) + 7 + displacement;
-        if (target < 0 || static_cast<std::size_t>(target) >= img.size()) return false;
-        const auto offset = static_cast<std::size_t>(target);
-        return sizeof("release") - 1 <= img.size() - offset &&
-               std::memcmp(img.data() + offset, "release", sizeof("release") - 1) == 0;
+    const auto image_base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(game.base));
+    std::vector<std::pair<std::size_t, std::size_t>> release_readable;
+    release_readable.reserve(image.readable.size());
+    for (const auto &range : image.readable)
+        release_readable.emplace_back(static_cast<std::size_t>(range.begin),
+                                      static_cast<std::size_t>(range.end));
+    image.callbacks.filters["VerifyReleaseString"] =
+        [image_base, release_readable](native_sdk::Image img, native_sdk::Candidate candidate) -> bool {
+        return ds::platform::verify_release_string_candidate(
+            img.data(), img.size(), image_base, static_cast<std::size_t>(candidate.current),
+            release_readable);
     };
     image.callbacks.filters["FilteredLowest"] = image.callbacks.filters["VerifyReleaseString"];
     image.callbacks.filters["VerifyExecutionErrorStorage"] = [](native_sdk::Image, native_sdk::Candidate) { return true; };
@@ -1838,8 +1837,8 @@ const char *resolve_dst_build_type_string() {
     const auto target = result.target();
     if (!target) return nullptr;
     const auto address = reinterpret_cast<uintptr_t>(game.base) + *target;
-    using GetBuildTypeFn = const char *(*)(void *);
-    return reinterpret_cast<GetBuildTypeFn>(address)(nullptr);
+    using GetBuildTypeFn = const char *(*)();
+    return reinterpret_cast<GetBuildTypeFn>(address)();
 }
 
 NativeModuleHost::NativeModuleHost() : impl_(std::make_unique<Impl>()) {}

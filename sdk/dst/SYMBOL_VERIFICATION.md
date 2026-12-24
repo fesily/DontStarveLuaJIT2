@@ -265,7 +265,8 @@
 
 ## 8. 按实际消费点分平台 A/B 分类与原型/布局核验摘要
 
-- 依据：P1 只读审计（按实际消费点分平台分类，证据取自当前 Windows 客户端 PE `TimeDateStamp 0x6b29dc29`、当前 Linux r768999 专用服/客户端 ELF、旧 macOS x64/i386 与 Android 2.3.1 交叉样本）。本轮仅补充注释，**未改任何函数签名、枚举值、结构体布局、锚点或业务行为**。
+- 依据：P1 只读审计（按实际消费点分平台分类，证据取自当前 Windows 客户端 PE `TimeDateStamp 0x6b29dc29`、当前 Linux r768999 专用服/客户端 ELF、旧 macOS x64/i386 与 Android 2.3.1 交叉样本）。P1 轮仅补充注释；**P2b 轮已按用户批准（`msg_8d843c371bbd`）实施 §8.3.1 的 4 项修正**，其余项维持原状/暂缓（见 §8.3.2）。
+- **SDK 契约 ABI 变化**：`AppVersion::GetBranch` 签名、`eUsageType` 枚举值、`cEntity` 字段偏移（Windows/Linux）均属公开生成头文件契约；所有依赖 `DstSdk.hpp`/`DstSdkDigest.hpp` 的插件、provider 与宿主**必须重编**，旧二进制不能与新 `DstSdkDigest` 混用。
 - 分类口径：
   - **A（纯 Hook/定位/取址锚点）**：仓库代码只取地址做 `Interceptor::attach`/`replace`（不回调原函数）、指令/字节解码、偏移基准、立即数补丁或非空检查；**从不调用原函数**，占位原型不可用于直接调用。
   - **B（实际调用或真实布局/枚举依赖）**：直接调用、经函数指针或 Hook 原函数 trampoline 回调调用；或真实读写、`offsetof`/`sizeof`、枚举语义依赖。
@@ -303,16 +304,25 @@
 | `cNetworkComponent::vtablePtr` | 三平台契约 / Win 运行期 | 偏移 0x20 一致 | 实为 +0x20 次级 Replica3/cNetworkReplica 子对象 vptr，非主 vtable |
 | `RakNet::Replica3::networkID` | 三平台契约 / Win 运行期 | 偏移 8 一致 | 实际归属基类 `RakNet::NetworkIDObject`，扁平布局保留 |
 | `EntityLuaProxy::entity` | 三平台契约 / Win+Linux 运行期 | 偏移 0 一致 | 完整真实类型另含 +8/+0x10/+0x14 字段，SDK 仅建模 `entity@0` |
-| 其余 B 项（`AppVersion::GetBranch`/`GetRevisionString`、`ReliabilityLayer`/`HWBuffer` 析构、`Batcher::Flush`、`HWBuffer` 字段布局、`RakNet::BitStream` 布局、`eUsageType`） | Linux / Windows / macOS | 原型/布局/调用方式已在 P1 核验（其中 `eUsageType` 4 项错位、`GetBranch` 签名与 Windows 过滤器见 8.3） | 本轮不改 |
+| 其余 B 项（`AppVersion::GetRevisionString`、`ReliabilityLayer`/`HWBuffer` 析构、`Batcher::Flush`、`HWBuffer` 字段布局、`RakNet::BitStream` 布局） | Linux / Windows / macOS | 原型/布局/调用方式已在 P1 核验 | 保持未改；`AppVersion::GetBranch` 签名、`eUsageType` 枚举值与 `cEntity` 偏移已按批准在 §8.3.1 实施；macOS `GetRevisionString` 仍见 §8.3.2 |
 
-### 8.3 待裁决 / 剩余风险（来自 P1 §5.2-C，本轮未改）
+### 8.3 已实施修正与剩余风险（来自 P1 §5.2-C）
 
-1. **`HWBuffer::Init` 返回类型 `void` → `bool`**：当前 Win/Mac/Android 三样本均证 `glGetError()==0` 语义，SDK 与 hook 现为 `void`；涉及 Hook 策略与公开 ABI，待父会话裁决。
-2. **`cEntity::worldPosX/Y/Z` 平台布局失配**：当前 Windows 实测 `0x200/0x204/0x208`、Linux r768999 实测 `0x1e8/0x1ec/0x1f0`，三平台 `.bro` 现均为 `0x1f0/0x1f4/0x1f8`；macOS 当前目标缺失不能猜；`plugin_sim_lagcomp` 在 Windows 会读写错位，待裁决。
-3. **Windows `AppVersion::GetBranch` 解析过滤器**：`VerifyReleaseString` 对 `48 8B 05` 指针槽直接比较槽字节，拒绝当前 8 个候选，`resolve_dst_build_type_string()` 返回 `nullptr`；修法待裁决（同时涉及 `GetBranch(void* self)` → `GetBranch()` 签名校正与契约 digest）。
-4. **macOS `GetRevisionString` 解析风险**：`imac.bro` 模式在旧 x64 样本有 105 个候选，`VerifyMacosVersion` 恒真，且当前无 macOS 目标可重验。
-5. **`CoreVm::lua_module` imac 绑定 0 命中**：旧 macOS x64 样本原始扫描 0 命中，需新锚点或自定义名/行为决策。
-6. **`CoreVm::register_debug_getsize` 跨平台同名不同真实符号**：Linux/Win 为 `luaopen_getsize`，旧 mac 为 `debug_getsize`；是否拆平台名或修 imac 绑定待裁决。
-7. **`NetworkComponentReplica3` 命名与同址锚点**：类不存在、ctor/dtor 同绑 `cNetworkComponent` ctor 内探针指令；改锚点/类名/析构绑定会改变 vtable 解析，待裁决。
-8. **`eUsageType` 4 项枚举名错位**（12/20/33/34 对应 `DYNAMIC_DRAW`/`DYNAMIC_READ`/`STATIC_COPY`/`STREAM_COPY`）：仓库仅消费 `STREAM_DRAW=10`，无行为变化，但属公开 `.bro` 常量语义修正，需随契约摘要更新/父会话确认。
-9. **`RPC4::Signal` / `SendBitStream` 类型精确化与字段归属建模**：当前行为已兼容（Signal A 仅注释、SendBitStream B 已一致）；改真实类型名或改基类/嵌套结构会改变公开契约 ABI，待裁决；字段归属本轮仅注释。
+#### 8.3.1 已按用户批准（`msg_8d843c371bbd`）实施（P2b）
+
+| # | 项 | 实施内容 | 验证 / ABI 影响 |
+|---:|---|---|---|
+| 1 | `AppVersion::GetBranch` 签名 | `GetBranch(void* self)` → `GetBranch()`；同步 `DstSdk.bro`、`DstSdk.linux.bro`、`DstSdk.win.bro`、`NativeModuleHost.cpp`、`plugin_core_vm.cpp`、`base_consumer.cpp`、`DstSdk.alt.linux.bro`；调用点改为无参函数指针调用 | SDK 契约 ABI 变化；依赖方必须重编 |
+| 2 | Windows `VerifyReleaseString` 指针槽 | 新增 `ds::platform::verify_release_string_candidate`（`PlatformModuleLayout.hpp`）：`48 8D 05` 校验直接 RIP 相对 `"release\0"`；`48 8B 05` 先校验槽在可读范围，再解引用槽内绝对指针（按 `image_base` 反算 RVA）并校验字符串在可读范围且等于 `"release\0"`；越界/非可读一律拒绝；Linux 仍为 `48 8D 05` 直指 | `test_native_platform_layout.cpp` 覆盖 LEA 直指、MOV 指针槽、`"dev"`/`"768999"` 反例与越界槽；Windows 8 个候选应筛出 `0x140199d00` |
+| 3 | `eUsageType` 4 项枚举名错位 | 修正为 `DYNAMIC_DRAW=12`、`DYNAMIC_READ=20`、`STATIC_COPY=33`、`STREAM_COPY=34`（`STATIC_DRAW=9`/`STREAM_DRAW=10`/`STATIC_READ=17`/`STREAM_READ=18`/`DYNAMIC_COPY=36` 不变） | 公开枚举值 ABI 变化；仓库当前仅消费 `STREAM_DRAW=10`，无行为变化；依赖方必须重编 |
+| 4 | `cEntity::worldPosX/Y/Z` 平台偏移 | Windows 改为 `0x200/0x204/0x208`，Linux 改为 `0x1e8/0x1ec/0x1f0`；macOS 保持 `0x1f0/0x1f4/0x1f8` 并加不猜测注释 | 结构体布局 ABI 变化；`plugin_sim_lagcomp` 及依赖方必须随新 `DstSdk.hpp` 重编；Linux 哨兵测试断言精确读写 `0x1e8/0x1ec/0x1f0` 且相邻 `0x1e4`/`0x1f4` 哨兵字节完全不变 |
+
+#### 8.3.2 仍暂缓 / 未核实项（原因与剩余风险）
+
+1. **`HWBuffer::Init` 返回类型 `void` → `bool`（暂缓）**：当前 Win/Mac/Android 三样本均证 `glGetError()==0` 语义，但 SDK 与 hook 现为 `void`，改动涉及 Hook 策略（trampoline/返回值传递）与公开 ABI，超出本次批准范围；剩余风险是若后续按 `bool` 语义接入返回值判断会误判，接入前须重新裁决并重编依赖。
+2. **macOS `GetRevisionString` 解析风险（暂缓）**：`imac.bro` 模式在旧 x64 样本有 105 个候选，`VerifyMacosVersion` 恒真，且当前无 macOS 目标可重验；绑定未改动，剩余风险是 macOS 上可能解析到错误函数，需有新样本后补强过滤器。
+3. **macOS `cEntity` 偏移未核实（暂缓）**：当前 macOS 目标缺失，`imac.bro` 保持 `0x1f0/0x1f4/0x1f8` 并标注不猜测；剩余风险是若真实布局与旧样本不同，macOS `plugin_sim_lagcomp` 仍可能读写错位，待有符号目标重验。
+4. **`CoreVm::lua_module` imac 绑定 0 命中（暂缓）**：旧 macOS x64 样本原始扫描 0 命中，需新锚点或自定义名/行为决策；保持现状，剩余风险是 macOS `lua_module` 锚点无法解析。
+5. **`CoreVm::register_debug_getsize` 跨平台同名不同真实符号（暂缓）**：Linux/Win 为 `luaopen_getsize`，旧 mac 为 `debug_getsize`；是否拆平台名或修 imac 绑定待裁决；当前仅注释说明。
+6. **`NetworkComponentReplica3` 命名与同址锚点（暂缓）**：类不存在、ctor/dtor 同绑 `cNetworkComponent` ctor 内探针指令；改锚点/类名/析构绑定会改变 vtable 解析，待裁决。
+7. **`RPC4::Signal` / `SendBitStream` 类型精确化与字段归属建模（暂缓）**：当前行为已兼容（Signal A 仅注释、SendBitStream B 已一致）；改真实类型名或改基类/嵌套结构会改变公开契约 ABI，待裁决；字段归属仅注释。

@@ -7,6 +7,8 @@ layout HWBuffer {
     glBufferID = 0x10;
     usageType = 0x14;
 }
+// macOS target unavailable for re-verification: worldPos offsets remain
+// unverified/unchanged (0x1f0/0x1f4/0x1f8); do not guess.
 layout cEntity {
     worldPosX = 0x1f0;
     worldPosY = 0x1f4;

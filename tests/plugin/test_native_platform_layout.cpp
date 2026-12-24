@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -186,6 +187,95 @@ bool test_pe_valid_and_rejects() {
     return true;
 }
 
+bool test_verify_release_string() {
+    constexpr std::uint64_t kImageBase = 0x140000000ULL;
+    PeBuilder pe;
+    put64(pe.bytes, pe.opt + 24, kImageBase); // nonzero PE ImageBase
+    pe.section(0, ".text", 0x700, 0x1000, 0x700, 0x400, 0x60000020);
+    pe.section(1, ".rdata", 0x200, 0x2000, 0x200, 0xB00, 0x40000040);
+    PeImageInfo info;
+    std::string error;
+    if (!expect(parse_pe64_headers(pe.bytes.data(), pe.bytes.size(), info, error) &&
+                    info.image_base == kImageBase,
+                "synthetic PE64 with nonzero ImageBase parses")) {
+        std::cerr << "  error=" << error << "\n";
+        return false;
+    }
+    std::vector<std::pair<std::size_t, std::size_t>> readable, executable;
+    if (!expect(collect_pe64_ranges(info, 0x10000, readable, executable, error),
+                "synthetic PE64 ranges for release-string filter")) {
+        std::cerr << "  error=" << error << "\n";
+        return false;
+    }
+
+    // Mapped image bytes are RVA-indexed, matching NativeImage in the host.
+    std::vector<std::uint8_t> image(0x10000, 0);
+    const auto emit_access = [&](std::size_t offset, std::uint8_t opcode, std::int32_t disp) {
+        image[offset] = 0x48;
+        image[offset + 1] = opcode;
+        image[offset + 2] = 0x05;
+        std::memcpy(image.data() + offset + 3, &disp, sizeof(disp));
+        image[offset + 7] = 0xC3;
+    };
+    const auto verify = [&](std::size_t offset) {
+        return verify_release_string_candidate(image.data(), image.size(), kImageBase, offset,
+                                               readable);
+    };
+    const auto write_string = [&](std::size_t offset, const char *text) {
+        std::memcpy(image.data() + offset, text, std::strlen(text) + 1);
+    };
+
+    // (a) 48 8D 05 LEA directly references the "release" string.
+    constexpr std::size_t kLeaOffset = 0x1010;
+    constexpr std::size_t kLeaTarget = 0x2100;
+    emit_access(kLeaOffset, 0x8D, static_cast<std::int32_t>(kLeaTarget - (kLeaOffset + 7)));
+    write_string(kLeaTarget, "release");
+    if (!expect(verify(kLeaOffset), "48 8D 05 direct release string accepted")) return false;
+    write_string(kLeaTarget, "dev");
+    if (!expect(!verify(kLeaOffset), "48 8D 05 non-release string rejected")) return false;
+    write_string(kLeaTarget, "release");
+
+    // (b) 48 8B 05 MOV reads the address from an absolute pointer slot.
+    constexpr std::size_t kMovOffset = 0x1030;
+    constexpr std::size_t kSlotOffset = 0x21F0;
+    constexpr std::size_t kReleaseOffset = 0x2120;
+    emit_access(kMovOffset, 0x8B, static_cast<std::int32_t>(kSlotOffset - (kMovOffset + 7)));
+    put64(image, kSlotOffset, kImageBase + kReleaseOffset);
+    write_string(kReleaseOffset, "release");
+    if (!expect(verify(kMovOffset), "48 8B 05 pointer slot to release string accepted")) {
+        return false;
+    }
+
+    // (c) Pointer slots to other build strings ("dev"/"768999") are rejected.
+    constexpr std::size_t kDevOffset = 0x2140;
+    constexpr std::size_t kRevisionOffset = 0x2160;
+    write_string(kDevOffset, "dev");
+    write_string(kRevisionOffset, "768999");
+    put64(image, kSlotOffset, kImageBase + kDevOffset);
+    if (!expect(!verify(kMovOffset), "48 8B 05 pointer slot to dev rejected")) return false;
+    put64(image, kSlotOffset, kImageBase + kRevisionOffset);
+    if (!expect(!verify(kMovOffset), "48 8B 05 pointer slot to 768999 rejected")) return false;
+
+    // (d) Out-of-bounds slot/pointer targets are rejected.
+    put64(image, kSlotOffset, kImageBase + image.size() + 0x100);
+    if (!expect(!verify(kMovOffset), "pointer slot target beyond image rejected")) return false;
+    put64(image, kSlotOffset, kImageBase - 1);
+    if (!expect(!verify(kMovOffset), "pointer slot target below image base rejected")) return false;
+
+    constexpr std::size_t kUnmappedSlotOffset = 0x1050;
+    emit_access(kUnmappedSlotOffset, 0x8B,
+                static_cast<std::int32_t>(0x1FF0 - (kUnmappedSlotOffset + 7)));
+    if (!expect(!verify(kUnmappedSlotOffset), "pointer slot outside readable ranges rejected")) {
+        return false;
+    }
+    constexpr std::size_t kOverflowSlotOffset = 0x1070;
+    emit_access(kOverflowSlotOffset, 0x8B, std::numeric_limits<std::int32_t>::max());
+    if (!expect(!verify(kOverflowSlotOffset), "pointer slot instruction outside image rejected")) {
+        return false;
+    }
+    return true;
+}
+
 bool test_macho_helpers() {
     std::uint64_t offset = 0;
     if (!expect(macho_vmaddr_to_span_offset(0x100001000ULL, 0x100000000ULL, 0x200, 0x5000, offset) &&
@@ -227,6 +317,7 @@ bool test_macho_helpers() {
 
 int main() {
     if (!test_pe_valid_and_rejects()) return 1;
+    if (!test_verify_release_string()) return 1;
     if (!test_macho_helpers()) return 1;
     std::cout << "platform layout helpers ok\n";
     return 0;

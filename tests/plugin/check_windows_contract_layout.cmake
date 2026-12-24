@@ -60,7 +60,7 @@ foreach(required
     "static NATIVE_SDK_FUNC void InitializeVariables();"
     "static NATIVE_SDK_FUNC void SendBitStream(void*, void*, void*, void*, void*, unsigned long long);"
     "static NATIVE_SDK_FUNC void UpdateNetStats();"
-    "NATIVE_SDK_FUNC char const* GetBranch(void*);"
+    "NATIVE_SDK_FUNC char const* GetBranch();"
     "NATIVE_SDK_FUNC char const* GetRevisionString();"
     "NATIVE_SDK_FUNC void lua_setexecutionerror();"
     "NATIVE_SDK_FUNC void lua_module();"
@@ -74,6 +74,34 @@ foreach(required
     string(FIND "${dst_win_header}" "${required}" found)
     if(found EQUAL -1)
         message(FATAL_ERROR "Windows DstSdk.hpp lacks NATIVE_SDK_FUNC declaration: ${required}")
+    endif()
+endforeach()
+
+# eUsageType enumerator values must match the verified game enum mapping.
+foreach(required IN ITEMS
+    "STATIC_DRAW = 9,"
+    "STREAM_DRAW = 10,"
+    "DYNAMIC_DRAW = 12,"
+    "STATIC_READ = 17,"
+    "STREAM_READ = 18,"
+    "DYNAMIC_READ = 20,"
+    "STATIC_COPY = 33,"
+    "STREAM_COPY = 34,"
+    "DYNAMIC_COPY = 36,")
+    string(FIND "${dst_win_header}" "${required}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Windows DstSdk.hpp has wrong eUsageType enumerator: ${required}")
+    endif()
+endforeach()
+
+# cEntity world position offsets are 0x200/0x204/0x208 on Windows.
+foreach(required IN ITEMS
+    "static_assert(offsetof(cEntity, worldPosX) == 512);"
+    "static_assert(offsetof(cEntity, worldPosY) == 516);"
+    "static_assert(offsetof(cEntity, worldPosZ) == 520);")
+    string(FIND "${dst_win_header}" "${required}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Windows DstSdk.hpp has wrong cEntity offset: ${required}")
     endif()
 endforeach()
 
