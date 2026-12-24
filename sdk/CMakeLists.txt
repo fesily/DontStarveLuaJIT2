@@ -167,11 +167,13 @@ ds_sdk_provider_contract(SimLagCompSdk "${_ds_provider_headers_root}/SimLagCompS
     DS_SIM_LAG_COMP_SDK_DIGEST SimLagCompSdkDigest.hpp)
 ds_sdk_provider_contract(NetworkSimSdk "${_ds_provider_headers_root}/NetworkSimSdk.hpp"
     DS_NETWORK_SIM_SDK_DIGEST NetworkSimSdkDigest.hpp)
+ds_sdk_provider_contract(PhysicsJoltSdk "${_ds_provider_headers_root}/PhysicsJoltSdk.hpp"
+    DS_PHYSICS_JOLT_SDK_DIGEST PhysicsJoltSdkDigest.hpp)
 
 get_property(_ds_all_provider_contract_targets GLOBAL PROPERTY DS_PROVIDER_CONTRACT_TARGETS)
 add_custom_target(ds_sdk_provider_contracts ALL DEPENDS ${_ds_all_provider_contract_targets})
 add_dependencies(ds_native_sdk_product ds_sdk_provider_contracts)
-foreach(_name IN ITEMS NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk)
+foreach(_name IN ITEMS NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk PhysicsJoltSdk)
     get_property(_dir GLOBAL PROPERTY "DS_PROVIDER_CONTRACT_DIR_${_name}")
     target_include_directories(ds_native_sdk_product INTERFACE "${_dir}")
 endforeach()
@@ -205,7 +207,7 @@ if(WIN32)
     set(DS_SDK_WINDOWS_STUB_DIR "${_ds_win_contract_dir}" CACHE INTERNAL "")
     set(_ds_win_contracts
         DstSDK InjectorHost
-        NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk)
+        NetworkStatsSdk CoreVmSdk FpsRenderSdk NetworkRpcSdk NetworkTickSdk SimLagCompSdk NetworkSimSdk PhysicsJoltSdk)
     set(_ds_win_artifact_outputs)
     set(_ds_win_stub_targets)
     set(_ds_win_stub_files)
@@ -405,3 +407,16 @@ ds_sdk_provider_module(sdk_sim_lagcomp sdk_sim_lagcomp SimLagCompSdk
 
 ds_sdk_provider_module(sdk_network_sim sdk_network_sim NetworkSimSdk
     providers/network_sim/provider.cpp)
+
+# Linux x86_64 Bullet 2.82 -> Jolt bridge provider. The DstSDK Bullet anchors
+# are Linux-only; the provider contract itself is generated on every platform
+# for cross-platform contract checks.
+if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    ds_sdk_provider_module(sdk_physics_jolt sdk_physics_jolt PhysicsJoltSdk
+        providers/physics_jolt/provider.cpp
+        providers/physics_jolt/Bridge.cpp)
+    target_include_directories(sdk_physics_jolt PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
+        "${FRIDA_GUM_INCLUDE_DIR}")
+    target_link_libraries(sdk_physics_jolt PRIVATE function_relocation Frida::Gum)
+endif()

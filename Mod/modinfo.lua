@@ -382,6 +382,17 @@ configuration_options = {
         disabled_value = false,
         host_gate = true,
     },
+    AddSection("Physics Jolt (Preview)"),
+    {
+        name = "EnablePhysicsJolt",
+        label = translate({ en = "Physics backend: Jolt (Preview)", zh = "物理后端：Jolt（预览）" }),
+        hover = translate({ en = "Replace Bullet 2.82 stepping with Jolt 5.7 for supported worlds (Linux x86_64 only; falls back to Bullet when unsupported).", zh = "对支持的世界用 Jolt 5.7 替换 Bullet 2.82 步进（仅 Linux x86_64；不支持时回退 Bullet）。" }),
+        options = toggle,
+        default = false,
+        disabled_value = false,
+        require_restart = true,
+        host_gate = true,
+    },
     -- END GENERATED PLUGIN OPTIONS
 }
 --restart_required = true

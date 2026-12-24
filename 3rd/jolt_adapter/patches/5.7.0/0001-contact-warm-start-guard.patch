@@ -1,0 +1,40 @@
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 7bc0140..fc5d853 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: MIT
+ 
+ #include <Jolt/Jolt.h>
++#include "warm_clear.hpp"
+ 
+ #include <Jolt/Physics/Constraints/ContactConstraintManager.h>
+ #include <Jolt/Physics/Constraints/CalculateSolverSteps.h>
+@@ -1614,6 +1615,18 @@ void ContactConstraintManager::sWarmStartConstraint(ContactConstraintBase &ioCon
+ 	Vec3 ws_normal = constraint.GetWorldSpaceNormal();
+ 
+ 	// Warm starting: Apply impulse from last frame
++	// Normals are per point. Shared friction uses the smallest retained ratio.
++	const float inv_a = Type1 == EMotionType::Dynamic ? constraint.mInvMass1 : 0.0f;
++	const float inv_b = Type2 == EMotionType::Dynamic ? constraint.mInvMass2 : 0.0f;
++	const float original_ratio = inWarmStartImpulseRatio;
++	float point_ratios[MaxContactPoints];
++	for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
++	{
++		const float history = constraint.mContactPoints[i].mNonPenetrationConstraint.GetTotalLambda();
++		point_ratios[i] = dj_clear100(dj_contact_risk(history, original_ratio, inv_a, inv_b), original_ratio);
++		inWarmStartImpulseRatio = std::min(inWarmStartImpulseRatio, point_ratios[i]);
++	}
++
+ 	if (constraint.mFrictionConstraint1.IsActive() && constraint.mFrictionConstraint1.WarmStart(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, t1, inWarmStartImpulseRatio))
+ 		any_impulse_applied = true;
+ 	if (constraint.mFrictionConstraint2.IsActive() && constraint.mFrictionConstraint2.WarmStart(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, t2, inWarmStartImpulseRatio))
+@@ -1624,7 +1637,7 @@ void ContactConstraintManager::sWarmStartConstraint(ContactConstraintBase &ioCon
+ 	for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
+ 	{
+ 		WorldContactPoint<Type1, Type2> &wcp = constraint.mContactPoints[i];
+-		if (wcp.mNonPenetrationConstraint.WarmStart(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, ws_normal, inWarmStartImpulseRatio))
++		if (wcp.mNonPenetrationConstraint.WarmStart(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, ws_normal, point_ratios[i]))
+ 			any_impulse_applied = true;
+ 	}
+ 

@@ -12,7 +12,8 @@ set(_contracts
     "NetworkSimSdk|${PROJECT_ROOT}/sdk/providers/NetworkSimSdk.hpp"
     "NetworkTickSdk|${PROJECT_ROOT}/sdk/providers/NetworkTickSdk.hpp"
     "FpsRenderSdk|${PROJECT_ROOT}/sdk/providers/FpsRenderSdk.hpp"
-    "SimLagCompSdk|${PROJECT_ROOT}/sdk/providers/SimLagCompSdk.hpp")
+    "SimLagCompSdk|${PROJECT_ROOT}/sdk/providers/SimLagCompSdk.hpp"
+    "PhysicsJoltSdk|${PROJECT_ROOT}/sdk/providers/PhysicsJoltSdk.hpp")
 function(check_def contract def imports_header)
     if(NOT EXISTS "${def}")
         message(FATAL_ERROR "missing ${contract}.def")
@@ -144,7 +145,9 @@ foreach(def_line IN LISTS dst_def_lines)
         math(EXPR _function_exports "${_function_exports} + 1")
     endif()
 endforeach()
-if(NOT _function_exports EQUAL 21 OR NOT _data_exports EQUAL 5)
+# 21 baseline exports + 8 Bullet 2.82 Jolt anchor bindings in DstSdk.bro
+# (btDiscreteDynamicsWorld method anchors + btPersistentManifold refresh).
+if(NOT _function_exports EQUAL 29 OR NOT _data_exports EQUAL 5)
     message(FATAL_ERROR "Unexpected DstSDK export split: functions=${_function_exports} data=${_data_exports}")
 endif()
 set(_all_defs "${DST_WIN_OUT}/DstSDK.def")

@@ -17,6 +17,7 @@ set(_contracts
     "NetworkSimSdk|sdk/providers/NetworkSimSdk.hpp|DS_NETWORK_SIM_SDK_DIGEST"
     "NetworkTickSdk|sdk/providers/NetworkTickSdk.hpp|DS_NETWORK_TICK_SDK_DIGEST"
     "SimLagCompSdk|sdk/providers/SimLagCompSdk.hpp|DS_SIM_LAG_COMP_SDK_DIGEST"
+    "PhysicsJoltSdk|sdk/providers/PhysicsJoltSdk.hpp|DS_PHYSICS_JOLT_SDK_DIGEST"
     "InjectorHost|sdk/injector_host/injector_host.hpp|DS_INJECTOR_HOST_CONTRACT_DIGEST")
 set(_ext_include_args "")
 foreach(entry IN LISTS _contracts)
@@ -122,7 +123,8 @@ set(_provider_build_macros
     "network_rpc|NATIVE_SDK_BUILDING_NETWORKRPCSDK"
     "network_sim|NATIVE_SDK_BUILDING_NETWORKSIMSDK"
     "network_tick|NATIVE_SDK_BUILDING_NETWORKTICKSDK"
-    "sim_lagcomp|NATIVE_SDK_BUILDING_SIMLAGCOMPSDK")
+    "sim_lagcomp|NATIVE_SDK_BUILDING_SIMLAGCOMPSDK"
+    "physics_jolt|NATIVE_SDK_BUILDING_PHYSICSJOLTSDK")
 foreach(entry IN LISTS _provider_build_macros)
     string(REPLACE "|" ";" parts "${entry}")
     list(GET parts 0 provider)
@@ -146,4 +148,4 @@ execute_process(
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "Windows host/ELF syntax failed:\n${out_text}\n${err_text}")
 endif()
-message(STATUS "Windows host/ELF syntax OK; all 7 providers and Windows generated contracts verified")
+message(STATUS "Windows host/ELF syntax OK; all 8 providers and Windows generated contracts verified")
