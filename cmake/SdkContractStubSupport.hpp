@@ -16,6 +16,7 @@
 extern "C" void ds_sdk_contract_unbound_trap();
 
 #if defined(_MSC_VER)
+#pragma section(".rdata", read)
 #  define DS_SDK_STUB_RDATA __declspec(allocate(".rdata"))
 #else
 #  define DS_SDK_STUB_RDATA __attribute__((section(".rdata")))

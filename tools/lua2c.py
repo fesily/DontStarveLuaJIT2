@@ -24,7 +24,7 @@ def file_to_c_array(input_file, output_file):
     base_name = os.path.splitext(os.path.basename(input_file))[0]
     array_name = base_name.replace('.', '_').replace('-', '_')
 
-    with open(output_file, 'w') as f:
+    with open(output_file, 'w', newline='\n') as f:
         f.write(f'#ifndef {array_name.upper()}_H\n')
         f.write(f'#define {array_name.upper()}_H\n\n')
         f.write(f'static const unsigned char {array_name}[] = {{\n')

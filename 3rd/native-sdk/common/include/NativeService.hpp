@@ -1,8 +1,12 @@
 #ifndef NATIVE_SDK_SERVICE_QUERY_HPP
 #define NATIVE_SDK_SERVICE_QUERY_HPP
 
-#if defined(_WIN32) && !defined(NATIVE_SDK_BUILDING_NATIVE_SDK) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#if defined(_WIN32) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
+#if defined(NATIVE_SDK_BUILDING_NATIVE_SDK)
+#define NATIVE_SDK_FUNC __declspec(dllexport)
+#else
 #define NATIVE_SDK_FUNC __declspec(dllimport)
+#endif
 #else
 #define NATIVE_SDK_FUNC
 #endif

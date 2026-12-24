@@ -5,9 +5,9 @@ namespace {
 }
 
 namespace native_sdk::inline abi_v1 {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(NATIVE_SDK_LOCAL_EXPORTS)
     __declspec(dllexport)
-#else
+#elif !defined(_WIN32)
     __attribute__((visibility("default")))
 #endif
     bool LookupService(const char *contract, const char *digest, const char *type, unsigned mode,
