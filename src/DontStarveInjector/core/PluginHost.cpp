@@ -242,6 +242,23 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
         set_native_sdk_available_services(std::move(available));
         std::string detail;
         const bool started = native_sdk_starter_(is_client, files, roots, detail);
+        if (!started) {
+            std::fprintf(stderr, "[native-sdk] startup failed: %s (files=%zu roots=%zu)\n",
+                         detail.c_str(), files.size(), roots.size());
+            for (const auto &f : files)
+                std::fprintf(stderr, "[native-sdk] candidate: %s\n",
+                             f.generic_string().c_str());
+            if (const auto *rt = native_sdk_host_->runtime()) {
+                for (const auto &[p, why] : rt->rejected())
+                    std::fprintf(stderr, "[native-sdk] rejected %s: %s\n",
+                                 p.generic_string().c_str(), why.c_str());
+                for (const auto &[id, why] : rt->excluded())
+                    std::fprintf(stderr, "[native-sdk] excluded %s: %s\n", id.c_str(), why.detail.c_str());
+                for (const auto &[id, why] : rt->failures())
+                    std::fprintf(stderr, "[native-sdk] failure %s: %s\n", id.c_str(), why.detail.c_str());
+            }
+            std::fflush(stderr);
+        }
         const auto *runtime = native_sdk_host_->runtime();
         const auto *plan = native_sdk_host_->plan();
         for (const auto &id : roots) {

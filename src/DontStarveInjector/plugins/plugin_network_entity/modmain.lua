@@ -30,7 +30,10 @@ end
 
 local register_entity = ctx.services:get("network.rpc.register_entity")
 
-local old_SpawnPrefab = GLOBAL.SpawnPrefab
+local old_SpawnPrefab = GLOBAL.rawget(GLOBAL, "SpawnPrefab")
+if type(old_SpawnPrefab) ~= "function" then
+    return
+end
 function GLOBAL.SpawnPrefab(...)
     local inst = old_SpawnPrefab(...)
     if inst and inst.Network and not inst.NetworkExtension then

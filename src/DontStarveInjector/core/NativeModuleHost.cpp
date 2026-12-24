@@ -68,6 +68,7 @@
 #      define WIN32_LEAN_AND_MEAN
 #    endif
 #    include <Windows.h>
+#    include "util/module.hpp"
 #  else
 #    include <dlfcn.h>
 #  endif
@@ -1640,6 +1641,20 @@ void collect_platform_exports(PlatformModule &module, const native_sdk::ModuleSy
             module.exports.emplace(name, reinterpret_cast<std::uintptr_t>(address));
 #endif
     }
+#if defined(_WIN32)
+    if (module.handle) {
+        module_enumerate_exports(
+            static_cast<HMODULE>(module.handle),
+            +[](const ExportDetails *details, void *user_data) -> bool {
+                auto *self = static_cast<PlatformModule *>(user_data);
+                if (self && details && details->name && details->address)
+                    self->exports.try_emplace(details->name,
+                                              reinterpret_cast<std::uintptr_t>(details->address));
+                return true;
+            },
+            &module);
+    }
+#endif
 }
 
 #if defined(__APPLE__)
@@ -1887,7 +1902,13 @@ void NativeModuleHost::attach(PluginHost &host) {
                 };
         }
         const auto result = start(options, files, roots);
-        if (!result.ok) detail = result.detail.empty() ? "native SDK startup failed" : result.detail;
+        if (!result.ok) {
+            if (!result.detail.empty()) detail = result.detail;
+            else if (!result.failures.empty()) detail = result.failures.begin()->first + ": " + result.failures.begin()->second;
+            else if (!result.excluded.empty()) detail = result.excluded.begin()->first + ": " + result.excluded.begin()->second;
+            else if (!result.rejected.empty()) detail = ds::util::path_to_utf8(result.rejected.begin()->first) + ": " + result.rejected.begin()->second;
+            else detail = "native SDK startup failed";
+        }
         return result.ok;
     });
 }
@@ -2013,6 +2034,17 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
             throw std::runtime_error("native module load failed (" + error + "): " + ds::util::path_to_utf8(image.path));
 #endif
         collect_platform_exports(platform_module, image.symbols);
+#if defined(_WIN32)
+        if (image.plugin_lifecycle && platform_module.handle) {
+            // GumImports keeps only catalog-recognized names in symbols.exports;
+            // lifecycle entrypoints are recorded separately as plugin_lifecycle.
+            for (const char *lifecycle : {"NativeModuleInitialize", "NativeModuleShutdown"}) {
+                if (auto *proc = GetProcAddress(static_cast<HMODULE>(platform_module.handle), lifecycle))
+                    platform_module.exports.emplace(lifecycle,
+                                                    reinterpret_cast<std::uintptr_t>(proc));
+            }
+        }
+#endif
         impl.module_paths[image.id] = image.path;
         impl.modules.emplace(image.id, std::move(platform_module));
         impl.mapped_order.push_back(image.id);

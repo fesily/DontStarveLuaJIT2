@@ -4,6 +4,11 @@
 -- Only active on the master sim (server context).
 
 local ctx = ...
+local GLOBAL = GLOBAL
+local rawget = GLOBAL.rawget
+local function g(name)
+    return rawget(GLOBAL, name)
+end
 local services = ctx.services
 local get_raw_ptr = services:get("DS_LUAJIT_entity_get_raw_ptr")
 local init = services:get("DS_LUAJIT_lag_comp_init")
@@ -73,7 +78,8 @@ end
 
 local function refresh_rtt_map()
     local map = {}
-    local ok, clients = pcall(function() return TheNet:GetClientTable() end)
+    local net = g("TheNet")
+    local ok, clients = pcall(function() return net:GetClientTable() end)
     if not ok or not clients then
         cached_rtt_map = map
         return
@@ -98,7 +104,7 @@ local function refresh_rtt_map()
 end
 
 local function update_all_snapshots()
-    local players = AllPlayers
+    local players = g("AllPlayers")
     if not players then return end
 
     for _, player in ipairs(players) do
@@ -117,7 +123,11 @@ local function update_all_snapshots()
     end
 end
 
-local sim_mt = getmetatable(TheSim).__index
+local sim = g("TheSim")
+local sim_mt = sim and getmetatable(sim) and getmetatable(sim).__index
+if not sim_mt then
+    return
+end
 local original_FindEntities = sim_mt.FindEntities
 
 sim_mt.FindEntities = function(...)
@@ -127,9 +137,19 @@ sim_mt.FindEntities = function(...)
     return unpack(results)
 end
 
-AddSimPostInit(function()
-    MAX_SLOTS = TheNet:GetServerMaxPlayers() or 6
-    if not TheWorld or not TheWorld.ismastersim then
+local add_sim_post_init = ctx.mod_env and rawget(ctx.mod_env, "AddSimPostInit")
+if type(add_sim_post_init) ~= "function" then
+    return
+end
+add_sim_post_init(function()
+    local net = g("TheNet")
+    local world = g("TheWorld")
+    local players = g("AllPlayers")
+    local scheduler = g("scheduler")
+    local staticScheduler = g("staticScheduler")
+    local frame_count = g("FRAMES")
+    MAX_SLOTS = (net and net:GetServerMaxPlayers()) or 6
+    if not world or not world.ismastersim then
         return
     end
     init(MAX_SLOTS)
@@ -138,20 +158,24 @@ AddSimPostInit(function()
         free_slots[#free_slots + 1] = i
     end
 
-    for _, player in ipairs(AllPlayers) do
-        on_player_joined(TheWorld, player)
+    for _, player in ipairs(players or {}) do
+        on_player_joined(world, player)
     end
 
-    TheWorld:ListenForEvent("ms_playerjoined", on_player_joined)
-    TheWorld:ListenForEvent("ms_playerleft", on_player_left)
+    world:ListenForEvent("ms_playerjoined", on_player_joined)
+    world:ListenForEvent("ms_playerleft", on_player_left)
 
     refresh_rtt_map()
 
-    scheduler:ExecutePeriodic(RTT_REFRESH_INTERVAL, function()
-        refresh_rtt_map()
-    end, nil, nil, "lag_comp_rtt_refresh")
+    if scheduler then
+        scheduler:ExecutePeriodic(RTT_REFRESH_INTERVAL, function()
+            refresh_rtt_map()
+        end, nil, nil, "lag_comp_rtt_refresh")
+    end
 
-    staticScheduler:ExecutePeriodic(FRAMES, function()
-        update_all_snapshots()
-    end, nil, nil, "lag_comp_snapshot_tick")
+    if staticScheduler then
+        staticScheduler:ExecutePeriodic(frame_count, function()
+            update_all_snapshots()
+        end, nil, nil, "lag_comp_snapshot_tick")
+    end
 end)

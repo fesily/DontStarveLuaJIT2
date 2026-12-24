@@ -307,7 +307,16 @@ function(ds_sdk_link_contract target contract)
         if(NOT DEFINED DS_SDK_WINDOWS_LIB_${contract})
             message(FATAL_ERROR "Missing Windows Native SDK contract library for ${contract}")
         endif()
-        target_link_libraries(${target} PRIVATE "${DS_SDK_WINDOWS_LIB_${contract}}")
+        # Contract import libraries must precede Injector.lib: plugins also link
+        # Injector.lib for host runtime symbols, and Injector.dll exports
+        # LookupService. If Injector.lib comes first MSVC imports LookupService
+        # from Injector.dll, while the SDK loader requires it from DstSDK.dll.
+        get_target_property(_ds_link_libs ${target} LINK_LIBRARIES)
+        if(NOT _ds_link_libs)
+            set(_ds_link_libs "")
+        endif()
+        list(PREPEND _ds_link_libs "${DS_SDK_WINDOWS_LIB_${contract}}")
+        set_target_properties(${target} PROPERTIES LINK_LIBRARIES "${_ds_link_libs}")
         if(TARGET ds_sdk_windows_contract_artifacts)
             add_dependencies(${target} ds_sdk_windows_contract_artifacts)
         endif()

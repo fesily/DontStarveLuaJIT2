@@ -60,7 +60,7 @@ AddClassPostConstruct("screens/playerhud", function(self)
             text:Hide()
             return
         end
-        local stats_ref = ffi_get_stats ~= nil and stats[0] or stats
+        local stats_ref = stats
         if stats_ref.enabled then
             text:SetString(string.format(
                 "NetSim: delay=%dms jitter=%dms loss=%d%% | queued=%d sent=%d dropped=%d",
