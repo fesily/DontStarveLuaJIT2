@@ -639,7 +639,7 @@
           "pattern_offset": -15
         },
         "luaL_openlibs": {
-          "offset": 30800,
+          "offset": 30784,
           "pattern": "20 48 8b 05 ?? ?? ?? ?? 48 8b f9",
           "pattern_offset": -9
         },
@@ -704,7 +704,7 @@
           "pattern_offset": -4
         },
         "lua_close": {
-          "offset": 30640,
+          "offset": 30624,
           "pattern": "57 48 83 ec 20 48 8b 41 20",
           "pattern_offset": -5
         },
@@ -754,7 +754,7 @@
           "pattern_offset": -13
         },
         "lua_getinfo": {
-          "offset": 17168,
+          "offset": 17152,
           "pattern": "89 74 24 18 57 48 83 ec 30 48 8b d9",
           "pattern_offset": -11
         },
@@ -764,7 +764,7 @@
           "pattern_offset": -6
         },
         "lua_getstack": {
-          "offset": 12976,
+          "offset": 12960,
           "pattern": "4c 8b 49 28 4c 8b d9 85",
           "pattern_offset": 0
         },
@@ -814,7 +814,7 @@
           "pattern_offset": -3
         },
         "lua_newstate": {
-          "offset": 30160,
+          "offset": 30144,
           "pattern": "24 18 57 48 83 ec 20 48 8b fa",
           "pattern_offset": -8
         },
@@ -939,7 +939,7 @@
           "pattern_offset": -7
         },
         "lua_resume": {
-          "offset": 28720,
+          "offset": 28704,
           "pattern": "40 53 48 83 ec 20 0f b6",
           "pattern_offset": 0
         },
@@ -1039,17 +1039,17 @@
           "pattern_offset": 0
         },
         "lua_yield": {
-          "offset": 26880,
+          "offset": 26864,
           "pattern": "08 57 48 83 ec 20 0f b7",
           "pattern_offset": -4
         },
         "luaopen_io": {
-          "offset": 110464,
+          "offset": 110448,
           "pattern": "57 48 83 ec 20 48 8d 15 ?? ?? ?? ?? 48",
           "pattern_offset": -10
         }
       },
-      "version": 768513
+      "version": 768999
     }
   }
 }
