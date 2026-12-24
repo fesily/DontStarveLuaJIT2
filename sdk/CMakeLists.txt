@@ -408,15 +408,21 @@ ds_sdk_provider_module(sdk_sim_lagcomp sdk_sim_lagcomp SimLagCompSdk
 ds_sdk_provider_module(sdk_network_sim sdk_network_sim NetworkSimSdk
     providers/network_sim/provider.cpp)
 
-# Linux x86_64 Bullet 2.82 -> Jolt bridge provider. The DstSDK Bullet anchors
-# are Linux-only; the provider contract itself is generated on every platform
-# for cross-platform contract checks.
-if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+# Linux x86_64 and Windows x64 MSVC Bullet 2.82 -> Jolt bridge provider. The
+# provider contract itself is generated on every platform for cross-platform
+# contract checks; game offsets/signatures stay inside the provider.
+if((UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        OR (WIN32 AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
     ds_sdk_provider_module(sdk_physics_jolt sdk_physics_jolt PhysicsJoltSdk
         providers/physics_jolt/provider.cpp
         providers/physics_jolt/Bridge.cpp)
-    target_include_directories(sdk_physics_jolt PRIVATE
-        "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
-        "${FRIDA_GUM_INCLUDE_DIR}")
-    target_link_libraries(sdk_physics_jolt PRIVATE function_relocation Frida::Gum)
+    if(WIN32)
+        target_include_directories(sdk_physics_jolt PRIVATE "${FRIDA_GUM_INCLUDE_DIR}")
+        target_link_libraries(sdk_physics_jolt PRIVATE Frida::Gum)
+    else()
+        target_include_directories(sdk_physics_jolt PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/FunctionRelocation"
+            "${FRIDA_GUM_INCLUDE_DIR}")
+        target_link_libraries(sdk_physics_jolt PRIVATE function_relocation Frida::Gum)
+    endif()
 endif()

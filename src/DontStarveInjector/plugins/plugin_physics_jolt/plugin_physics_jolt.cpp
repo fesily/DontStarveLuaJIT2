@@ -7,9 +7,22 @@
 #include "InjectorHostDigest.hpp"
 #include "PhysicsJoltEngine.hpp"
 #include "BackendLoader.hpp"
+#include "util/PathText.hpp"
 
-#include <dlfcn.h>
+#include <filesystem>
 #include <string>
+
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <Windows.h>
+#else
+#  include <dlfcn.h>
+#endif
 
 DS_NATIVE_MODULE_DESCRIPTOR_3("physics.jolt", "1.0.0",
                               "PhysicsJoltSdk", DS_PHYSICS_JOLT_SDK_DIGEST,
@@ -26,20 +39,45 @@ physics_jolt_plugin::Engine &engine_instance() {
 }
 void *g_backend_handle = nullptr;
 
+#if defined(_WIN32)
+constexpr const char *kBackendFileName = "dj_backend.dll";
+#else
+constexpr const char *kBackendFileName = "libdj_backend.so";
+#endif
+
 void host_log(void *, int level, const char *message) {
     ds::native_host::log(level, message);
 }
 
-std::string plugin_module_dir() {
+std::filesystem::path plugin_module_dir() {
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&plugin_module_dir), &module))
+        return {};
+    std::wstring buffer(32768, L'\0');
+    const DWORD length =
+            GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (!length || length >= buffer.size()) return {};
+    buffer.resize(length);
+    return std::filesystem::path(buffer);
+#else
     Dl_info info{};
     if (dladdr(reinterpret_cast<void *>(&plugin_module_dir), &info) && info.dli_fname)
-        return info.dli_fname;
+        return std::filesystem::path(info.dli_fname);
     return {};
+#endif
 }
 
-std::string dirname(std::string path) {
-    const auto slash = path.find_last_of('/');
-    return slash == std::string::npos ? std::string{} : path.substr(0, slash);
+void unload_backend(void *handle) {
+    if (!handle) return;
+#if defined(_WIN32)
+    FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    dlclose(handle);
+#endif
 }
 
 const DJApi *load_backend(std::string &error) {
@@ -47,22 +85,22 @@ const DJApi *load_backend(std::string &error) {
     const DJApi *api = nullptr;
     void *handle = nullptr;
     std::string first_error;
-    const std::string plugin_path = plugin_module_dir();
+    const std::filesystem::path plugin_path = plugin_module_dir();
     if (!plugin_path.empty()) {
-        // <mod>/plugins/plugin_physics_jolt/plugin_physics_jolt.so
-        // -> <mod>/deps/libdj_backend.so
-        const std::string plugin_dir = dirname(plugin_path);
-        const std::string plugins_dir = dirname(plugin_dir);
-        const std::string mod_root = dirname(plugins_dir);
-        const std::string candidate = mod_root + "/deps/libdj_backend.so";
-        tried = candidate;
-        if (physics_jolt_plugin::LoadBackendFile(candidate.c_str(), &api, &handle, error)) {
+        // <mod>/plugins/plugin_physics_jolt/plugin_physics_jolt.{dll,so}
+        // -> <mod>/deps/dj_backend.dll (or libdj_backend.so)
+        const std::filesystem::path mod_root =
+                plugin_path.parent_path().parent_path().parent_path();
+        const std::filesystem::path candidate =
+                mod_root / "deps" / std::filesystem::path(kBackendFileName);
+        tried = ds::util::path_to_utf8(candidate);
+        if (physics_jolt_plugin::LoadBackendFile(candidate, &api, &handle, error)) {
             g_backend_handle = handle;
             return api;
         }
         first_error = error;
     }
-    if (physics_jolt_plugin::LoadBackendFile("libdj_backend.so", &api, &handle, error)) {
+    if (physics_jolt_plugin::LoadBackendFile(kBackendFileName, &api, &handle, error)) {
         g_backend_handle = handle;
         return api;
     }
@@ -95,7 +133,7 @@ NATIVE_MODULE_INITIALIZE {
 NATIVE_MODULE_SHUTDOWN {
     engine_instance().Shutdown();
     if (g_backend_handle) {
-        dlclose(g_backend_handle);
+        unload_backend(g_backend_handle);
         g_backend_handle = nullptr;
     }
     ds::native_host::clear_host();

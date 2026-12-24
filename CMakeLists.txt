@@ -489,26 +489,38 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_subdirectory("src/FunctionRelocation")
 
-# Linux x86_64 Jolt 5.7 adapter (Bullet 2.82 compatibility bridge). Built as
-# deps/libdj_backend.so; loaded at runtime by plugin_physics_jolt, never linked
-# by the Injector or any other plugin.
-if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+# Linux x86_64 and Windows x64 MSVC Jolt 5.7 adapter (Bullet 2.82
+# compatibility bridge). Built as deps/libdj_backend.so or deps/dj_backend.dll;
+# loaded at runtime by plugin_physics_jolt, never linked by the Injector or any
+# other plugin.
+if((UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        OR (WIN32 AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
     if(NOT DS_JOLT_SOURCE_DIR)
         set(DS_JOLT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/JoltPhysics"
             CACHE PATH "Local JoltPhysics v5.7.0 checkout" FORCE)
     endif()
     add_subdirectory("3rd/jolt_adapter" "${CMAKE_BINARY_DIR}/3rd/jolt_adapter")
-    set_target_properties(dj_backend PROPERTIES INSTALL_RPATH "$ORIGIN")
+    if(NOT WIN32)
+        set_target_properties(dj_backend PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
     install(TARGETS dj_backend
         LIBRARY DESTINATION deps
         RUNTIME DESTINATION deps
         COMPONENT plugins)
     if(TARGET Jolt)
-        set_target_properties(Jolt PROPERTIES INSTALL_RPATH "$ORIGIN")
-        install(TARGETS Jolt
-            LIBRARY DESTINATION deps
-            RUNTIME DESTINATION deps
-            COMPONENT plugins)
+        # Install a separate Jolt runtime only when a shared/module Jolt
+        # target is configured; a static Jolt is linked into dj_backend.
+        get_target_property(_ds_jolt_type Jolt TYPE)
+        if(_ds_jolt_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
+            if(NOT WIN32)
+                set_target_properties(Jolt PROPERTIES INSTALL_RPATH "$ORIGIN")
+            endif()
+            install(TARGETS Jolt
+                LIBRARY DESTINATION deps
+                RUNTIME DESTINATION deps
+                COMPONENT plugins)
+        endif()
+        unset(_ds_jolt_type)
     endif()
 endif()
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)

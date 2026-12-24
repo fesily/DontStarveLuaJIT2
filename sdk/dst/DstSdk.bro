@@ -176,14 +176,14 @@ namespace NetworkTick {
     void update_fps();
 }
 
-// Bullet 2.82 physics locate-only anchors for the Linux x86_64 SDK provider.
+// Bullet 2.82 physics locate-only anchors for the SDK provider.
 // Placeholder prototypes are NOT callable: the provider only uses these
 // function addresses to find the btDiscreteDynamicsWorld vtable and decode
-// the gContactProcessedCallback location. No windows/imac bindings yet.
-// The class prototype order follows the real 768999 vtable: slot 11
-// performDiscreteCollisionDetection, 13 stepSimulation, 35..38 simulation
-// phases, 39 updateActivationState; btPersistentManifold::refreshContactPoints
-// is the contact-callback site.
+// the gContactProcessedCallback location. Bindings exist for Linux x86_64
+// (Itanium) and Windows x64 (MSVC); iMac bindings are not added yet.
+// Linux 768999 vtable slots are 11/13/35..39; MSVC Windows slots are
+// 10/12/34..38 (one scalar deleting dtor at slot 0); btPersistentManifold::
+// refreshContactPoints is the contact-callback site on both platforms.
 class btDiscreteDynamicsWorld {
     static void stepSimulation();
     static void performDiscreteCollisionDetection();

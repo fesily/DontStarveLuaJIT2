@@ -386,7 +386,7 @@ configuration_options = {
     {
         name = "EnablePhysicsJolt",
         label = translate({ en = "Physics backend: Jolt (Preview)", zh = "物理后端：Jolt（预览）" }),
-        hover = translate({ en = "Replace Bullet 2.82 stepping with Jolt 5.7 for supported worlds (Linux x86_64 only; falls back to Bullet when unsupported).", zh = "对支持的世界用 Jolt 5.7 替换 Bullet 2.82 步进（仅 Linux x86_64；不支持时回退 Bullet）。" }),
+        hover = translate({ en = "Replace Bullet 2.82 stepping with Jolt 5.7 for supported worlds (Windows x64 and Linux x86_64; falls back to Bullet when unsupported).", zh = "对支持的世界用 Jolt 5.7 替换 Bullet 2.82 步进（Windows x64 与 Linux x86_64；不支持时回退 Bullet）。" }),
         options = toggle,
         default = false,
         disabled_value = false,

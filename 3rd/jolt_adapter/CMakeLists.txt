@@ -103,7 +103,13 @@ if (DJ_FLIGHT OR DJ_WARM_CLEAR100)
 endif ()
 
 if (MSVC)
-    target_compile_options(dj_backend PRIVATE /GR-)
+    # x64 baseline is SSE2; keep the Jolt objects portable (no AVX/AVX2/AVX512/
+    # FMA/F16C/LZCNT/TZCNT — all Jolt USE_* switches above are forced OFF).
+    # /arch:SSE2 is accepted as the x64 baseline and documents the constraint.
+    target_compile_options(dj_backend PRIVATE /GR- /arch:SSE2)
 else ()
     target_compile_options(dj_backend PRIVATE -fno-rtti)
+endif ()
+if (MSVC)
+    message(STATUS "dj_backend MSVC: Windows x64 SSE2 baseline (Jolt USE_AVX* / USE_SSE4* / FMA / F16C / LZCNT / TZCNT OFF)")
 endif ()

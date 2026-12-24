@@ -492,7 +492,7 @@ add_subdirectory(plugins/plugin_jit_runtime)
 
 # Always-on / cross-platform plugins. Gum only for plugins that call gum/cs.
 add_subdirectory(plugins/plugin_dummy)
-if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND TARGET sdk_physics_jolt)
+if(TARGET sdk_physics_jolt)
     add_subdirectory(plugins/plugin_physics_jolt)
 endif()
 add_subdirectory(plugins/plugin_save_fork)

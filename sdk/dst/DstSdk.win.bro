@@ -61,3 +61,16 @@ bind Batcher::Flush(void*) = sig("4C 8B DC 49 89 6B 18 57 48 83 EC 70 48 8B 51 7
 bind NetworkTick::reset_value() = sig("BB 0F 00 00 00 48 83 B9 88 02 00 00 00").offset(1);
 bind NetworkTick::client_tick_time() = sig("44 8D 76 64").offset(3);
 bind NetworkTick::update_fps() = sig("41 BC 0A 00 00 00 85 D2");
+
+// Bullet 2.82 MSVC x64 locate-only anchors. Placeholder prototypes are NOT
+// callable: the provider uses these function addresses to locate the
+// btDiscreteDynamicsWorld vtable and decode gContactProcessedCallback. Each
+// pattern matches exactly once over both the client and dedicated-server PE.
+bind btDiscreteDynamicsWorld::stepSimulation() = sig("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 30 33 F6 0F 29 74 24 20 41 8B F8 0F 28 F3 0F 28 D1 48 8B D9 45 85 C0 74 41 F3 0F 58 91 70 01 00 00 F3 0F 11 B1 74 01 00 00");
+bind btDiscreteDynamicsWorld::performDiscreteCollisionDetection() = sig("48 89 5C 24 10 56 48 83 EC 20 48 8B 01 48 8B D9 FF 50 08 4C 8B 1B 48 8B CB 41 FF 53 10 48 8B 73 28 48 85 F6 74 27 48 8B 4B 60 48 89 7C 24 30 48 8B 3E");
+bind btDiscreteDynamicsWorld::predictUnconstraintMotion() = sig("48 89 5C 24 18 56 48 83 EC 30 33 DB 0F 29 74 24 20 48 8B F1 39 99 44 01 00 00 0F 28 F1 7E 57 48 89 6C 24 40 48 89 7C 24 48 48 8B FB 0F 1F 40 00");
+bind btDiscreteDynamicsWorld::integrateTransforms() = sig("48 8B C4 48 89 58 08 48 89 68 10 48 89 70 18 57 41 54 41 55 41 56 41 57 48 81 EC 10 02 00 00 0F 29 70 C8 0F 29 78 B8 0F 57 FF 33 F6 4C 8B E9 39 B1 44 01 00 00");
+bind btDiscreteDynamicsWorld::calculateSimulationIslands() = sig("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F9 48 8B 89 18 01 00 00 48 8B 01 4C 8B 47 28 48 8B D7 FF 50 08 33 DB 39 9F AC 01 00 00 8B F3");
+bind btDiscreteDynamicsWorld::solveConstraints() = sig("48 89 5C 24 10 48 89 6C 24 18 56 57 41 54 41 55 41 56 48 83 EC 20 48 63 B9 24 01 00 00 4C 63 A1 EC 00 00 00 45 33 F6 41 3B FC 4C 8B EA 48 8B F1");
+bind btDiscreteDynamicsWorld::updateActivationState() = sig("48 89 6C 24 18 48 89 7C 24 20 41 54 48 83 EC 60 45 33 E4 0F 29 7C 24 40 48 8B E9 44 39 A1 44 01 00 00 0F 28 F9 41 8B FC 0F 8E F3 01 00 00 48 89 5C 24 70");
+bind btPersistentManifold::refreshContactPoints() = sig("48 89 74 24 10 57 48 83 EC 50 8B 81 20 03 00 00 48 8B F9 4C 8B CA 83 E8 01 48 63 C8 0F 88 E9 01 00 00 0F 57 C0 48 8D 04 49 0F 29 74 24 40 48 C1 E0 06");

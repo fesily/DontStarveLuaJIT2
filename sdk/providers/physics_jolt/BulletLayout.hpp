@@ -1,8 +1,26 @@
 #pragma once
-// Bullet 2.82 (float build) x86_64 object layout used by the Linux DST
-// dedicated-server binary (version 768999, GCC 9.4.0). These are SDK-layer
-// views: the game binary is stripped, so the provider reads raw fields by
-// offset after confirming the btDiscreteDynamicsWorld vtable at runtime.
+// Bullet 2.82 (float build) x86_64 object layout used by the DST provider.
+// Two target-game ABIs are supported:
+//   * Windows DST x64 client/server: MSVC ABI (always MSVC, even when a Linux
+//     host syntax-checks the Windows branch with clang++ and _WIN32).
+//   * Linux DST dedicated server (768999, GCC 9.4.0): Itanium ABI.
+// These are SDK-layer views: the game binary is stripped, so the provider reads
+// raw fields by offset after confirming the btDiscreteDynamicsWorld vtable.
+// The Windows values are audited in _validation/stage1_merge_and_abi_audit.md.
+//
+// Test-only ABI override:
+//   DS_PHYSICS_JOLT_FORCE_ITANIUM_ABI -> compile the Linux/Itanium branch.
+//   DS_PHYSICS_JOLT_FORCE_MSVC_ABI   -> compile the Windows/MSVC branch.
+// The selected concrete ABI is DS_PHYSICS_JOLT_MSVC_GAME_ABI (0 or 1).
+#if defined(DS_PHYSICS_JOLT_FORCE_ITANIUM_ABI)
+#define DS_PHYSICS_JOLT_MSVC_GAME_ABI 0
+#elif defined(DS_PHYSICS_JOLT_FORCE_MSVC_ABI)
+#define DS_PHYSICS_JOLT_MSVC_GAME_ABI 1
+#elif defined(_WIN32)
+#define DS_PHYSICS_JOLT_MSVC_GAME_ABI 1
+#else
+#define DS_PHYSICS_JOLT_MSVC_GAME_ABI 0
+#endif
 //
 // Verified against the 768999 ELF:
 //   * btDiscreteDynamicsWorld vtable slots 0/1 dtors, 11, 13, 20, 35-38, 40
@@ -21,11 +39,9 @@
 //     0x6023f8 (located by decoding the RIP-relative load in
 //     btPersistentManifold::refreshContactPoints).
 //
-// Windows (MSVC) handoff is an UNVERIFIED acceptance item: the Linux offsets
-// below are not a Windows ABI contract. Windows integration must independently
-// verify Bullet field/layout and callback ABIs, calling conventions, MSVC vtable
-// slot numbering/address point and RTTI metadata, DLL loading, and lifecycle
-// behavior against the real Windows binary.
+// Windows (MSVC x64) field/layout, vtable slot and callback values below are
+// audited against the 27588026 client/server binaries in
+// _validation/stage1_merge_and_abi_audit.md.
 
 #include <cmath>
 #include <cstddef>
@@ -101,8 +117,30 @@ namespace world {
     constexpr std::size_t kLatencyMotionStateInterpolation = 0x1a4;
 }
 
-// Itanium ABI vtable slot indices from the address point (slot 0 = complete dtor).
+// vtables from the address point (slot 0 = scalar deleting dtor on MSVC;
+// complete dtor on Itanium). Post-dtor MSVC slots are Linux slot - 1.
 namespace world_vtable {
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kDtor = 0;
+    constexpr std::size_t kDtorComplete = 0;
+    constexpr std::size_t kDtorDeleting = 0; // MSVC has one scalar deleting dtor slot
+    constexpr std::size_t kUpdateAabbs = 1;
+    constexpr std::size_t kComputeOverlappingPairs = 2;
+    constexpr std::size_t kRayTest = 7;
+    constexpr std::size_t kPerformDiscreteCollisionDetection = 10;
+    constexpr std::size_t kStepSimulation = 12;
+    constexpr std::size_t kSynchronizeMotionStates = 19;
+    constexpr std::size_t kPredictUnconstraintMotion = 34;
+    constexpr std::size_t kIntegrateTransforms = 35;
+    constexpr std::size_t kCalculateSimulationIslands = 36;
+    constexpr std::size_t kSolveConstraints = 37;
+    constexpr std::size_t kUpdateActivationState = 38;
+    constexpr std::size_t kInternalSingleStepSimulation = 39;
+    constexpr std::size_t kSaveKinematicState = 40;
+    constexpr std::size_t kApplyGravity = 41;
+    constexpr std::size_t kUpdateVehicles = 43;
+#else
+    constexpr std::size_t kDtor = 0;
     constexpr std::size_t kDtorComplete = 0;
     constexpr std::size_t kDtorDeleting = 1;
     constexpr std::size_t kUpdateAabbs = 2;
@@ -118,6 +156,9 @@ namespace world_vtable {
     constexpr std::size_t kUpdateActivationState = 39;
     constexpr std::size_t kInternalSingleStepSimulation = 40;
     constexpr std::size_t kSaveKinematicState = 41;
+    constexpr std::size_t kApplyGravity = 42;
+    constexpr std::size_t kUpdateVehicles = 44;
+#endif
 }
 
 // Bullet broadphase filter constants (btBroadphaseProxy).
@@ -131,6 +172,30 @@ namespace filter {
 // ---- btCollisionObject / btRigidBody ----
 namespace object {
     constexpr std::size_t kVTable = 0x0;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    // MSVC honors ATTRIBUTE_ALIGNED16; every field after the vptr shifts +8.
+    constexpr std::size_t kWorldTransform = 0x10;
+    constexpr std::size_t kInterpolationWorldTransform = 0x50;
+    constexpr std::size_t kInterpolationLinearVelocity = 0x90;
+    constexpr std::size_t kInterpolationAngularVelocity = 0xa0;
+    constexpr std::size_t kContactProcessingThreshold = 0xc4;
+    constexpr std::size_t kBroadphaseHandle = 0xc8;
+    constexpr std::size_t kCollisionShape = 0xd0;
+    constexpr std::size_t kRootCollisionShape = 0xe0;
+    constexpr std::size_t kCollisionFlags = 0xe8;
+    constexpr std::size_t kActivationState = 0xf4;
+    constexpr std::size_t kDeactivationTime = 0xf8;
+    constexpr std::size_t kFriction = 0xfc;
+    constexpr std::size_t kRestitution = 0x100;
+    constexpr std::size_t kRollingFriction = 0x104;
+    constexpr std::size_t kInternalType = 0x108;
+    constexpr std::size_t kUserObjectPointer = 0x110;
+    constexpr std::size_t kHitFraction = 0x118;
+    constexpr std::size_t kCcdMotionThreshold = 0x120;
+    constexpr std::size_t kCheckCollideWith = 0x124;
+    constexpr std::size_t kUpdateRevision = 0x128;
+    constexpr std::size_t kSize = 0x130;
+#else
     constexpr std::size_t kWorldTransform = 0x8;
     constexpr std::size_t kInterpolationWorldTransform = 0x48;
     constexpr std::size_t kInterpolationLinearVelocity = 0x88;
@@ -151,11 +216,31 @@ namespace object {
     constexpr std::size_t kCcdMotionThreshold = 0x118;
     constexpr std::size_t kCheckCollideWith = 0x11c;
     constexpr std::size_t kUpdateRevision = 0x120;
+    constexpr std::size_t kSize = 0x128;
+#endif
     constexpr std::size_t kTransformBasisSize = 0x30; // btMatrix3x3: 3 rows x 16 bytes
     constexpr std::size_t kTransformOriginOffset = 0x30;
 }
 
 namespace rigidbody {
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kInvInertiaTensorWorld = 0x130;
+    constexpr std::size_t kLinearVelocity = 0x160;
+    constexpr std::size_t kAngularVelocity = 0x170;
+    constexpr std::size_t kInverseMass = 0x180;
+    constexpr std::size_t kLinearFactor = 0x190;
+    constexpr std::size_t kGravity = 0x1a0;
+    constexpr std::size_t kGravityAcceleration = 0x1b0;
+    constexpr std::size_t kTotalForce = 0x1d0;
+    constexpr std::size_t kTotalTorque = 0x1e0;
+    constexpr std::size_t kLinearDamping = 0x1f0;
+    constexpr std::size_t kAngularDamping = 0x1f4;
+    constexpr std::size_t kOptionalMotionState = 0x218;
+    constexpr std::size_t kConstraintRefs = 0x220;
+    constexpr std::size_t kRigidBodyFlags = 0x240;
+    constexpr std::size_t kAngularFactor = 0x270;
+    constexpr std::size_t kSize = 0x2c0;
+#else
     constexpr std::size_t kInvInertiaTensorWorld = 0x124;
     constexpr std::size_t kLinearVelocity = 0x154;
     constexpr std::size_t kAngularVelocity = 0x164;
@@ -172,6 +257,7 @@ namespace rigidbody {
     constexpr std::size_t kRigidBodyFlags = 0x228;
     constexpr std::size_t kAngularFactor = 0x250;
     constexpr std::size_t kSize = 0x298;
+#endif
     constexpr int kFlagDisableWorldGravity = 1;
 }
 
@@ -180,30 +266,25 @@ namespace proxy {
     constexpr std::size_t kCollisionFilterGroup = 0x8;
     constexpr std::size_t kCollisionFilterMask = 0xa;
     constexpr std::size_t kUniqueId = 0x18;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kAabbMin = 0x20;
+    constexpr std::size_t kAabbMax = 0x30;
+#else
     constexpr std::size_t kAabbMin = 0x1c;
     constexpr std::size_t kAabbMax = 0x2c;
+#endif
 }
 
 namespace shape {
     constexpr std::size_t kVTable = 0x0;
     constexpr std::size_t kShapeType = 0x8;
-    constexpr std::size_t kLocalScaling = 0x18;          // btConvexInternalShape
-    constexpr std::size_t kImplicitDimensions = 0x28;    // btConvexInternalShape
-    constexpr std::size_t kCollisionMargin = 0x38;       // btConvexInternalShape
-    constexpr std::size_t kUpAxis = 0x40;                // btCapsuleShape / btCylinderShape
     constexpr std::size_t kCompoundChildren = 0x18;      // btAlignedObjectArray<btCompoundShapeChild>
     constexpr std::size_t kCompoundChildrenSize = kCompoundChildren + 4;
     constexpr std::size_t kCompoundChildrenData = kCompoundChildren + 0x10;
     constexpr std::size_t kCompoundChildTransform = 0x0; // btCompoundShapeChild::m_transform
     constexpr std::size_t kCompoundChildTransformOrigin = kCompoundChildTransform + 0x30;
     constexpr std::size_t kCompoundChildShape = 0x40;    // btCompoundShapeChild::m_childShape
-    constexpr std::size_t kCompoundChildSize = 0x58;
-    constexpr std::size_t kPlaneNormal = 0x3c;
-    constexpr std::size_t kPlaneConstant = 0x4c;
-    constexpr std::size_t kTriangleMeshLocalAabbMin = 0x1c;
-    constexpr std::size_t kTriangleMeshLocalAabbMax = 0x2c;
     constexpr std::size_t kTriangleMeshInterface = 0x40;
-    constexpr std::size_t kMeshScaling = 0x8;
     constexpr std::size_t kIndexedMeshSize = 0x30;
     constexpr std::size_t kIndexedMeshTriangleCount = 0x0;
     constexpr std::size_t kIndexedMeshIndexBase = 0x8;
@@ -213,6 +294,34 @@ namespace shape {
     constexpr std::size_t kIndexedMeshVertexStride = 0x20;
     constexpr std::size_t kIndexedMeshIndexType = 0x24;
     constexpr std::size_t kIndexedMeshVertexType = 0x28;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kLocalScaling = 0x20;          // btConvexInternalShape
+    constexpr std::size_t kImplicitDimensions = 0x30;    // btConvexInternalShape
+    constexpr std::size_t kCollisionMargin = 0x40;       // btConvexInternalShape
+    constexpr std::size_t kUpAxis = 0x50;                // btCapsuleShape / btCylinderShape
+    constexpr std::size_t kCompoundChildSize = 0x60;
+    constexpr std::size_t kPlaneNormal = 0x40;
+    constexpr std::size_t kPlaneConstant = 0x50;
+    constexpr std::size_t kTriangleMeshLocalAabbMin = 0x20;
+    constexpr std::size_t kTriangleMeshLocalAabbMax = 0x30;
+    constexpr std::size_t kMeshScaling = 0x10;
+    // btTriangleIndexVertexArray::m_indexedMeshes (btAlignedObjectArray)
+    constexpr std::size_t kMeshPartCount = 0x24;
+    constexpr std::size_t kMeshPartsData = 0x30;
+#else
+    constexpr std::size_t kLocalScaling = 0x18;          // btConvexInternalShape
+    constexpr std::size_t kImplicitDimensions = 0x28;    // btConvexInternalShape
+    constexpr std::size_t kCollisionMargin = 0x38;       // btConvexInternalShape
+    constexpr std::size_t kUpAxis = 0x40;                // btCapsuleShape / btCylinderShape
+    constexpr std::size_t kCompoundChildSize = 0x58;
+    constexpr std::size_t kPlaneNormal = 0x3c;
+    constexpr std::size_t kPlaneConstant = 0x4c;
+    constexpr std::size_t kTriangleMeshLocalAabbMin = 0x1c;
+    constexpr std::size_t kTriangleMeshLocalAabbMax = 0x2c;
+    constexpr std::size_t kMeshScaling = 0x8;
+    constexpr std::size_t kMeshPartCount = 0x1c;
+    constexpr std::size_t kMeshPartsData = 0x28;
+#endif
 }
 
 namespace constraint {
@@ -224,12 +333,21 @@ namespace constraint {
 }
 
 namespace manifold {
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kPointCache = 0x10;
+    constexpr std::size_t kPointStride = 0xc0;
+    constexpr std::size_t kBody0 = 0x310;
+    constexpr std::size_t kBody1 = 0x318;
+    constexpr std::size_t kCachedPoints = 0x320;
+    constexpr std::size_t kBreakingThreshold = 0x324;
+#else
     constexpr std::size_t kPointCache = 0x8;
     constexpr std::size_t kPointStride = 0xc0;
     constexpr std::size_t kBody0 = 0x308;
     constexpr std::size_t kBody1 = 0x310;
     constexpr std::size_t kCachedPoints = 0x318;
     constexpr std::size_t kBreakingThreshold = 0x31c;
+#endif
 }
 
 namespace point {
@@ -251,7 +369,20 @@ namespace point {
 }
 
 namespace broadphase_vtable {
-    // btBroadphaseInterface virtual order (address point slot 0 = dtor).
+    // btBroadphaseInterface virtual order from the address point.
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kDtor = 0;
+    constexpr std::size_t kDtorComplete = 0;
+    constexpr std::size_t kDtorDeleting = 0;
+    constexpr std::size_t kCreateProxy = 1;
+    constexpr std::size_t kDestroyProxy = 2;
+    constexpr std::size_t kSetAabb = 3;
+    constexpr std::size_t kGetAabb = 4;
+    constexpr std::size_t kRayTest = 5;
+    constexpr std::size_t kAabbTest = 6;
+    constexpr std::size_t kCalculateOverlappingPairs = 7;
+#else
+    constexpr std::size_t kDtor = 0;
     constexpr std::size_t kDtorComplete = 0;
     constexpr std::size_t kDtorDeleting = 1;
     constexpr std::size_t kCreateProxy = 2;
@@ -261,9 +392,35 @@ namespace broadphase_vtable {
     constexpr std::size_t kRayTest = 6;
     constexpr std::size_t kAabbTest = 7;
     constexpr std::size_t kCalculateOverlappingPairs = 8;
+#endif
+}
+
+// Query callback vtable slots (slot 0 = scalar deleting dtor on MSVC / complete
+// dtor on Itanium; Itanium has a second deleting-dtor slot before the methods).
+namespace callback_vtable {
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kDtor = 0;
+    constexpr std::size_t kNeedsCollision = 1;
+    constexpr std::size_t kAddSingleResult = 2;
+    constexpr std::size_t kProcess = 1;
+#else
+    constexpr std::size_t kDtor = 0;
+    constexpr std::size_t kNeedsCollision = 2;
+    constexpr std::size_t kAddSingleResult = 3;
+    constexpr std::size_t kProcess = 2;
+#endif
 }
 
 // Bullet's btBroadphaseAabbCallback / RayResultCallback ABI-compatible views.
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+struct alignas(16) LocalRayResult {
+    const void *collisionObject = nullptr;
+    void *localShapeInfo = nullptr;
+    float hitNormalLocal[4] = {0, 0, 0, 0};
+    float hitFraction = 1.0f;
+};
+static_assert(sizeof(LocalRayResult) == 0x30);
+#else
 struct LocalRayResult {
     const void *collisionObject = nullptr;
     void *localShapeInfo = nullptr;
@@ -271,6 +428,9 @@ struct LocalRayResult {
     float hitFraction = 1.0f;
 };
 static_assert(sizeof(LocalRayResult) == 0x28);
+#endif
+static_assert(offsetof(LocalRayResult, hitNormalLocal) == 0x10);
+static_assert(offsetof(LocalRayResult, hitFraction) == 0x20);
 
 // ---- raw memory access helpers ----
 template <class T>
@@ -343,5 +503,136 @@ inline bool vec3_zero(const float v[3], float eps) {
 inline bool vec3_equals(const float a[3], const float b[3]) {
     return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
 }
+
+// Compile-time contract checks for the selected target-game ABI. Both branches
+// are compiled by offline checks (MSVC host default + FORCE_ITANIUM_ABI).
+static_assert(world::kCollisionObjects == 0x8);
+static_assert(world::kCollisionObjectsSize == 0xc);
+static_assert(world::kCollisionObjectsData == 0x18);
+static_assert(world::kDispatcher == 0x28);
+static_assert(world::kBroadphase == 0x60);
+static_assert(world::kConstraints == 0x120);
+static_assert(world::kConstraintsSize == 0x124);
+static_assert(world::kNonStaticRigidBodies == 0x140);
+static_assert(world::kNonStaticData == 0x150);
+static_assert(world::kGravity == 0x160);
+static_assert(world::kLocalTime == 0x170);
+static_assert(world::kFixedTimeStep == 0x174);
+static_assert(world::kSynchronizeAllMotionStates == 0x17a);
+static_assert(world::kActions == 0x180);
+static_assert(world::kLatencyMotionStateInterpolation == 0x1a4);
+static_assert(constraint::kObjectType == 0x8);
+static_assert(constraint::kIsEnabled == 0x1c);
+static_assert(constraint::kBodyA == 0x28);
+static_assert(constraint::kBodyB == 0x30);
+static_assert(manifold::kPointStride == 0xc0);
+static_assert(point::kPositionWorldOnB == 0x20);
+static_assert(point::kPositionWorldOnA == 0x30);
+static_assert(point::kNormalWorldOnB == 0x40);
+static_assert(point::kDistance1 == 0x50);
+static_assert(point::kLifeTime == 0x98);
+static_assert(point::kSize == 0xc0);
+static_assert(shape::kShapeType == 0x8);
+static_assert(shape::kCompoundChildren == 0x18);
+static_assert(shape::kCompoundChildrenData == 0x28);
+static_assert(shape::kCompoundChildShape == 0x40);
+static_assert(shape::kIndexedMeshSize == 0x30);
+static_assert(shape::kIndexedMeshVertexType == 0x28);
+
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+static_assert(world_vtable::kRayTest == 7);
+static_assert(world_vtable::kStepSimulation == 12);
+static_assert(world_vtable::kSynchronizeMotionStates == 19);
+static_assert(broadphase_vtable::kRayTest == 5);
+static_assert(broadphase_vtable::kAabbTest == 6);
+static_assert(callback_vtable::kNeedsCollision == 1);
+static_assert(callback_vtable::kAddSingleResult == 2);
+static_assert(callback_vtable::kProcess == 1);
+static_assert(object::kWorldTransform == 0x10);
+static_assert(object::kBroadphaseHandle == 0xc8);
+static_assert(object::kCollisionShape == 0xd0);
+static_assert(object::kCollisionFlags == 0xe8);
+static_assert(object::kActivationState == 0xf4);
+static_assert(object::kInternalType == 0x108);
+static_assert(object::kUpdateRevision == 0x128);
+static_assert(object::kSize == 0x130);
+static_assert(rigidbody::kLinearVelocity == 0x160);
+static_assert(rigidbody::kAngularVelocity == 0x170);
+static_assert(rigidbody::kInverseMass == 0x180);
+static_assert(rigidbody::kGravity == 0x1a0);
+static_assert(rigidbody::kTotalForce == 0x1d0);
+static_assert(rigidbody::kTotalTorque == 0x1e0);
+static_assert(rigidbody::kLinearDamping == 0x1f0);
+static_assert(rigidbody::kAngularDamping == 0x1f4);
+static_assert(rigidbody::kAngularFactor == 0x270);
+static_assert(rigidbody::kSize == 0x2c0);
+static_assert(proxy::kAabbMin == 0x20);
+static_assert(proxy::kAabbMax == 0x30);
+static_assert(shape::kLocalScaling == 0x20);
+static_assert(shape::kImplicitDimensions == 0x30);
+static_assert(shape::kCollisionMargin == 0x40);
+static_assert(shape::kUpAxis == 0x50);
+static_assert(shape::kCompoundChildSize == 0x60);
+static_assert(shape::kPlaneNormal == 0x40);
+static_assert(shape::kPlaneConstant == 0x50);
+static_assert(shape::kTriangleMeshLocalAabbMin == 0x20);
+static_assert(shape::kTriangleMeshLocalAabbMax == 0x30);
+static_assert(shape::kMeshScaling == 0x10);
+static_assert(shape::kMeshPartCount == 0x24);
+static_assert(shape::kMeshPartsData == 0x30);
+static_assert(manifold::kPointCache == 0x10);
+static_assert(manifold::kBody0 == 0x310);
+static_assert(manifold::kBody1 == 0x318);
+static_assert(manifold::kCachedPoints == 0x320);
+static_assert(manifold::kBreakingThreshold == 0x324);
+#else
+static_assert(world_vtable::kDtorDeleting == 1);
+static_assert(world_vtable::kRayTest == 8);
+static_assert(world_vtable::kStepSimulation == 13);
+static_assert(world_vtable::kSynchronizeMotionStates == 20);
+static_assert(broadphase_vtable::kDtorDeleting == 1);
+static_assert(broadphase_vtable::kRayTest == 6);
+static_assert(broadphase_vtable::kAabbTest == 7);
+static_assert(callback_vtable::kNeedsCollision == 2);
+static_assert(callback_vtable::kAddSingleResult == 3);
+static_assert(callback_vtable::kProcess == 2);
+static_assert(object::kWorldTransform == 0x8);
+static_assert(object::kBroadphaseHandle == 0xc0);
+static_assert(object::kCollisionShape == 0xc8);
+static_assert(object::kCollisionFlags == 0xe0);
+static_assert(object::kActivationState == 0xec);
+static_assert(object::kInternalType == 0x100);
+static_assert(object::kUpdateRevision == 0x120);
+static_assert(object::kSize == 0x128);
+static_assert(rigidbody::kLinearVelocity == 0x154);
+static_assert(rigidbody::kAngularVelocity == 0x164);
+static_assert(rigidbody::kInverseMass == 0x174);
+static_assert(rigidbody::kGravity == 0x188);
+static_assert(rigidbody::kTotalForce == 0x1b8);
+static_assert(rigidbody::kTotalTorque == 0x1c8);
+static_assert(rigidbody::kLinearDamping == 0x1d8);
+static_assert(rigidbody::kAngularDamping == 0x1dc);
+static_assert(rigidbody::kAngularFactor == 0x250);
+static_assert(rigidbody::kSize == 0x298);
+static_assert(proxy::kAabbMin == 0x1c);
+static_assert(proxy::kAabbMax == 0x2c);
+static_assert(shape::kLocalScaling == 0x18);
+static_assert(shape::kImplicitDimensions == 0x28);
+static_assert(shape::kCollisionMargin == 0x38);
+static_assert(shape::kUpAxis == 0x40);
+static_assert(shape::kCompoundChildSize == 0x58);
+static_assert(shape::kPlaneNormal == 0x3c);
+static_assert(shape::kPlaneConstant == 0x4c);
+static_assert(shape::kTriangleMeshLocalAabbMin == 0x1c);
+static_assert(shape::kTriangleMeshLocalAabbMax == 0x2c);
+static_assert(shape::kMeshScaling == 0x8);
+static_assert(shape::kMeshPartCount == 0x1c);
+static_assert(shape::kMeshPartsData == 0x28);
+static_assert(manifold::kPointCache == 8);
+static_assert(manifold::kBody0 == 0x308);
+static_assert(manifold::kBody1 == 0x310);
+static_assert(manifold::kCachedPoints == 0x318);
+static_assert(manifold::kBreakingThreshold == 0x31c);
+#endif
 
 } // namespace physics_jolt::bullet

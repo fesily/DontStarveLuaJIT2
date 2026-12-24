@@ -1,6 +1,7 @@
-# physics.jolt: optional Linux x86_64 Jolt 5.7 backend for the Bullet 2.82 world.
-# The Jolt adapter is built as libdj_backend.so and loaded at runtime from
-# <mod>/deps; a missing backend fails module init and leaves native Bullet intact.
+# physics.jolt: optional Linux x86_64 / Windows x64 MSVC Jolt 5.7 backend for
+# the Bullet 2.82 world. The Jolt adapter is built as libdj_backend.so or
+# dj_backend.dll and loaded at runtime from <mod>/deps; a missing backend fails
+# module init and leaves native Bullet intact.
 ds_add_dynamic_plugin(plugin_physics_jolt
     plugin_physics_jolt.cpp
     BackendLoader.cpp

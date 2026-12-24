@@ -37,6 +37,16 @@ static_assert(offsetof(RayResultCallbackAbi, collision_filter_group) == 0x18);
 static_assert(offsetof(RayResultCallbackAbi, collision_filter_mask) == 0x1a);
 static_assert(offsetof(RayResultCallbackAbi, flags) == 0x1c);
 
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+// MSVC btCollisionWorld::LocalRayResult is 16-byte aligned and 0x30 bytes.
+struct alignas(16) LocalRayResultAbi {
+    const void* collision_object;     // 0x00
+    void* local_shape_info;           // 0x08
+    float hit_normal_local[4];        // 0x10
+    float hit_fraction;               // 0x20
+};
+static_assert(sizeof(LocalRayResultAbi) == 0x30);
+#else
 struct LocalRayResultAbi {
     const void* collision_object;     // 0x00
     void* local_shape_info;           // 0x08
@@ -44,6 +54,7 @@ struct LocalRayResultAbi {
     float hit_fraction;               // 0x20
 };
 static_assert(sizeof(LocalRayResultAbi) == 0x28);
+#endif
 static_assert(offsetof(LocalRayResultAbi, hit_normal_local) == 0x10);
 static_assert(offsetof(LocalRayResultAbi, hit_fraction) == 0x20);
 
@@ -54,7 +65,7 @@ struct BroadphaseProxyAbi {
 };
 static_assert(offsetof(BroadphaseProxyAbi, collision_filter_group) == 8);
 
-struct ManifoldPointAbi {
+struct alignas(16) ManifoldPointAbi {
     unsigned char bytes[0xc0];
 };
 static_assert(sizeof(ManifoldPointAbi) == 0xc0);
@@ -65,6 +76,9 @@ using RayTestFn = void (*)(void*, const void*, const void*, void*);
 using AabbTestFn = void (*)(void*, const void*, const void*, void*);
 using BroadRayFn = void (*)(void*, const void*, const void*, void*, const void*, const void*);
 using ContactProcessedFn = bool (*)(void*, void*, void*);
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+using ScalarDeletingDtorFn = void* (*)(void*, unsigned int);
+#endif
 
 // ---- quaternion <-> Bullet btMatrix3x3 (3 rows, 16-byte stride) ------------
 struct Quat {
@@ -271,12 +285,38 @@ std::uint64_t read_vtable_slot(const void* world, std::size_t slot) {
 }
 
 // Decode gContactProcessedCallback from the RIP-relative load in
-// btPersistentManifold::refreshContactPoints. The real 768999 sequence is
-//   mov rax, [rip+disp] ; test rax, rax ; je ... ; mov rdx, [r12+0x310]
-// Encoding: 48 8B 05 disp32 48 85 C0 74 ?? 49 8B 94 24 10 03 00 00
+// btPersistentManifold::refreshContactPoints.
+//   Linux/Itanium 768999: mov rax,[rip+disp] ; test ; je ; mov rdx,[r12+0x310]
+//     48 8B 05 disp32 48 85 C0 74 ?? 49 8B 94 24 10 03 00 00
+//   Windows/MSVC 27588026: mov rax,[rip+disp] ; test ; je +0x14 ;
+//     mov r8,[rdi+0x318] ; mov rdx,[rdi+0x310]
+//     48 8B 05 disp32 48 85 C0 74 14 4C 8B 87 18 03 00 00 48 8B 97 10 03 00 00
 void** decode_contact_callback_slot(void* refresh) {
     if (!refresh) return nullptr;
     const auto* code = static_cast<const std::uint8_t*>(refresh);
+    const auto decode = [&](std::size_t i) -> void** {
+        std::int32_t disp = 0;
+        std::memcpy(&disp, code + i + 3, sizeof(disp));
+        const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(refresh) + i + 7;
+        const std::uintptr_t target = static_cast<std::uintptr_t>(
+                static_cast<std::intptr_t>(next) + static_cast<std::intptr_t>(disp));
+        return reinterpret_cast<void**>(target);
+    };
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    constexpr std::size_t kPatternSize = 26;
+    constexpr std::uint8_t kPrefix[3] = {0x48, 0x8B, 0x05};
+    constexpr std::uint8_t kTest[3] = {0x48, 0x85, 0xC0};
+    constexpr std::uint8_t kSuffix0[7] = {0x4C, 0x8B, 0x87, 0x18, 0x03, 0x00, 0x00};
+    constexpr std::uint8_t kSuffix1[7] = {0x48, 0x8B, 0x97, 0x10, 0x03, 0x00, 0x00};
+    for (std::size_t i = 0; i + kPatternSize <= 0x300; ++i) {
+        if (std::memcmp(code + i, kPrefix, sizeof(kPrefix)) != 0) continue;
+        if (std::memcmp(code + i + 7, kTest, sizeof(kTest)) != 0) continue;
+        if (code[i + 10] != 0x74 || code[i + 11] != 0x14) continue;
+        if (std::memcmp(code + i + 12, kSuffix0, sizeof(kSuffix0)) != 0) continue;
+        if (std::memcmp(code + i + 19, kSuffix1, sizeof(kSuffix1)) != 0) continue;
+        return decode(i);
+    }
+#else
     constexpr std::size_t kPatternSize = 20;
     constexpr std::uint8_t kPrefix[11] = {0x48, 0x8B, 0x05, 0,    0,    0,    0,
                                           0x48, 0x85, 0xC0, 0x74};
@@ -286,13 +326,9 @@ void** decode_contact_callback_slot(void* refresh) {
         if (std::memcmp(code + i + 7, kPrefix + 7, 3) != 0) continue;
         if (code[i + 10] != 0x74) continue;
         if (std::memcmp(code + i + 12, kSuffix, sizeof(kSuffix)) != 0) continue;
-        std::int32_t disp = 0;
-        std::memcpy(&disp, code + i + 3, sizeof(disp));
-        const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(refresh) + i + 7;
-        const std::uintptr_t target = static_cast<std::uintptr_t>(
-                static_cast<std::intptr_t>(next) + static_cast<std::intptr_t>(disp));
-        return reinterpret_cast<void**>(target);
+        return decode(i);
     }
+#endif
     return nullptr;
 }
 
@@ -310,7 +346,8 @@ void* broadphase_proxy_for(const void* body, BroadphaseProxyAbi& fallback) {
 
 bool callback_needs_collision(const RayResultCallbackAbi* callback, void* proxy) {
     if (!callback || !callback->vtable) return true;
-    auto *fn = reinterpret_cast<bool (*)(const void*, void*)>(callback->vtable[2]);
+    auto *fn = reinterpret_cast<bool (*)(const void*, void*)>(
+            callback->vtable[bullet::callback_vtable::kNeedsCollision]);
     return fn ? fn(callback, proxy) : true;
 }
 
@@ -324,7 +361,8 @@ float callback_add_ray_result(RayResultCallbackAbi* callback, const PhysicsJoltS
     local.hit_normal_local[2] = hit.normal[2];
     local.hit_normal_local[3] = 0.0f;
     local.hit_fraction = hit.fraction;
-    auto *fn = reinterpret_cast<float (*)(void*, LocalRayResultAbi*, bool)>(callback->vtable[3]);
+    auto *fn = reinterpret_cast<float (*)(void*, LocalRayResultAbi*, bool)>(
+            callback->vtable[bullet::callback_vtable::kAddSingleResult]);
     return fn ? fn(callback, &local, true) : 0.0f;
 }
 
@@ -346,7 +384,12 @@ struct Bridge::Impl {
         void** original_broadphase_vtable = nullptr;
         void** clone_broadphase_storage = nullptr;
         void** clone_broadphase_vtable = nullptr;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        ScalarDeletingDtorFn original_scalar_dtor = nullptr;
+#else
         VoidMemberFn original_dtor[2] = {nullptr, nullptr};
+#endif
+        unsigned int dtor_flags = 0;
         RayTestFn original_ray_test = nullptr;
         BroadRayFn original_bp_ray_test = nullptr;
         AabbTestFn original_bp_aabb_test = nullptr;
@@ -460,8 +503,8 @@ struct Bridge::Impl {
         ReleaseLifecycle(impl);
     }
 
-    static void FinalizeDestroyed(Impl* impl, const std::shared_ptr<WorldEntry>& entry) {
-        if (!entry) return;
+    static void* FinalizeDestroyed(Impl* impl, const std::shared_ptr<WorldEntry>& entry) {
+        if (!entry) return nullptr;
         void* world = entry->world;
         if (entry->original_vtable) {
             void* original = entry->original_vtable;
@@ -477,18 +520,32 @@ struct Bridge::Impl {
         entry->clone_vtable = nullptr;
         entry->clone_broadphase_storage = nullptr;
         entry->clone_broadphase_vtable = nullptr;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        const ScalarDeletingDtorFn original_dtor = entry->original_scalar_dtor;
+        const unsigned int flags = entry->dtor_flags;
+        entry->original_scalar_dtor = nullptr;
+#else
         const int which = entry->dtor_which;
-        VoidMemberFn original_dtor =
+        const VoidMemberFn original_dtor =
                 (which == 1 && entry->original_dtor[1]) ? entry->original_dtor[1]
-                                                       : entry->original_dtor[0];
+                                                        : entry->original_dtor[0];
         entry->original_dtor[0] = nullptr;
         entry->original_dtor[1] = nullptr;
+#endif
         entry->original_vtable = nullptr;
         entry->original_broadphase_vtable = nullptr;
         const bool pushed = impl && !on_current_thread(impl);
         if (pushed) t_call_impls.push_back(impl);
-        if (original_dtor) original_dtor(world);
+        void* result = nullptr;
+        if (original_dtor) {
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+            result = original_dtor(world, flags);
+#else
+            original_dtor(world);
+#endif
+        }
         if (pushed) t_call_impls.pop_back();
+        return result;
     }
 
     void ActivateLocked(WorldEntry& entry) {
@@ -497,11 +554,27 @@ struct Bridge::Impl {
         void** original_vtable = nullptr;
         std::memcpy(&original_vtable, world, sizeof(original_vtable));
         if (!original_vtable) return;
-        if (bullet::load<std::uintptr_t>(original_vtable, 13 * sizeof(void*)) !=
+        if (bullet::load<std::uintptr_t>(
+                    original_vtable,
+                    bullet::world_vtable::kStepSimulation * sizeof(void*)) !=
             reinterpret_cast<std::uintptr_t>(anchors.step_simulation))
             return;
         entry.original_vtable = original_vtable;
         constexpr std::size_t kWorldSlots = 48;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        // MSVC DST has one scalar deleting dtor at slot 0. Never read
+        // original_vtable[-2]/[-1]: in the real game [-2] points into .text!
+        entry.clone_storage = new void*[kWorldSlots];
+        entry.clone_vtable = entry.clone_storage;
+        std::memcpy(entry.clone_vtable, original_vtable, kWorldSlots * sizeof(void*));
+        entry.original_scalar_dtor = reinterpret_cast<ScalarDeletingDtorFn>(
+                bullet::load<void*>(original_vtable, bullet::world_vtable::kDtor * sizeof(void*)));
+        entry.original_ray_test = reinterpret_cast<RayTestFn>(
+                bullet::load<void*>(original_vtable, bullet::world_vtable::kRayTest * sizeof(void*)));
+        if (entry.original_scalar_dtor)
+            entry.clone_vtable[bullet::world_vtable::kDtor] =
+                    reinterpret_cast<void*>(&world_scalar_deleting_dtor_thunk);
+#else
         entry.clone_storage = new void*[kWorldSlots + 2];
         entry.clone_storage[0] = original_vtable[-2];
         entry.clone_storage[1] = original_vtable[-1];
@@ -517,6 +590,7 @@ struct Bridge::Impl {
             entry.clone_vtable[0] = reinterpret_cast<void*>(&world_complete_dtor_thunk);
         if (entry.original_dtor[1])
             entry.clone_vtable[1] = reinterpret_cast<void*>(&world_deleting_dtor_thunk);
+#endif
         if (entry.original_ray_test)
             entry.clone_vtable[bullet::world_vtable::kRayTest] =
                     reinterpret_cast<void*>(&world_ray_test_thunk);
@@ -532,10 +606,15 @@ struct Bridge::Impl {
                         sizeof(entry.original_broadphase_vtable));
             if (entry.original_broadphase_vtable) {
                 constexpr std::size_t kBroadphaseSlots = 16;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+                entry.clone_broadphase_storage = new void*[kBroadphaseSlots];
+                entry.clone_broadphase_vtable = entry.clone_broadphase_storage;
+#else
                 entry.clone_broadphase_storage = new void*[kBroadphaseSlots + 2];
                 entry.clone_broadphase_storage[0] = entry.original_broadphase_vtable[-2];
                 entry.clone_broadphase_storage[1] = entry.original_broadphase_vtable[-1];
                 entry.clone_broadphase_vtable = entry.clone_broadphase_storage + 2;
+#endif
                 std::memcpy(entry.clone_broadphase_vtable, entry.original_broadphase_vtable,
                             kBroadphaseSlots * sizeof(void*));
                 entry.original_bp_ray_test = reinterpret_cast<BroadRayFn>(bullet::load<void*>(
@@ -576,8 +655,12 @@ struct Bridge::Impl {
         entry.original_vtable = nullptr;
         entry.original_broadphase_vtable = nullptr;
         entry.broadphase = nullptr;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        entry.original_scalar_dtor = nullptr;
+#else
         entry.original_dtor[0] = nullptr;
         entry.original_dtor[1] = nullptr;
+#endif
         entry.original_ray_test = nullptr;
         entry.original_bp_ray_test = nullptr;
         entry.original_bp_aabb_test = nullptr;
@@ -706,23 +789,32 @@ struct Bridge::Impl {
         return steps;
     }
 
-    static void world_complete_dtor_thunk(void* self) { DestroyWorld(self, 0); }
-    static void world_deleting_dtor_thunk(void* self) { DestroyWorld(self, 1); }
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    static void* world_scalar_deleting_dtor_thunk(void* self, unsigned int flags) {
+        return DestroyWorld(self, static_cast<int>(flags & 1u), flags);
+    }
+#else
+    static void world_complete_dtor_thunk(void* self) { (void)DestroyWorld(self, 0, 0); }
+    static void world_deleting_dtor_thunk(void* self) { (void)DestroyWorld(self, 1, 0); }
+#endif
 
-    static void DestroyWorld(void* self, int which) {
+    static void* DestroyWorld(void* self, int which, unsigned int flags) {
         Impl* impl = active().load(std::memory_order_acquire);
-        if (!impl) return;
+        if (!impl) return nullptr;
         std::shared_ptr<WorldEntry> entry;
         PhysicsJoltSdk::IPhysicsJoltCallbacks* callback = nullptr;
         bool finalize_now = false;
         {
             std::lock_guard lock(impl->mutex);
             auto it = impl->worlds.find(self);
-            if (it == impl->worlds.end()) return;
+            if (it == impl->worlds.end()) return nullptr;
             entry = it->second;
-            if (entry->destroy_requested) return;
+            if (entry->destroy_requested) return nullptr;
             entry->destroy_requested = true;
             entry->dtor_which = which;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+            entry->dtor_flags = flags;
+#endif
             entry->taken_over = false;
             callback = impl->callbacks;
             if (entry->in_flight == 0) {
@@ -736,9 +828,11 @@ struct Bridge::Impl {
         // entered call until they have returned.
         t_call_impls.push_back(impl);
         if (callback) callback->DestroyWorld(self);
-        if (finalize_now) FinalizeDestroyed(impl, entry);
+        void* result = nullptr;
+        if (finalize_now) result = FinalizeDestroyed(impl, entry);
         t_call_impls.pop_back();
         ReleaseLifecycle(impl);
+        return result;
     }
 
     static void world_ray_test_thunk(void* self, const void* from, const void* to, void* cb) {
@@ -821,7 +915,7 @@ struct Bridge::Impl {
             active_world = entry->taken_over && !entry->destroy_requested;
         }
         auto* cb_vtable = cb ? *reinterpret_cast<void***>(cb) : nullptr;
-        if (active_world && callback && world && min && max && cb && cb_vtable && cb_vtable[2]) {
+        if (active_world && callback && world && min && max && cb && cb_vtable && cb_vtable[bullet::callback_vtable::kProcess]) {
             const auto* lo = static_cast<const float*>(min);
             const auto* hi = static_cast<const float*>(max);
             float lo_v[3] = {lo[0], lo[1], lo[2]};
@@ -871,7 +965,7 @@ struct Bridge::Impl {
         float sweep_max[3] = {hi[0], hi[1], hi[2]};
         auto* cb_vtable = cb ? *reinterpret_cast<void***>(cb) : nullptr;
         if (active_world && callback && world && from && to && cb &&
-            cb_vtable && cb_vtable[2]) {
+            cb_vtable && cb_vtable[bullet::callback_vtable::kProcess]) {
             const auto* f = static_cast<const float*>(from);
             const auto* t = static_cast<const float*>(to);
             float from_v[3] = {f[0], f[1], f[2]};
@@ -937,6 +1031,12 @@ struct Bridge::Impl {
             entry->clone_broadphase_vtable = nullptr;
             entry->original_vtable = nullptr;
             entry->original_broadphase_vtable = nullptr;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+            entry->original_scalar_dtor = nullptr;
+#else
+            entry->original_dtor[0] = nullptr;
+            entry->original_dtor[1] = nullptr;
+#endif
         }
         if (interceptor && anchor) gum_interceptor_revert(interceptor, anchor);
         {
@@ -1159,7 +1259,7 @@ unsigned int Bridge::BodyMeshPartCount(const void* body) const {
     if (!shape) return 0;
     const void* mesh = bullet::load<const void*>(shape, bullet::shape::kTriangleMeshInterface);
     if (!mesh) return 0;
-    const int subparts = bullet::load<std::int32_t>(mesh, 0x1c);
+    const int subparts = bullet::load<std::int32_t>(mesh, bullet::shape::kMeshPartCount);
     return (subparts > 0 && subparts <= 1024) ? static_cast<unsigned int>(subparts) : 0u;
 }
 
@@ -1171,8 +1271,8 @@ bool Bridge::BodyMeshPart(const void* body, unsigned int part,
     if (!shape) return false;
     const void* mesh = bullet::load<const void*>(shape, bullet::shape::kTriangleMeshInterface);
     if (!mesh) return false;
-    const int subparts = bullet::load<std::int32_t>(mesh, 0x1c);
-    const void* meshes = bullet::load<const void*>(mesh, 0x28);
+    const int subparts = bullet::load<std::int32_t>(mesh, bullet::shape::kMeshPartCount);
+    const void* meshes = bullet::load<const void*>(mesh, bullet::shape::kMeshPartsData);
     if (subparts <= 0 || subparts > 1024 || !meshes || part >= static_cast<unsigned int>(subparts))
         return false;
     const void* im = static_cast<const std::uint8_t*>(meshes) +
@@ -1348,8 +1448,10 @@ bool Bridge::QueryBroadphaseCandidate(void* query_context, void* body) {
     auto* ctx = static_cast<QueryContext*>(query_context);
     if (!ctx || !ctx->broadphase_cb || !body) return false;
     auto*** cb_vtable = reinterpret_cast<void***>(ctx->broadphase_cb);
-    if (!cb_vtable || !*cb_vtable || !(*cb_vtable)[2]) return false;
-    auto* process = reinterpret_cast<bool (*)(void*, void*)>((*cb_vtable)[2]);
+    if (!cb_vtable || !*cb_vtable ||
+        !(*cb_vtable)[bullet::callback_vtable::kProcess]) return false;
+    auto* process = reinterpret_cast<bool (*)(void*, void*)>(
+            (*cb_vtable)[bullet::callback_vtable::kProcess]);
     BroadphaseProxyAbi fallback{};
     void* proxy = broadphase_proxy_for(body, fallback);
     return process(ctx->broadphase_cb, proxy);

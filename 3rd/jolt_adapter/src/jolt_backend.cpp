@@ -78,7 +78,7 @@ namespace {
     }
 
 #ifdef JPH_ENABLE_ASSERTS
-    bool assertImpl(const char *expression, const char *message, const char *file, uint line) {
+    bool assertImpl(const char *expression, const char *message, const char *file, JPH::uint line) {
         std::fprintf(stderr, "Jolt assert failed %s:%u: (%s) %s\n",
                      file, line, expression, message ? message : "");
         return true;
@@ -147,7 +147,7 @@ namespace {
 
     class BroadPhaseLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface {
     public:
-        uint GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::Count; }
+        JPH::uint GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::Count; }
 
         JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
             if (layer == ObjectLayers::NonMoving) return BroadPhaseLayers::NonMoving;
@@ -854,7 +854,7 @@ namespace {
                         },
                         0));
             }
-            barrier->AddJobs(jobs.data(), uint(jobs.size()));
+            barrier->AddJobs(jobs.data(), JPH::uint(jobs.size()));
             jobSystem.WaitForJobs(barrier);
             jobSystem.DestroyBarrier(barrier);
         }

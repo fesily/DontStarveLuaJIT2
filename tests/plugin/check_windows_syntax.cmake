@@ -106,6 +106,7 @@ set(_common_args
     "-I${PROJECT_ROOT}/sdk/injector_host"
     "-I${PROJECT_ROOT}/sdk/providers"
     "-I${PROJECT_ROOT}/sdk/providers/network_stats"
+    "-I${PROJECT_ROOT}/sdk/providers/physics_jolt"
     "-I${PROJECT_ROOT}/src/FunctionRelocation"
     "-I${PROJECT_ROOT}/3rd/native-sdk/common/include"
     "-I${PROJECT_ROOT}/3rd/native-sdk/runtime"
@@ -138,6 +139,17 @@ foreach(entry IN LISTS _provider_build_macros)
     endif()
     message(STATUS "Windows provider syntax OK: ${provider}")
 endforeach()
+# The Jolt bridge contains the platform-guarded Bullet ABI/view logic. Syntax
+# check it with the Windows-target (MSVC ABI) definition selected by _WIN32, not
+# just provider.cpp, so Windows-only branches stay compilable on Linux CI.
+execute_process(
+    COMMAND "${CLANGXX}" ${_common_args} "-DNATIVE_SDK_BUILDING_PHYSICSJOLTSDK=1"
+        "${PROJECT_ROOT}/sdk/providers/physics_jolt/Bridge.cpp"
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out_text ERROR_VARIABLE err_text)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "Windows physics_jolt Bridge.cpp syntax failed:\n${out_text}\n${err_text}")
+endif()
+message(STATUS "Windows physics_jolt Bridge.cpp syntax OK")
 execute_process(
     COMMAND "${CLANGXX}" ${_common_args}
         "-DDS_NATIVE_SDK_HOST_ENABLED=1" "-DDS_INJECTOR_BUILD=1"
@@ -148,4 +160,4 @@ execute_process(
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "Windows host/ELF syntax failed:\n${out_text}\n${err_text}")
 endif()
-message(STATUS "Windows host/ELF syntax OK; all 8 providers and Windows generated contracts verified")
+message(STATUS "Windows host/ELF syntax OK; all 8 providers, physics_jolt Bridge and Windows generated contracts verified")

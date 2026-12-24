@@ -1,7 +1,8 @@
-// Offline integration tests for the Linux Jolt/Bullet bridge provider and the
-// business Jolt engine. Exercises the real Gum detour, cloned Itanium vtables,
-// real dj_backend, callback ABI, lifecycle guards, transactional fallback,
-// compound/boat/terrain geometry, query semantics and failure boundaries.
+// Offline integration tests for the Jolt/Bullet bridge provider and the
+// business Jolt engine. Exercises the real Gum detour, platform-cloned vtables
+// (Itanium on Linux, MSVC on Windows), real dj_backend, callback ABI, lifecycle
+// guards, transactional fallback, compound/boat/terrain geometry, query
+// semantics and failure boundaries.
 
 #include "PhysicsJoltSdk.hpp"
 #include "Bridge.hpp"
@@ -11,8 +12,16 @@
 #include "backend_api.h"
 
 #include <frida-gum.h>
+#include "util/PathText.hpp"
 
-#include <dlfcn.h>
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <Windows.h>
+#else
+#  include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -98,6 +107,8 @@ std::atomic<int> g_original_bp_rays{0};
 std::atomic<int> g_original_aabbs{0};
 std::atomic<int> g_original_sync{0};
 std::atomic<bool> g_dtor_delete_world{false};
+std::atomic<int> g_dtor_vtable_restored{0};
+void** g_dtor_expected_world_vtable = nullptr;
 std::atomic<bool> g_dtor_gate_enabled{false};
 std::mutex g_dtor_gate_mutex;
 std::condition_variable g_dtor_gate_cv;
@@ -111,13 +122,22 @@ bool g_destroy_gate_release = false;
 std::atomic<int> g_gated_destroy_calls{0};
 const DJApi* g_destroy_gate_real_api = nullptr;
 
+#if defined(_MSC_VER)
+__declspec(noinline) int fake_step_simulation(void*, float, int max_substeps, float) {
+    // Fast replacement writes a full redirect over the prologue; keep enough
+    // relocatable entry bytes, as the real stepSimulation anchor has.
+    __nop(); __nop(); __nop(); __nop(); __nop(); __nop(); __nop(); __nop();
+    __nop(); __nop(); __nop(); __nop(); __nop(); __nop(); __nop(); __nop();
+    g_original_steps.fetch_add(1);
+    return max_substeps;
+}
+#else
 __attribute__((noinline)) int fake_step_simulation(void*, float, int max_substeps, float) {
-    // Fast replacement writes a 16-byte full redirect over the prologue; keep
-    // enough relocatable entry bytes, as the real stepSimulation anchor has.
     asm volatile(".rept 16\n nop\n .endr\n" ::: "memory");
     g_original_steps.fetch_add(1);
     return max_substeps;
 }
+#endif
 
 void gate_fake_dtor() {
     if (!g_dtor_gate_enabled.load()) return;
@@ -127,16 +147,38 @@ void gate_fake_dtor() {
     g_dtor_gate_cv.wait(lock, [] { return g_dtor_gate_release; });
 }
 
+void note_dtor_vtable(void* self) {
+    if (g_dtor_expected_world_vtable &&
+        load_at<void*>(self, 0) == static_cast<void*>(g_dtor_expected_world_vtable))
+        g_dtor_vtable_restored.fetch_add(1);
+}
+
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+void* fake_world_dtor_scalar(void* self, unsigned int flags) {
+    gate_fake_dtor();
+    note_dtor_vtable(self);
+    if (flags & 1u) {
+        g_original_dtor_deleting.fetch_add(1);
+        if (g_dtor_delete_world.load()) delete[] static_cast<std::uint8_t*>(self);
+    } else {
+        g_original_dtor_complete.fetch_add(1);
+    }
+    return self;
+}
+#else
 void fake_world_dtor_complete(void* self) {
     gate_fake_dtor();
+    note_dtor_vtable(self);
     g_original_dtor_complete.fetch_add(1);
     if (g_dtor_delete_world.load()) delete[] static_cast<std::uint8_t*>(self);
 }
 void fake_world_dtor_deleting(void* self) {
     gate_fake_dtor();
+    note_dtor_vtable(self);
     g_original_dtor_deleting.fetch_add(1);
     if (g_dtor_delete_world.load()) delete[] static_cast<std::uint8_t*>(self);
 }
+#endif
 
 void gated_backend_destroy(void* world) {
     if (g_destroy_gate_enabled.load()) {
@@ -164,7 +206,21 @@ void fake_aabb_original(void*, const void*, const void*, void*) {
 using StepFn = int (*)(void*, float, int, float);
 using RayFn = void (*)(void*, const void*, const void*, void*);
 using AabbFn = void (*)(void*, const void*, const void*, void*);
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+using DtorFn = void* (*)(void*, unsigned int);
+void* call_world_dtor(void** table, void* world, bool deleting) {
+    auto dtor = reinterpret_cast<DtorFn>(table[bb::world_vtable::kDtor]);
+    return dtor ? dtor(world, deleting ? 1u : 0u) : nullptr;
+}
+#else
 using DtorFn = void (*)(void*);
+void* call_world_dtor(void** table, void* world, bool deleting) {
+    auto dtor = reinterpret_cast<DtorFn>(
+            table[deleting ? bb::world_vtable::kDtorDeleting : bb::world_vtable::kDtorComplete]);
+    if (dtor) dtor(world);
+    return nullptr;
+}
+#endif
 
 // ---- fake gContactProcessedCallback slot + refreshContactPoints bytes ------
 void* g_contact_callback_slot = nullptr;
@@ -213,20 +269,19 @@ bool fake_contact_callback(void* manifold, void* body0, void* body1) {
     if (mode == ContactMode::DestroyWorld && g_contact_world) {
         g_contact_mode = ContactMode::None;
         auto** table = *reinterpret_cast<void***>(g_contact_world);
-        auto dtor = reinterpret_cast<DtorFn>(table[1]);
-        dtor(g_contact_world);
+        call_world_dtor(table, g_contact_world, true);
     } else if (mode == ContactMode::DestroyThenQuery) {
         g_contact_mode = ContactMode::None;
         run_destroy_then_query();
     } else if (mode == ContactMode::ReenterSteps && g_contact_world) {
         g_contact_mode = ContactMode::None;
         auto** table = *reinterpret_cast<void***>(g_contact_world);
-        auto step = reinterpret_cast<StepFn>(table[13]);
+        auto step = reinterpret_cast<StepFn>(table[bb::world_vtable::kStepSimulation]);
         g_reentrant_return = step(g_contact_world, 1.0f / 60.0f, 1, 1.0f / 60.0f);
         g_reentrant_calls.fetch_add(1);
         if (g_contact_other_world) {
             auto** other = *reinterpret_cast<void***>(g_contact_other_world);
-            auto other_step = reinterpret_cast<StepFn>(other[13]);
+            auto other_step = reinterpret_cast<StepFn>(other[bb::world_vtable::kStepSimulation]);
             g_reentrant_other_return =
                     other_step(g_contact_other_world, 1.0f / 60.0f, 1, 1.0f / 60.0f);
             g_reentrant_calls.fetch_add(1);
@@ -255,9 +310,17 @@ void build_refresh_code() {
     p[8] = 0x85;
     p[9] = 0xC0;
     p[10] = 0x74;
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    p[11] = 0x14;
+    const std::uint8_t suffix[14] = {
+        0x4C, 0x8B, 0x87, 0x18, 0x03, 0x00, 0x00,
+        0x48, 0x8B, 0x97, 0x10, 0x03, 0x00, 0x00};
+    std::memcpy(p + 12, suffix, sizeof(suffix));
+#else
     p[11] = 0x10;
     const std::uint8_t suffix[8] = {0x49, 0x8B, 0x94, 0x24, 0x10, 0x03, 0x00, 0x00};
     std::memcpy(p + 12, suffix, sizeof(suffix));
+#endif
 }
 
 // ---- fake Bullet world/objects using BulletLayout offsets ------------------
@@ -270,8 +333,31 @@ struct RttiOther {
 const std::type_info* g_fake_typeinfo = &typeid(RttiProbe);
 const std::type_info* g_fake_bp_typeinfo = &typeid(RttiProbe);
 
+#if defined(_WIN32)
+// MSVC fixture guard: place each fake vtable at the start of a readable page
+// whose preceding page is PAGE_NOACCESS. Reading original_vtable[-2] (the
+// Itanium offset-to-top slot) faults immediately; Bridge must never do that.
+void** alloc_guarded_vtable(std::size_t slots, void*& raw_out) {
+    constexpr std::size_t kPage = 4096;
+    void* raw = VirtualAlloc(nullptr, kPage * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!raw) return nullptr;
+    DWORD old_protect = 0;
+    if (!VirtualProtect(raw, kPage, PAGE_NOACCESS, &old_protect)) {
+        VirtualFree(raw, 0, MEM_RELEASE);
+        return nullptr;
+    }
+    auto** table = reinterpret_cast<void**>(static_cast<std::uint8_t*>(raw) + kPage);
+    std::memset(table, 0, slots * sizeof(void*));
+    raw_out = raw;
+    return table;
+}
+#endif
+
 struct FakeWorld {
     std::vector<std::uint8_t*> blocks;
+#if defined(_WIN32)
+    std::vector<void*> guarded_vtables;
+#endif
     std::uint8_t* world = nullptr;
     bool owns_world = true;
     std::uint8_t* broadphase = nullptr;
@@ -288,6 +374,9 @@ struct FakeWorld {
     FakeWorld& operator=(const FakeWorld&) = delete;
     ~FakeWorld() {
         for (std::uint8_t* block : blocks) delete[] block;
+#if defined(_WIN32)
+        for (void* raw : guarded_vtables) VirtualFree(raw, 0, MEM_RELEASE);
+#endif
     }
 
     std::uint8_t* alloc(std::size_t size) {
@@ -311,6 +400,16 @@ struct FakeWorld {
             world = alloc(0x200);
         }
         broadphase = alloc(0x100);
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+        void* world_vt_raw = nullptr;
+        void* bp_vt_raw = nullptr;
+        vtable = alloc_guarded_vtable(48, world_vt_raw);
+        bp_vtable = alloc_guarded_vtable(16, bp_vt_raw);
+        guarded_vtables.push_back(world_vt_raw);
+        guarded_vtables.push_back(bp_vt_raw);
+        if (!vtable || !bp_vtable) std::abort();
+        vtable[bb::world_vtable::kDtor] = reinterpret_cast<void*>(&fake_world_dtor_scalar);
+#else
         void** vt_base = reinterpret_cast<void**>(alloc(50 * sizeof(void*)));
         vtable = vt_base + 2;
         vtable[-2] = nullptr;
@@ -321,13 +420,20 @@ struct FakeWorld {
         bp_vtable[-1] = const_cast<std::type_info*>(g_fake_bp_typeinfo);
         for (std::size_t i = 0; i < 48; ++i) vtable[i] = nullptr;
         for (std::size_t i = 0; i < 16; ++i) bp_vtable[i] = nullptr;
-        vtable[0] = reinterpret_cast<void*>(&fake_world_dtor_complete);
-        vtable[1] = reinterpret_cast<void*>(&fake_world_dtor_deleting);
-        vtable[8] = reinterpret_cast<void*>(&fake_ray_original);
-        vtable[13] = reinterpret_cast<void*>(&fake_step_simulation);
-        vtable[20] = reinterpret_cast<void*>(&fake_world_sync);
-        bp_vtable[6] = reinterpret_cast<void*>(&fake_bp_ray_original);
-        bp_vtable[7] = reinterpret_cast<void*>(&fake_aabb_original);
+        vtable[bb::world_vtable::kDtorComplete] =
+                reinterpret_cast<void*>(&fake_world_dtor_complete);
+        vtable[bb::world_vtable::kDtorDeleting] =
+                reinterpret_cast<void*>(&fake_world_dtor_deleting);
+#endif
+        vtable[bb::world_vtable::kRayTest] = reinterpret_cast<void*>(&fake_ray_original);
+        vtable[bb::world_vtable::kStepSimulation] =
+                reinterpret_cast<void*>(&fake_step_simulation);
+        vtable[bb::world_vtable::kSynchronizeMotionStates] =
+                reinterpret_cast<void*>(&fake_world_sync);
+        bp_vtable[bb::broadphase_vtable::kRayTest] =
+                reinterpret_cast<void*>(&fake_bp_ray_original);
+        bp_vtable[bb::broadphase_vtable::kAabbTest] =
+                reinterpret_cast<void*>(&fake_aabb_original);
         objects.reserve(64);
         store_at<void*>(world, 0, vtable);
         store_at<void*>(world, bb::world::kCollisionObjectsData, objects.data());
@@ -392,7 +498,7 @@ struct FakeWorld {
 
     void configure_single_child_compound(std::uint8_t* parent, std::uint8_t* child_shape,
                                          float ox, float oy, float oz, bool rotated = false) {
-        std::uint8_t* child = alloc(0x58);
+        std::uint8_t* child = alloc(bb::shape::kCompoundChildSize);
         store_at<void*>(child, bb::shape::kCompoundChildShape, child_shape);
         const float origin[3] = {ox, oy, oz};
         bb::write_identity_transform(child, bb::shape::kCompoundChildTransform, origin);
@@ -423,9 +529,9 @@ struct FakeWorld {
         const float default_scaling[3] = {1.0f, 1.0f, 1.0f};
         bb::write_vec3(mesh, bb::shape::kMeshScaling,
                        scaling_override ? scaling_override : default_scaling);
-        store_at<std::int32_t>(mesh, 0x1c, parts);
+        store_at<std::int32_t>(mesh, bb::shape::kMeshPartCount, parts);
         std::uint8_t* array = alloc(static_cast<std::size_t>(parts) * 0x30);
-        store_at<void*>(mesh, 0x28, array);
+        store_at<void*>(mesh, bb::shape::kMeshPartsData, array);
         for (int p = 0; p < parts; ++p) {
             std::uint8_t* im = array + static_cast<std::size_t>(p) * 0x30;
             const float default_verts[9] = {0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f};
@@ -520,7 +626,7 @@ void** world_clone_vtable(const FakeWorld& w) {
 
 int step_world(FakeWorld& w, float dt, int max_steps, float fixed) {
     auto** vtable = world_clone_vtable(w);
-    auto step = reinterpret_cast<StepFn>(vtable[13]);
+    auto step = reinterpret_cast<StepFn>(vtable[bb::world_vtable::kStepSimulation]);
     return step(w.world, dt, max_steps, fixed);
 }
 
@@ -593,12 +699,21 @@ float fake_ray_add_result(void* self, void* local, bool) {
 
 void fake_ray_dtor0(void*) {}
 void fake_ray_dtor1(void*) {}
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+void* g_ray_callback_vtable[4] = {
+        reinterpret_cast<void*>(&fake_ray_dtor0),
+        reinterpret_cast<void*>(&fake_ray_needs_collision),
+        reinterpret_cast<void*>(&fake_ray_add_result),
+        nullptr,
+};
+#else
 void* g_ray_callback_vtable[4] = {
         reinterpret_cast<void*>(&fake_ray_dtor0),
         reinterpret_cast<void*>(&fake_ray_dtor1),
         reinterpret_cast<void*>(&fake_ray_needs_collision),
         reinterpret_cast<void*>(&fake_ray_add_result),
 };
+#endif
 
 struct FakeAabbCallback {
     void** vtable;
@@ -620,18 +735,25 @@ bool fake_aabb_process(const void* self, void* proxy) {
 
 void fake_aabb_dtor0(void*) {}
 void fake_aabb_dtor1(void*) {}
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+void* FakeAabbCallback::g_aabb_vtable[3] = {
+        reinterpret_cast<void*>(&fake_aabb_dtor0),
+        reinterpret_cast<void*>(&fake_aabb_process),
+        nullptr,
+};
+#else
 void* FakeAabbCallback::g_aabb_vtable[3] = {
         reinterpret_cast<void*>(&fake_aabb_dtor0),
         reinterpret_cast<void*>(&fake_aabb_dtor1),
         reinterpret_cast<void*>(&fake_aabb_process),
 };
+#endif
 
 void run_destroy_then_query() {
     if (!g_contact_world) return;
     void* world = g_contact_world;
     auto** world_table = *reinterpret_cast<void***>(world);
     auto ray_fn = reinterpret_cast<RayFn>(world_table[bb::world_vtable::kRayTest]);
-    auto dtor = reinterpret_cast<DtorFn>(world_table[1]);
     void* broadphase = load_at<void*>(world, bb::world::kBroadphase);
     void** bp_table = broadphase ? *reinterpret_cast<void***>(broadphase) : nullptr;
     using BroadRayFnLocal = void (*)(void*, const void*, const void*, void*,
@@ -642,7 +764,7 @@ void run_destroy_then_query() {
     auto bp_aabb_fn = bp_table
             ? reinterpret_cast<AabbFn>(bp_table[bb::broadphase_vtable::kAabbTest])
             : nullptr;
-    dtor(world);
+    call_world_dtor(world_table, world, true);
     const float from[4] = {0.0f, 2.0f, 0.0f, 0.0f};
     const float to[4] = {0.0f, -2.0f, 0.0f, 0.0f};
     if (ray_fn) {
@@ -709,6 +831,8 @@ void reset_globals() {
     g_gated_destroy_calls = 0;
     g_destroy_gate_real_api = nullptr;
     g_dtor_delete_world = false;
+    g_dtor_vtable_restored = 0;
+    g_dtor_expected_world_vtable = nullptr;
     g_logs.clear();
 }
 
@@ -916,11 +1040,17 @@ void test_bridge_basic() {
     CHECK(g_last_contact_lifetime == 1);
     CHECK(read_total_force_x(sphere_body) == 0.0f);
 
-    // Itanium metadata slots (-2/-1) are copied alongside positive slots.
     auto** clone_vtable = world_clone_vtable(w1);
     auto** clone_bp_vtable = reinterpret_cast<void**>(load_at<void*>(w1.broadphase, 0));
     CHECK(clone_vtable != original_vtable);
     CHECK(clone_bp_vtable != original_bp_vtable);
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    // MSVC has one scalar deleting dtor slot and no Itanium -2/-1 metadata.
+    // The guarded fixture vtable places [-2] in a PAGE_NOACCESS page, so
+    // reaching this point proves Bridge never dereferenced original_vtable[-2].
+    CHECK(clone_vtable[bb::world_vtable::kDtor] != original_vtable[bb::world_vtable::kDtor]);
+#else
+    // Itanium metadata slots (-2/-1) are copied alongside positive slots.
     CHECK(clone_vtable[-2] == original_vtable[-2]);
     CHECK(clone_vtable[-1] == original_vtable[-1]);
     CHECK(clone_bp_vtable[-2] == original_bp_vtable[-2]);
@@ -929,6 +1059,7 @@ void test_bridge_basic() {
     auto* rtti_probe = reinterpret_cast<RttiProbe*>(w1.world);
     CHECK(typeid(*rtti_probe) == typeid(RttiProbe));
     CHECK(dynamic_cast<RttiOther*>(rtti_probe) == nullptr);
+#endif
 
     // Second world: independent state and clean destroy notification.
     FakeWorld w2;
@@ -941,9 +1072,8 @@ void test_bridge_basic() {
     CHECK(engine.stats().worlds_registered == 2);
     CHECK(read_position_y(box_body) < 4.0f);
     auto** w2_vtable = world_clone_vtable(w2);
-    auto w2_dtor = reinterpret_cast<DtorFn>(w2_vtable[1]);
     const auto before_dtor = g_original_dtor_deleting.load();
-    w2_dtor(w2.world);
+    call_world_dtor(w2_vtable, w2.world, true);
     CHECK(g_original_dtor_deleting.load() == before_dtor + 1);
     CHECK(engine.stats().worlds_destroyed == 1);
     CHECK(any_log_contains("world destroyed"));
@@ -958,6 +1088,67 @@ void test_bridge_basic() {
     CHECK(fake_step_simulation(w1.world, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
     CHECK(g_original_steps.load() == before_after_shutdown + 1);
     CHECK(any_log_contains("[physics_jolt] shutdown"));
+}
+
+// ---- MSVC ABI specifics: scalar dtor flags, decoder refusal, guard page -----
+void test_msvc_abi_specifics() {
+#if DS_PHYSICS_JOLT_MSVC_GAME_ABI
+    CHECK(sizeof(bb::LocalRayResult) == 0x30);
+    CHECK(alignof(bb::LocalRayResult) >= 16);
+
+    const DJApi* api = dj_get_api(DJ_ABI_VERSION);
+    CHECK(api != nullptr);
+    for (unsigned int flags : {0u, 1u}) {
+        reset_globals();
+        g_contact_callback_slot = reinterpret_cast<void*>(&fake_contact_callback);
+        auto anchors = fake_anchors();
+        Bridge bridge(anchors);
+        Engine engine;
+        engine.SetLogger(&capture_log, nullptr);
+        engine.options.log_every = 1000;
+        CHECK(engine.Initialize(&bridge, api));
+        FakeWorld w;
+        w.init();
+        add_plane_and_sphere(w, nullptr, 2.0f);
+        CHECK(step_world(w, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
+        auto** clone = world_clone_vtable(w);
+        CHECK(clone != w.vtable);
+        g_dtor_expected_world_vtable = w.vtable;
+        g_dtor_vtable_restored = 0;
+        g_dtor_delete_world = flags == 1u;
+        const auto before_complete = g_original_dtor_complete.load();
+        const auto before_deleting = g_original_dtor_deleting.load();
+        void* result = call_world_dtor(clone, w.world, flags == 1u);
+        CHECK(result == w.world);
+        if (flags == 1u) {
+            CHECK(g_original_dtor_deleting.load() == before_deleting + 1);
+            CHECK(g_original_dtor_complete.load() == before_complete);
+            w.release_world_ownership(); // original scalar deleting dtor freed it
+        } else {
+            CHECK(g_original_dtor_complete.load() == before_complete + 1);
+            CHECK(g_original_dtor_deleting.load() == before_deleting);
+            g_dtor_delete_world = false;
+        }
+        // Bridge must restore original_vtable BEFORE invoking the original dtor.
+        CHECK(g_dtor_vtable_restored.load() == 1);
+        g_dtor_expected_world_vtable = nullptr;
+        engine.Shutdown();
+    }
+
+    // Corrupted/negative MSVC gContactProcessedCallback decoder patterns must
+    // be refused (je displacement, first suffix, second suffix).
+    for (int variant = 0; variant < 3; ++variant) {
+        reset_globals();
+        build_refresh_code();
+        constexpr std::size_t base = 0x40;
+        if (variant == 0) g_refresh_code[base + 11] = 0x15;
+        else if (variant == 1) g_refresh_code[base + 12] = 0x4D;
+        else g_refresh_code[base + 19] = 0x49;
+        Bridge bad(physics_jolt::Anchors{reinterpret_cast<void*>(&fake_step_simulation),
+                                         g_refresh_code});
+        CHECK(bad.contact_callback_slot() == nullptr);
+    }
+#endif
 }
 
 // ---- B5/R2 query semantics and streaming -----------------------------------
@@ -1439,7 +1630,7 @@ void test_destructor_drain_threads() {
         std::atomic<bool> a_done{false};
         std::thread a([&] {
             auto** vt = world_clone_vtable(w);
-            reinterpret_cast<DtorFn>(vt[1])(w.world);
+            call_world_dtor(vt, w.world, true);
             a_done.store(true);
         });
         {
@@ -1513,7 +1704,7 @@ void test_destructor_drain_threads() {
         std::atomic<bool> a_done{false};
         std::thread a([&] {
             auto** vt = world_clone_vtable(w);
-            reinterpret_cast<DtorFn>(vt[1])(w.world);
+            call_world_dtor(vt, w.world, true);
             a_done.store(true);
         });
         {
@@ -1988,7 +2179,7 @@ void test_fallback_cleanup_and_reuse() {
         for (int i = 0; i < 5; ++i)
             CHECK(step_world(reused, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
         auto** reused_vt = world_clone_vtable(reused);
-        reinterpret_cast<DtorFn>(reused_vt[1])(reused.world);
+        call_world_dtor(reused_vt, reused.world, true);
     }
 
     // N4: active taken-over world -> runtime backend failure/fallback ->
@@ -2010,7 +2201,7 @@ void test_fallback_cleanup_and_reuse() {
         CHECK(load_at<void*>(active.world, 0) == static_cast<void*>(active.vtable));
 
         const auto before_native_dtor = g_original_dtor_deleting.load();
-        reinterpret_cast<DtorFn>(active.vtable[1])(active.world);
+        call_world_dtor(active.vtable, active.world, true);
         CHECK(g_original_dtor_deleting.load() == before_native_dtor + 1);
 
         void* address = active.world;
@@ -2023,7 +2214,7 @@ void test_fallback_cleanup_and_reuse() {
         for (int i = 0; i < 5; ++i)
             CHECK(step_world(reused, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
         auto** reused_vt = world_clone_vtable(reused);
-        reinterpret_cast<DtorFn>(reused_vt[1])(reused.world);
+        call_world_dtor(reused_vt, reused.world, true);
     }
     engine.Shutdown();
 }
@@ -2039,7 +2230,7 @@ void test_failure_boundaries() {
         FakeWorld w;
         w.init();
         auto** vtable = reinterpret_cast<void**>(load_at<void*>(w.world, 0));
-        auto step = reinterpret_cast<StepFn>(vtable[13]);
+        auto step = reinterpret_cast<StepFn>(vtable[bb::world_vtable::kStepSimulation]);
         CHECK(step(w.world, 1.0f / 60.0f, 1, 1.0f / 60.0f) == 1);
         CHECK(g_original_steps.load() == 1);
     }
@@ -2122,17 +2313,32 @@ void test_failure_boundaries() {
         CHECK(!physics_jolt_plugin::LoadBackendFile(no_symbol, &loaded, &handle, error));
         CHECK(loaded == nullptr && handle == nullptr);
         CHECK(error.find("dj_get_api") != std::string::npos);
+#if defined(_WIN32)
+        CHECK(GetModuleHandleW(ds::util::path_from_utf8(no_symbol).filename().wstring().c_str()) ==
+              nullptr);
+#else
         CHECK(dlopen(no_symbol, RTLD_NOW | RTLD_NOLOAD) == nullptr);
+#endif
         error.clear();
         handle = reinterpret_cast<void*>(0x1);
         CHECK(!physics_jolt_plugin::LoadBackendFile(bad_abi, &loaded, &handle, error));
         CHECK(loaded == nullptr && handle == nullptr);
         CHECK(error.find("ABI") != std::string::npos);
+#if defined(_WIN32)
+        CHECK(GetModuleHandleW(ds::util::path_from_utf8(bad_abi).filename().wstring().c_str()) ==
+              nullptr);
+#else
         CHECK(dlopen(bad_abi, RTLD_NOW | RTLD_NOLOAD) == nullptr);
+#endif
         error.clear();
         handle = reinterpret_cast<void*>(0x1);
+#if defined(_WIN32)
+        CHECK(!physics_jolt_plugin::LoadBackendFile("nonexistent_dj_backend_xyz.dll",
+                                                    &loaded, &handle, error));
+#else
         CHECK(!physics_jolt_plugin::LoadBackendFile("/nonexistent/libdj_backend.so",
                                                     &loaded, &handle, error));
+#endif
         CHECK(loaded == nullptr && handle == nullptr && !error.empty());
     }
 }
@@ -2144,6 +2350,7 @@ int main() {
     build_refresh_code();
     test_adapter();
     test_bridge_basic();
+    test_msvc_abi_specifics();
     test_queries();
     test_ray_flags_and_terrain();
     test_lifecycle();
