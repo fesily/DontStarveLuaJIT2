@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 
 #ifdef _WIN32
 #  include <frida-gum.h>
@@ -52,13 +53,27 @@ public:
             ctx.upload = fps + 2;
             return true;
         }();
-        if (!ready) return 0;
+        if (!ready) {
+            std::fprintf(stderr, "[network.tick] prepare failed: anchors unavailable\n");
+            std::fflush(stderr);
+            return 0;
+        }
         if (!host_is_client) download_tick = upload_tick;
         upload_tick = std::min<char>(120, upload_tick);
         protect_memory_writer(ctx.upload, upload_tick);
         protect_memory_writer(ctx.uploadtime, static_cast<char>(static_cast<int>(1000.0 / upload_tick)));
         download_tick = std::min<char>(120, download_tick);
         protect_memory_writer(ctx.download, download_tick);
+        std::fprintf(stderr,
+                     "[network.tick] patched host=%s upload=%d uploadtime=%d download=%d upload_addr=%p uploadtime_addr=%p download_addr=%p\n",
+                     host_is_client ? "client" : "server",
+                     static_cast<int>(*ctx.upload),
+                     static_cast<int>(*ctx.uploadtime),
+                     static_cast<int>(*ctx.download),
+                     static_cast<const void*>(ctx.upload),
+                     static_cast<const void*>(ctx.uploadtime),
+                     static_cast<const void*>(ctx.download));
+        std::fflush(stderr);
         return 0;
 #else
         (void)upload_tick;

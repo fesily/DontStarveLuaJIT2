@@ -10,6 +10,7 @@
 #include <optional>
 #include <memory_resource>
 #include <cstdlib>
+#include <atomic>
 
 static NetworkRpcSdk::INetworkRpc *network_rpc_sdk() {
     return NetworkRpcSdk::GetNetworkRpc();
@@ -187,6 +188,19 @@ static void ResetNextRpcInfo(GumInvocationContext *context) {
     next_reliability.reset();
     next_orderingChannel.reset();
 
+    const auto old_prio = reinterpret_cast<intptr_t>(gum_invocation_context_get_nth_argument(context, 3));
+    const auto old_rel = reinterpret_cast<intptr_t>(gum_invocation_context_get_nth_argument(context, 4));
+    const auto old_ch = reinterpret_cast<intptr_t>(gum_invocation_context_get_nth_argument(context, 5));
+    if (packetPriority && reliability) {
+        static std::atomic<unsigned> s_logged{0};
+        if (s_logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+            spdlog::info("[network.rpc] override applied priority {}->{} reliability {}->{} channel {}->{}",
+                         static_cast<int>(old_prio), static_cast<int>(*packetPriority),
+                         static_cast<int>(old_rel), static_cast<int>(*reliability),
+                         static_cast<int>(old_ch & 0xff),
+                         orderingChannel ? static_cast<int>(*orderingChannel) : -1);
+        }
+    }
     if (packetPriority) {
         gum_invocation_context_replace_nth_argument(context, 3, (gpointer) (size_t) *packetPriority);
     }
@@ -215,6 +229,10 @@ NetworkRpcStart GameNetWorkHookRpc4() {
         spdlog::error("[network.rpc] required SDK anchors unavailable");
         return NetworkRpcStart::Failed;
     }
+    spdlog::info("[network.rpc] native hooks attached rpc4_signal=0x{:x} component_serialize=0x{:x} ordered_streams=0x{:x}",
+                 static_cast<unsigned long long>(rpc4_signal),
+                 static_cast<unsigned long long>(component_serialize),
+                 static_cast<unsigned long long>(ordered_streams));
 
     auto reset_listener = gum_make_probe_listener(
         +[](GumInvocationContext *context, gpointer) { ResetNextRpcInfo(context); }, nullptr, nullptr);

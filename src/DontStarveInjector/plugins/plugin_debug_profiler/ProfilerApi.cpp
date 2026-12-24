@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <frida-gum.h>
+#include <spdlog/spdlog.h>
 #include "util/frida_gum_interceptor.hpp"
 
 bool tracy_active = false;
@@ -37,6 +38,7 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_replace_profiler_api() {
         return 0;
     }
     if (!Hook((uint8_t *) push_addr, (uint8_t *) hook_profiler_push)) {
+        spdlog::error("[debug.profiler] FrameProfiler::Push hook failed");
         return 0;
     }
 #ifdef __linux__
@@ -56,10 +58,14 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_replace_profiler_api() {
                     GUM_INVOCATION_LISTENER(linstener.cproxy), (void *) "lua_gc");
 #endif
     replaced = 1;
+    spdlog::info("[debug.profiler] hooks installed push={:#x} pop={:#x}",
+                 static_cast<unsigned long long>(push_addr),
+                 static_cast<unsigned long long>(pop_addr));
     return replaced;
 #endif
 }
 
 DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_enable_tracy(int en) {
     tracy_active = en != 0;
+    spdlog::info("[debug.profiler] tracy_active={}", en);
 }

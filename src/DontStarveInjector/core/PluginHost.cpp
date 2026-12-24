@@ -6,6 +6,7 @@
 #  include "NativeModuleHost.hpp"
 #  include "PackagedModule.hpp"
 #  include "PluginPath.hpp"
+#  include "util/PathText.hpp"
 #  include <fstream>
 #  include <iterator>
 #endif
@@ -247,11 +248,11 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
                          detail.c_str(), files.size(), roots.size());
             for (const auto &f : files)
                 std::fprintf(stderr, "[native-sdk] candidate: %s\n",
-                             f.generic_string().c_str());
+                             ds::util::path_to_utf8(f).c_str());
             if (const auto *rt = native_sdk_host_->runtime()) {
                 for (const auto &[p, why] : rt->rejected())
                     std::fprintf(stderr, "[native-sdk] rejected %s: %s\n",
-                                 p.generic_string().c_str(), why.c_str());
+                                 ds::util::path_to_utf8(p).c_str(), why.c_str());
                 for (const auto &[id, why] : rt->excluded())
                     std::fprintf(stderr, "[native-sdk] excluded %s: %s\n", id.c_str(), why.detail.c_str());
                 for (const auto &[id, why] : rt->failures())

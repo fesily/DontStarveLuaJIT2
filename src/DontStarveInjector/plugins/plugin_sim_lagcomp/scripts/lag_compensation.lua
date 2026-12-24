@@ -39,6 +39,8 @@ local function row_rtt_ms(client)
 end
 
 local cached_rtt_map = {}
+local seen_rtt = {}
+local snapshot_seen = {}
 
 local function alloc_slot()
     local n = #free_slots
@@ -54,16 +56,25 @@ local function free_slot(slot)
 end
 
 local function on_player_joined(world, player)
+    if not player then return end
     local userid = player.userid
-    if not userid or userid == "" then return end
+    if not userid or userid == "" then
+        print("[sim.lagcomp] player joined without userid; slot not allocated")
+        return
+    end
     if player_slots[userid] then return end
 
     local slot = alloc_slot()
-    if not slot then return end
+    if not slot then
+        print("[sim.lagcomp] no free slot for userid=" .. tostring(userid))
+        return
+    end
     player_slots[userid] = { slot = slot }
+    print("[sim.lagcomp] player slot userid=" .. tostring(userid) .. " slot=" .. tostring(slot))
 end
 
 local function on_player_left(world, player)
+    if not player then return end
     local userid = player.userid
     if not userid then return end
     local entry = player_slots[userid]
@@ -93,6 +104,12 @@ local function refresh_rtt_map()
             if type(rtt_ms) == "number" then
                 map[client.userid] = rtt_ms / 2000.0
                 saw_native = saw_native or source == "native"
+                if seen_rtt[client.userid] ~= rtt_ms then
+                    seen_rtt[client.userid] = rtt_ms
+                    print("[sim.lagcomp] rtt userid=" .. tostring(client.userid)
+                        .. " ms=" .. tostring(rtt_ms) .. " source=" .. tostring(source)
+                        .. " half_rtt_s=" .. tostring(rtt_ms / 2000.0))
+                end
             end
         end
     end
@@ -116,6 +133,11 @@ local function update_all_snapshots()
             if ent_ud then
                 local raw_ptr = get_raw_ptr(ent_ud)
                 if raw_ptr then
+                    if not snapshot_seen[entry.slot] then
+                        snapshot_seen[entry.slot] = true
+                        print("[sim.lagcomp] snapshot slot=" .. tostring(entry.slot)
+                            .. " userid=" .. tostring(userid) .. " half_rtt=" .. tostring(half_rtt))
+                    end
                     update_snapshot(raw_ptr, entry.slot, half_rtt)
                 end
             end
@@ -126,6 +148,7 @@ end
 local sim = g("TheSim")
 local sim_mt = sim and getmetatable(sim) and getmetatable(sim).__index
 if not sim_mt then
+    print("[sim.lagcomp] skipped: TheSim metatable unavailable")
     return
 end
 local original_FindEntities = sim_mt.FindEntities
@@ -139,6 +162,7 @@ end
 
 local add_sim_post_init = ctx.mod_env and rawget(ctx.mod_env, "AddSimPostInit")
 if type(add_sim_post_init) ~= "function" then
+    print("[sim.lagcomp] skipped: AddSimPostInit unavailable")
     return
 end
 add_sim_post_init(function()
@@ -150,9 +174,13 @@ add_sim_post_init(function()
     local frame_count = g("FRAMES")
     MAX_SLOTS = (net and net:GetServerMaxPlayers()) or 6
     if not world or not world.ismastersim then
+        print("[sim.lagcomp] inactive phase=not_mastersim")
         return
     end
     init(MAX_SLOTS)
+    print("[sim.lagcomp] active slots=" .. tostring(MAX_SLOTS)
+        .. " scheduler=" .. tostring(scheduler ~= nil)
+        .. " staticScheduler=" .. tostring(staticScheduler ~= nil))
 
     for i = MAX_SLOTS - 1, 0, -1 do
         free_slots[#free_slots + 1] = i

@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstring>
 #include <lua.hpp>
+#include <spdlog/spdlog.h>
 #ifndef DISABLE_TRACY_FUTURE
 #include <tracy/TracyC.h>
 #include <tracy/Tracy.hpp>
@@ -57,7 +58,7 @@ struct Profiler {
     int stack = 0;
     lua_State *L = nullptr;
 };
-static thread_local Profiler profiler;
+inline thread_local Profiler profiler;
 
 // FullGC deferred counters live in FullGcPolicy (same DLL).
 // Resolve lua_gc once from the active lua51 module — no core.vm ptr exports.
@@ -102,8 +103,8 @@ static int (*ResolveLuaGcFunc())(void *L, int, int) {
     return cached;
 }
 
-static int frame_gc_time_ns = 0;
-static bool enable_frame_gc = false;
+inline int frame_gc_time_ns = 0;
+inline bool enable_frame_gc = false;
 // Defined in ProfilerApi.cpp (non-static so enable_tracy can set it).
 extern bool tracy_active;
 
@@ -121,12 +122,13 @@ DONTSTARVEINJECTOR_GAME_API inline bool DS_LUAJIT_enable_framegc(bool enable) {
         using Fn = float (*)(void);
         auto *fn = ds::native_host::get_service<Fn>("DS_LUAJIT_get_frame_time_s");
         float ft = fn ? fn() : (1.0f / 30.0f);
-        frame_gc_time_ns = static_cast<int>(ft * 1e9f);
+        frame_gc_time_ns = enable ? static_cast<int>(ft * 1e9f) : 0;
     }
+    spdlog::info("[debug.profiler] framegc={} frame_time_ns={}", enable_frame_gc, frame_gc_time_ns);
     return enable_frame_gc;
 }
 
-static thread_local std::string thread_name;
+inline thread_local std::string thread_name;
 static void set_thread_name(uint32_t /*thread_id*/, const char *name) {
     thread_name = name;
 #ifdef _WIN32
@@ -159,6 +161,7 @@ static int64_t hook_profiler_push(void * /*self*/, const char *zone, const char 
                 if (count >= 600 &&
                     thread_id_count.vaild.compare_exchange_strong(except, true, std::memory_order_relaxed)) {
                     set_thread_name(0, "SimUpdateThread");
+                    spdlog::info("[debug.profiler] FrameGC update thread identified after 600 Update calls");
                     thread_id_count.vaild.store(true, std::memory_order_relaxed);
                 }
             }
@@ -191,7 +194,12 @@ struct ProfilerHooker {
         if (p.stack < 0) {
             p.stack = 0;
         } else if (p.stack == 0 && p.start_time_ns) {
-            if (p.L) {
+            lua_State *gc_lua = p.L;
+            auto *gctx = ds::core_vm::TryGetGameLuaContext();
+            if (!gc_lua && gctx) {
+                gc_lua = gctx->luaState;
+            }
+            if (gc_lua) {
                 /*
                     Performce one update time range
                     < 20ms: good
@@ -210,7 +218,7 @@ struct ProfilerHooker {
                 }
                 p.start_time_ns = 0;
                 if (left_time_ns > 0) {
-                    TryDoGC(p.L, left_time_ns, now);
+                    TryDoGC(gc_lua, left_time_ns, now);
                 }
             } else {
                 p.start_time_ns = 0;
@@ -233,6 +241,11 @@ struct ProfilerHooker {
             return;
         }
         auto luatype = gctx->luaType;
+        static std::atomic_bool s_gc_logged{false};
+        if (!s_gc_logged.exchange(true, std::memory_order_relaxed)) {
+            spdlog::info("[debug.profiler] FrameGC step luatype={} left_ns={} now_ns={}",
+                         static_cast<int>(luatype), left_time, now);
+        }
         ZoneScopedN("frame gc");
         if (luatype == GameLuaType::jit_gen) {
             return;

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -66,6 +67,8 @@ inline bool g_enableBufferPool = false;
 
 // Pool instance — pools raw GL buffer names (GLuint) by (target, usageType, capacityBucket)
 inline BufferNamePool g_bufferNamePool;
+inline std::atomic<uint64_t> g_hookInitCalls{0};
+inline std::atomic<uint64_t> g_hookDtorCalls{0};
 
 #ifdef _WIN32
 void SetRenderHookGlFunctionsWithNew() {
@@ -114,6 +117,7 @@ static void doGlDeleteBuffers(uint32_t count, const uint32_t* names) {
 }
 
 inline void hooked_HWBufferInit(void* hwBuffer, const void* data) {
+    g_hookInitCalls.fetch_add(1, std::memory_order_relaxed);
     if (!g_enableBufferPool) {
         original_HWBufferInit(hwBuffer, data);
         return;
@@ -166,6 +170,7 @@ inline void hooked_HWBufferInit(void* hwBuffer, const void* data) {
 }
 
 inline void hooked_HWBufferDtor(void* hwBuffer) {
+    g_hookDtorCalls.fetch_add(1, std::memory_order_relaxed);
     auto* buf = reinterpret_cast<HWBuffer*>(hwBuffer);
     const uint32_t name = buf->glBufferID;
 
@@ -301,6 +306,12 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vbpool_enabled(bool enable) {
         }
     } else if (!enable && g_hooksInstalled) {
         g_enableBufferPool = false;
+        const auto &stats = g_bufferNamePool.stats();
+        spdlog::info("[RenderHook] pool stats init_calls={} dtor_calls={} hits={} misses={} evictions={} reused_bytes={} pooled={} pool_bytes={}",
+                     g_hookInitCalls.load(std::memory_order_relaxed),
+                     g_hookDtorCalls.load(std::memory_order_relaxed),
+                     stats.hits, stats.misses, stats.evictions, stats.reusedBytes,
+                     g_bufferNamePool.totalPooled(), g_bufferNamePool.totalBytes());
         g_bufferNamePool.drainAll(doGlDeleteBuffers);
         uninstallPoolHooks();
         if (original_BatcherFlush) {
