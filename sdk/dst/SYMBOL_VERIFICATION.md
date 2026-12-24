@@ -247,13 +247,16 @@
 
 ## 7. 覆盖率与结论摘要
 
-- 盘点范围：`sdk/dst/DstSdk.bro` 全部 27 个游戏声明实体（枚举 1、类/命名空间 10、函数/方法/构造析构/虚表槽 25、字段 20）+ `DstSdk.{linux,win,imac}.bro` 全部 25 条 bind（linux 7、win 19、imac 3，含重复）+ `sdk/providers/*` 与 `injector_host/` 中所有游戏侧引用（见 §2.3）。
+- 可重现计数口径（逐表/逐行核验；各表存在同一实体重复列行，不将表行数直接相加称为“声明实体数”）：
+  - `sdk/dst/DstSdk.bro` 核验表行数：§2.1 类型/枚举/类/命名空间核验表 **16** 行；§2.2 函数/方法/构造析构/虚表槽核验表 **25** 行；§3 字段核验表 **20** 行（20 行均为 `DEFER_NO_EVIDENCE`）。
+  - 平台 `.bro` 的 `bind ... = sig(...)` 行数（含跨平台重复）：Linux **8** 行、Windows **22** 行、imac **3** 行，合计 **33** 行；按被绑定声明去重后的唯一目标数为 **24**。
+  - `sdk/providers/*` 与 `injector_host/` 中所有游戏侧引用索引均指向 §2.1/§2.2 同名条目（见 §2.3）。
 - 结论分布：
-  - `RENAME`: 12 项（见清单 4）
+  - `RENAME`: G1 原建议条目 **12** 项；按父会话裁决 `msg_ff281120904d`（严格不改任何签名/语义/数值/锚点/ABI/行为）实际实施 **8 组纯改名**（见 §4）；`FrameProfiler::Push()` 仅名称一致、为保签名/ABI 归为保持现状，未实施。
   - `KEEP_MATCHES`: 12 项（`FrameProfiler` 类、`FrameProfiler::Pop`、`cNetworkClientObject2` 类/方法、`HWBuffer` 类/Init/dtor/vtable TargetType、`Batcher` 类/Flush、`cEntity` 类、`EntityLuaProxy` 类；含 `HWBuffer::TargetType` ABI 备注）
-  - `KEEP_CUSTOM`: 自定义 provider/host 接口及分组命名空间（清单 5）
-  - `DEFER_CONFLICT`: 8 项（`eUsageType`、`CoreVm::lua_module`、`CoreVm::register_debug_getsize`、`RPC4::Signal`、`ReliabilityLayer::SendBitStream`、`NetworkComponentReplica3` 类/ctor/dtor 共 3 项）
-  - `DEFER_NO_EVIDENCE`: 6 个函数/命名空间成员 + 20 个字段项（见清单 5）
+  - `KEEP_CUSTOM`: 自定义 provider/host 接口及分组命名空间（见 §6.2）
+  - `DEFER_CONFLICT`: 6 类（合计 8 项，见 §5.1：`eUsageType`、`CoreVm::lua_module`、`CoreVm::register_debug_getsize`、`RPC4::Signal`、`ReliabilityLayer::SendBitStream`、`NetworkComponentReplica3` 类/ctor/dtor 共 3 项）
+  - `DEFER_NO_EVIDENCE`: 6 个函数/命名空间成员 + 20 个字段项（见 §6.1）
   - `DEFER_OVERLOAD`: 0 项（未发现同一二进制内重载歧义；跨平台实参差异归类到 `DEFER_CONFLICT`）
-- **阻塞/冲突**：发现 1 个高风险枚举值语义冲突（`eUsageType`）、1 个跨平台同名不同真实符号冲突（`register_debug_getsize`）、2 个跨平台签名分裂（`RPC4::Signal` / `SendBitStream`）、1 个不存在类且 ctor/dtor 同址冲突（`NetworkComponentReplica3`）、1 个 anchor 角色/签名/imac 0 命中冲突（`lua_module`），以及 2 个实际解析风险（W `build_type` 过滤器不兼容 `48 8B 05` 指针槽；mac `VerifyMacosVersion` stub 导致 105 候选歧义）。详见 §5。
+- **阻塞/冲突**：6 类 `DEFER_CONFLICT`（见 §5.1：高风险枚举值语义冲突 `eUsageType`、跨平台同名不同真实符号 `register_debug_getsize`、跨平台签名分裂 `RPC4::Signal` / `SendBitStream`、不存在类且 ctor/dtor 同址 `NetworkComponentReplica3`、anchor 角色/签名/imac 0 命中冲突 `lua_module`）与 2 项既有过滤器风险（见 §5.2：W `build_type` 过滤器不兼容 `48 8B 05` 指针槽；mac `VerifyMacosVersion` stub 导致 105 候选歧义）。
 - 报告生成时 `git status --short` 为空（未修改仓库文件，未写 Ghidra 数据库）。
