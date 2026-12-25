@@ -11,6 +11,13 @@ static void check(bool ok, const char *message) {
 
 int main() {
     using Kind = CppDeclaration::Kind;
+    const auto windows_layout = analyze_cpp("x86_64-pc-windows-msvc", R"(
+#undef _CRT_USE_BUILTIN_OFFSETOF
+#include <stddef.h>
+struct HeaderLayout { int first; int second; };
+static_assert(offsetof(HeaderLayout, second) == 4);
+)", "WindowsLayout.hpp");
+    check(!windows_layout.has_errors(), "MSVC offsetof layout check with UCRT stddef.h");
     const std::string triple = "aarch64-linux-android21";
     const std::string source = R"(
 namespace game {

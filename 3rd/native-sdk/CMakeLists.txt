@@ -82,6 +82,7 @@ if(DST_SDK_CLANG_ROOT)
     find_program(clang_driver clang PATHS "${DST_SDK_CLANG_ROOT}/bin" NO_DEFAULT_PATH NO_CACHE REQUIRED)
     execute_process(COMMAND "${clang_driver}" -print-resource-dir OUTPUT_VARIABLE clang_resources
                     OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    file(TO_CMAKE_PATH "${clang_resources}" clang_resources)
     add_library(native_sdk_libclang INTERFACE)
     target_compile_definitions(native_sdk_libclang INTERFACE DST_CLANG_RESOURCES="${clang_resources}")
     target_include_directories(native_sdk_libclang INTERFACE "${clang_include}")

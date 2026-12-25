@@ -33,6 +33,8 @@ namespace native_sdk::clang_detail {
         std::vector<const char *> args{"-x", "c++-header", "-std=c++20", "-target", triple.c_str(), "-resource-dir", DST_CLANG_RESOURCES};
         if (triple.find("android") != std::string::npos)
             args.insert(args.end(), {"-ffreestanding", "-nostdinc++"});
+        if (triple.find("msvc") != std::string::npos)
+            args.insert(args.end(), {"-D_CRT_USE_BUILTIN_OFFSETOF"});
         std::unique_ptr<CXTranslationUnitImpl, decltype(&clang_disposeTranslationUnit)> unit(
                 clang_parseTranslationUnit(index.get(), source.Filename, args.data(), args.size(), &source, 1, flags),
                 clang_disposeTranslationUnit);
