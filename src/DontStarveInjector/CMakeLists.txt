@@ -808,9 +808,20 @@ foreach(_dep IN LISTS _resolved)
   endif()
   execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_dep}" "${DS_OUT}/${_name}")
 endforeach()
+if(DEFINED DS_STUB_DIR AND IS_DIRECTORY "${DS_STUB_DIR}")
+  file(GLOB _stub_dlls "${DS_STUB_DIR}/*.dll")
+  foreach(_stub IN LISTS _stub_dlls)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_stub}" "${DS_OUT}/")
+  endforeach()
+endif()
 ]=])
     # Reuse install seed target list for build-tree stage (same import graph).
     set(_ds_stage_mod_deps_depends ${_ds_mod_deps_seed_targets})
+    set(_ds_stage_stub_args "")
+    if(TARGET ds_sdk_stub_DstSDK)
+        set(_ds_stage_stub_args "-D" "DS_STUB_DIR=$<TARGET_FILE_DIR:ds_sdk_stub_DstSDK>")
+        list(APPEND _ds_stage_mod_deps_depends ds_sdk_windows_contract_artifacts)
+    endif()
     set(_ds_stage_seeds "")
     foreach(_ds_seed_tgt IN LISTS _ds_mod_deps_seed_targets)
         if (_ds_stage_seeds)
@@ -821,6 +832,7 @@ endforeach()
     endforeach()
     add_custom_target(stage_mod_deps ALL
         COMMAND ${CMAKE_COMMAND}
+            ${_ds_stage_stub_args}
             -D "DS_SEEDS=${_ds_stage_seeds}"
             -D "DS_OUT=$<TARGET_FILE_DIR:Injector>/deps"
             -D "DS_DIRS=${_ds_mod_deps_search_dirs};$<TARGET_FILE_DIR:Injector>"

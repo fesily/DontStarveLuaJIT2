@@ -64,11 +64,8 @@ else()
     set(_ds_service_expected_vm luajit)
 endif()
 add_library(ds_lua_bridge_fixture MODULE plugin_module_fixtures/lua_bridge.cpp)
-target_include_directories(ds_lua_bridge_fixture PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
-    ${CMAKE_SOURCE_DIR}/src/SignatureProvider
-    ${CMAKE_SOURCE_DIR}/src/FunctionRelocation
-    ${FRIDA_GUM_INCLUDE_DIR})
+target_link_libraries(ds_lua_bridge_fixture PRIVATE ds_native_sdk_product)
+ds_sdk_link_contracts(ds_lua_bridge_fixture DstSDK InjectorHost)
 set_target_properties(ds_lua_bridge_fixture PROPERTIES
     PREFIX "" OUTPUT_NAME "plugin_lua_bridge"
     LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:test_dynamic_plugin_loader>/loader_fixtures"
