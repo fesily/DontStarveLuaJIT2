@@ -199,11 +199,17 @@ jobs:
               exit 1
             fi
             u=$(cygpath -u "$root" 2>/dev/null || printf '%s' "$root")
-            if [ ! -f "$u/include/clang-c/Index.h" ] || [ ! -f "$u/bin/clang.exe" ] || { [ ! -f "$u/lib/libclang.lib" ] && [ ! -f "$u/lib/clang.lib" ]; }; then
-              echo "::error title=Native SDK LLVM incomplete::${root} lacks include/clang-c/Index.h, bin/clang.exe, or lib/libclang.lib"
+            win_lib="$u/lib/libclang.lib"
+            if [ ! -f "$win_lib" ]; then
+              win_lib="$u/lib/clang.lib"
+            fi
+            if [ ! -f "$u/include/clang-c/Index.h" ] || [ ! -f "$u/bin/clang.exe" ] || [ ! -f "$win_lib" ]; then
+              echo "::error title=Native SDK LLVM incomplete::${root} lacks include/clang-c/Index.h, bin/clang.exe, or libclang.lib/clang.lib"
               exit 1
             fi
             root=$(cygpath -m "$u")
+            echo "$(cygpath -w "$u/bin")" >> "$GITHUB_PATH"
+            echo "Native SDK LLVM bin on PATH: $(cygpath -w "$u/bin")"
           fi
           echo "DST_SDK_CLANG_ROOT=$root" >> "$GITHUB_ENV"
           echo "Native SDK LLVM root: $root"
@@ -211,8 +217,8 @@ jobs:
             "$root/bin/clang" -print-resource-dir
             ls -l "$root/include/clang-c/Index.h" "$root"/lib/libclang.so*
           else
-            "$(cygpath -u "$root")/bin/clang.exe" -print-resource-dir
-            ls -l "$(cygpath -u "$root")/include/clang-c/Index.h" "$(cygpath -u "$root")/lib/libclang.lib"
+            "$u/bin/clang.exe" -print-resource-dir
+            ls -l "$u/include/clang-c/Index.h" "$win_lib"
           fi
       - name: Compute vcpkg binary-cache key
         id: vcpkg-abi

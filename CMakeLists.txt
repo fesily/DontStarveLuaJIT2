@@ -545,7 +545,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     endfunction()
 
     if(NOT DST_SDK_CLANG_ROOT AND NOT "$ENV{DST_SDK_CLANG_ROOT}" STREQUAL "")
-        set(DST_SDK_CLANG_ROOT "$ENV{DST_SDK_CLANG_ROOT}" CACHE PATH "LLVM root for Native SDK Clang analysis")
+        set(DST_SDK_CLANG_ROOT "$ENV{DST_SDK_CLANG_ROOT}" CACHE PATH "LLVM root for Native SDK Clang analysis" FORCE)
     endif()
     if(NOT DST_SDK_CLANG_ROOT)
         set(_ds_clang_candidates "")
