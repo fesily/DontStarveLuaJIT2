@@ -31,7 +31,7 @@ TOKEN_PREFIX = "[lc_probe] TOKEN "
 FATAL_PATTERNS = ("Access violation", "EXCEPTION_ACCESS_VIOLATION", "Fatal Error", "pure virtual")
 INJECT_LOG_MARKERS = {
     "LG_CLIENT_INJECT_OK": ("[core.vm]", "signature + ReplaceLuaModule OK"),
-    "LG_CLIENT_PLUGINS_OK": ("[DynamicPluginLoader] loaded:", "plugin_core_vm"),
+    "LG_CLIENT_PLUGINS_OK": ("[native-sdk] loaded module:", "core.vm"),
 }
 
 
