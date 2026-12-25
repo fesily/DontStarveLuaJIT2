@@ -145,6 +145,75 @@ jobs:
           if [ "${{ matrix.target }}" = "windows" ]; then
             mkdir -p "${{ github.workspace }}/.angle-bincache"
           fi
+      - name: Setup LLVM / libclang (Native SDK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="${DST_SDK_CLANG_ROOT:-}"
+          if [ "${{ matrix.target }}" = "linux" ]; then
+            find_linux_clang_root() {
+              local d
+              for d in $(printf '%s\n' /usr/lib/llvm-* | sort -Vr) /usr/local /usr; do
+                [ -d "$d" ] || continue
+                [ -f "$d/include/clang-c/Index.h" ] || continue
+                [ -x "$d/bin/clang" ] || continue
+                compgen -G "$d/lib/libclang.so*" >/dev/null || continue
+                printf '%s\n' "$d"
+                return 0
+              done
+              return 1
+            }
+            if [ -z "$root" ]; then
+              root=$(find_linux_clang_root || true)
+            fi
+            if [ -z "$root" ]; then
+              echo "Installing clang and libclang-dev for Native SDK contracts..."
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends clang libclang-dev
+              root=$(find_linux_clang_root || true)
+            fi
+            if [ -z "$root" ] || [ ! -f "$root/include/clang-c/Index.h" ] || [ ! -x "$root/bin/clang" ] || ! compgen -G "$root/lib/libclang.so*" >/dev/null; then
+              echo "::error title=Native SDK LLVM missing::no Linux LLVM root with include/clang-c/Index.h, lib/libclang.so*, and bin/clang"
+              exit 1
+            fi
+          elif [ "${{ matrix.target }}" = "windows" ]; then
+            find_windows_clang_root() {
+              local d u
+              for d in "${LLVM_ROOT:-}" "${ProgramFiles:-C:/Program Files}/LLVM" "C:/Program Files/LLVM" "C:/LLVM"; do
+                [ -n "$d" ] || continue
+                u=$(cygpath -u "$d" 2>/dev/null || printf '%s' "$d")
+                [ -f "$u/include/clang-c/Index.h" ] || continue
+                [ -f "$u/bin/clang.exe" ] || continue
+                if [ -f "$u/lib/libclang.lib" ] || [ -f "$u/lib/clang.lib" ]; then
+                  cygpath -m "$u"
+                  return 0
+                fi
+              done
+              return 1
+            }
+            if [ -z "$root" ]; then
+              root=$(find_windows_clang_root || true)
+            fi
+            if [ -z "$root" ]; then
+              echo "::error title=Native SDK LLVM missing::no Windows LLVM root found; install LLVM or set DST_SDK_CLANG_ROOT"
+              exit 1
+            fi
+            u=$(cygpath -u "$root" 2>/dev/null || printf '%s' "$root")
+            if [ ! -f "$u/include/clang-c/Index.h" ] || [ ! -f "$u/bin/clang.exe" ] || { [ ! -f "$u/lib/libclang.lib" ] && [ ! -f "$u/lib/clang.lib" ]; }; then
+              echo "::error title=Native SDK LLVM incomplete::${root} lacks include/clang-c/Index.h, bin/clang.exe, or lib/libclang.lib"
+              exit 1
+            fi
+            root=$(cygpath -m "$u")
+          fi
+          echo "DST_SDK_CLANG_ROOT=$root" >> "$GITHUB_ENV"
+          echo "Native SDK LLVM root: $root"
+          if [ "${{ matrix.target }}" = "linux" ]; then
+            "$root/bin/clang" -print-resource-dir
+            ls -l "$root/include/clang-c/Index.h" "$root"/lib/libclang.so*
+          else
+            "$(cygpath -u "$root")/bin/clang.exe" -print-resource-dir
+            ls -l "$(cygpath -u "$root")/include/clang-c/Index.h" "$(cygpath -u "$root")/lib/libclang.lib"
+          fi
       - name: Compute vcpkg binary-cache key
         id: vcpkg-abi
         # vcpkg names its binary-cache entries by an ABI hash that includes the
