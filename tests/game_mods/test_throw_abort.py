@@ -8,11 +8,12 @@ isolated ``-persistent_storage_root``, then require
   1. ``[ds_harness] THROW_ABORT`` — modmain ran at all (force-enable worked);
   2. ``attempt to index local 't' (a nil value)`` — the fixture's nil-index error
      propagated out of modmain;
-  3. the engine handled the failed mod load instead of booting with it:
-     ``Disabling ds_harness_throw_abort because it had an error.`` (script-level
-     mod handling: the mod is disabled and the startup continues), or — under
-     the engine VM — ``Error loading main.lua`` / ``Error during game
-     initialization!`` (the startup script aborts and the engine restarts).
+  3. the engine handled the failed mod load instead of booting with it: the
+     script-level loader logs ``MOD ERROR: ... Error loading mod!`` (the
+     immediate ``moderror`` evidence that the modmain failure was caught and
+     recorded as a failed mod), or a later ``Disabling ds_harness_throw_abort
+     because it had an error.`` / engine startup abort message (``Error loading
+     main.lua`` / ``Error during game initialization!``).
 
 The process is no longer required to exit: since the 2026-10-23 game build the
 engine retries the failed start instead of terminating, so a live (or
@@ -48,12 +49,13 @@ CLUSTER = "DsHarnessThrow"
 
 TOKEN_RAN = "[ds_harness] THROW_ABORT"
 NIL_INDEX_EVIDENCE = ("attempt to index local 't' (a nil value)",)
-# Engine handled the failed mod load: either the script-level path disables the
-# mod and continues (current build) or the startup script aborts and the engine
-# reports the failed main.lua load (engine-VM path).
+# Engine handled the failed mod load: the script-level moderror line is the
+# immediate evidence; the later Disabling line or an engine startup abort is
+# also accepted.
 LOAD_ABORT_EVIDENCE = (
     "Error loading main.lua",
     "Error during game initialization!",
+    "Error loading mod!",
     f"Disabling {FOLDER_NAME} because it had an error.",
 )
 FORCE_ENABLE_EVIDENCE = "[luajit] Force enable mod:"

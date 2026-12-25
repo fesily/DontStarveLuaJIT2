@@ -51,7 +51,7 @@ else ()
     message(FATAL_ERROR "Not supported platform")
 endif ()
 
-project(DontStarveLuaJIT VERSION 3.7.0)
+project(DontStarveLuaJIT VERSION 3.7.1)
 
 if(WIN32)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")

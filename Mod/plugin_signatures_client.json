@@ -152,9 +152,9 @@
     },
     "windows-x64": {
       "module": {
-        "digest": "780cfde8cb26d4bb",
-        "size": 7835648,
-        "version": "768513"
+        "digest": "f6572bd333156944",
+        "size": 7856128,
+        "version": "768999"
       },
       "owners": {
         "core.vm": {
@@ -167,17 +167,17 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1670304,
-                1066656,
-                1670256,
-                1670272,
-                1670320,
-                1670336,
-                3943312,
-                4777440
+                1678592,
+                1070384,
+                1678544,
+                1678560,
+                1678608,
+                1678624,
+                3956000,
+                4787904
               ],
               "resolve_kind": 0,
-              "target_rva": 1670304
+              "target_rva": 1678592
             },
             "core.vm.execution_error": {
               "client_only": false,
@@ -187,10 +187,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                4777472
+                4787936
               ],
               "resolve_kind": 0,
-              "target_rva": 4777472
+              "target_rva": 4787936
             },
             "core.vm.lua_module": {
               "client_only": false,
@@ -200,10 +200,10 @@
               "pattern_offset": -55,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                4750535
+                4761015
               ],
               "resolve_kind": 0,
-              "target_rva": 4750480
+              "target_rva": 4760960
             },
             "core.vm.register_debug_getsize": {
               "client_only": false,
@@ -213,10 +213,10 @@
               "pattern_offset": -39,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1299367
+                1306391
               ],
               "resolve_kind": 0,
-              "target_rva": 1299328
+              "target_rva": 1306352
             }
           }
         },
@@ -230,10 +230,10 @@
               "pattern_offset": -125,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3994093
+                4006605
               ],
               "resolve_kind": 0,
-              "target_rva": 3993968
+              "target_rva": 4006480
             },
             "debug.profiler.push": {
               "client_only": false,
@@ -243,10 +243,10 @@
               "pattern_offset": -373,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3993813
+                4006325
               ],
               "resolve_kind": 0,
-              "target_rva": 3993440
+              "target_rva": 4005952
             }
           }
         },
@@ -260,10 +260,10 @@
               "pattern_offset": -62,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                40046
+                39326
               ],
               "resolve_kind": 0,
-              "target_rva": 39984
+              "target_rva": 39264
             }
           }
         },
@@ -277,10 +277,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                4989680
+                5001968
               ],
               "resolve_kind": 0,
-              "target_rva": 4989680
+              "target_rva": 5001968
             },
             "injector.set_thread_name": {
               "client_only": false,
@@ -290,10 +290,10 @@
               "pattern_offset": -36,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1643540
+                1652068
               ],
               "resolve_kind": 0,
-              "target_rva": 1643504
+              "target_rva": 1652032
             }
           }
         },
@@ -307,10 +307,10 @@
               "pattern_offset": -7,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                704544
+                706896
               ],
               "resolve_kind": 0,
-              "target_rva": 704537
+              "target_rva": 706889
             },
             "network.rpc.component_serialize": {
               "client_only": false,
@@ -320,10 +320,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                706363
+                708731
               ],
               "resolve_kind": 0,
-              "target_rva": 706363
+              "target_rva": 708731
             },
             "network.rpc.ordered_streams": {
               "client_only": false,
@@ -333,10 +333,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3855338
+                3868250
               ],
               "resolve_kind": 0,
-              "target_rva": 3855338
+              "target_rva": 3868250
             },
             "network.rpc.rpc4_signal": {
               "client_only": false,
@@ -346,10 +346,10 @@
               "pattern_offset": -7,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3917287
+                3929943
               ],
               "resolve_kind": 0,
-              "target_rva": 3917280
+              "target_rva": 3929936
             }
           }
         },
@@ -363,10 +363,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3842752
+                3856208
               ],
               "resolve_kind": 0,
-              "target_rva": 3842752
+              "target_rva": 3856208
             },
             "network.sim.send_bitstream": {
               "client_only": false,
@@ -376,10 +376,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3856032
+                3868944
               ],
               "resolve_kind": 0,
-              "target_rva": 3856032
+              "target_rva": 3868944
             }
           }
         },
@@ -393,10 +393,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                2282912
+                2288336
               ],
               "resolve_kind": 0,
-              "target_rva": 2282912
+              "target_rva": 2288336
             }
           }
         },
@@ -410,10 +410,10 @@
               "pattern_offset": 3,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1811555
+                1823139
               ],
               "resolve_kind": 0,
-              "target_rva": 1811558
+              "target_rva": 1823142
             },
             "network.tick.reset_value": {
               "client_only": false,
@@ -423,10 +423,10 @@
               "pattern_offset": 1,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1811479
+                1823063
               ],
               "resolve_kind": 0,
-              "target_rva": 1811480
+              "target_rva": 1823064
             },
             "network.tick.update_fps": {
               "client_only": false,
@@ -436,10 +436,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1811426
+                1823010
               ],
               "resolve_kind": 0,
-              "target_rva": 1811426
+              "target_rva": 1823010
             }
           }
         },
@@ -453,10 +453,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                244144
+                238848
               ],
               "resolve_kind": 0,
-              "target_rva": 244144
+              "target_rva": 238848
             },
             "render.vbpool.hwbuffer_dtor": {
               "client_only": true,
@@ -466,10 +466,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3703504
+                3717056
               ],
               "resolve_kind": 0,
-              "target_rva": 3703504
+              "target_rva": 3717056
             },
             "render.vbpool.hwbuffer_init": {
               "client_only": true,
@@ -479,10 +479,10 @@
               "pattern_offset": 0,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                3703776
+                3717328
               ],
               "resolve_kind": 0,
-              "target_rva": 3703776
+              "target_rva": 3717328
             }
           }
         }

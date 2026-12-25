@@ -139,6 +139,15 @@ target_include_directories(test_graph_seed PRIVATE
 target_compile_features(test_graph_seed PRIVATE cxx_std_23)
 target_link_libraries(test_graph_seed PRIVATE function_relocation_static Frida::Gum)
 ds_add_test(offline_relocation graph_seed COMMAND test_graph_seed)
+# scan_by_short_body needle scan must not wrap when leaf < len (lua_status, 5B).
+add_executable(test_short_body_leaf
+    function_relocation/test_short_body_leaf.cpp)
+target_include_directories(test_short_body_leaf PRIVATE
+    ${FUNCTION_RELOCATION_INCLUDE_DIR}
+    ${FRIDA_GUM_INCLUDE_DIR})
+target_compile_features(test_short_body_leaf PRIVATE cxx_std_23)
+target_link_libraries(test_short_body_leaf PRIVATE function_relocation_static Frida::Gum ds_test_doctest)
+ds_add_test(offline_relocation short_body_leaf COMMAND test_short_body_leaf)
 add_executable(test_unique_signature function_relocation/test_unique_signature.cpp)
 target_compile_features(test_unique_signature PRIVATE cxx_std_23)
 target_link_libraries(test_unique_signature PRIVATE function_relocation_static Frida::Gum nlohmann_json::nlohmann_json)
@@ -148,7 +157,8 @@ target_compile_features(test_memory_signature_abi PRIVATE cxx_std_23)
 target_link_libraries(test_memory_signature_abi PRIVATE function_relocation Frida::Gum)
 ds_add_test(offline_relocation memory_signature_abi COMMAND test_memory_signature_abi)
 if (WIN32)
-    foreach(_ds_decode_test IN ITEMS test_xref_pattern test_graph_seed test_unique_signature test_memory_signature_abi)
+    foreach(_ds_decode_test IN ITEMS test_xref_pattern test_graph_seed test_unique_signature test_memory_signature_abi
+            test_short_body_leaf)
         add_custom_command(TARGET ${_ds_decode_test} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 $<TARGET_RUNTIME_DLLS:${_ds_decode_test}> "$<TARGET_FILE_DIR:${_ds_decode_test}>"
@@ -202,7 +212,7 @@ set_tests_properties(
     PROPERTIES LABELS match_v2)
 
 # These tests share FunctionRelocation.log next to their executables.
-foreach(_ds_relocation_test IN ITEMS xref_pattern graph_seed unique_signature net_stats_decode
+foreach(_ds_relocation_test IN ITEMS xref_pattern graph_seed unique_signature net_stats_decode short_body_leaf
         pe_function_discovery macho_function_discovery eh_frame_starts elf_plt_symbols)
     if(TEST ${_ds_relocation_test})
         set_property(TEST ${_ds_relocation_test} PROPERTY RESOURCE_LOCK ds_relocation_log)

@@ -1078,16 +1078,17 @@ namespace function_relocation {
                     return true;
                 };
 
-                for (size_t len = 12; len >= 6; --len) {
+                // A needle longer than the leaf would wrap n - len + 1 (size_t).
+                for (size_t len = (std::min)(size_t{12}, n); len >= 6; --len) {
                     // Prefer mid/late needles over shared prologues.
                     for (size_t off = n - len + 1; off-- > 0; ) {
+                        // Shared equal-family prologues start with push r12; skip.
+                        if (off < 8) continue;
                         size_t nonzero = 0;
                         for (size_t k = 0; k < len; ++k) {
                             if (bytes[off + k] != 0) ++nonzero;
                         }
                         if (nonzero < (len * 3) / 4) continue;
-                        // Shared equal-family prologues start with push r12; skip.
-                        if (off < 8) continue;
 
                         auto pattern = trim(to_hex(bytes + off, bytes + off + len));
                         const size_t target_span =
