@@ -309,6 +309,14 @@ function(ds_sdk_link_contract target contract)
         if(NOT DEFINED DS_SDK_WINDOWS_LIB_${contract})
             message(FATAL_ERROR "Missing Windows Native SDK contract library for ${contract}")
         endif()
+        # MSVC incremental linking pads .natsdk with trailing zeros, which the
+        # exact-length v6 descriptor reader rejects. Keep SDK modules
+        # non-incremental in every configuration that defaults to /INCREMENTAL.
+        get_target_property(_ds_link_options ${target} LINK_OPTIONS)
+        if(NOT _ds_link_options OR NOT "/INCREMENTAL:NO" IN_LIST _ds_link_options)
+            target_link_options(${target} PRIVATE "/INCREMENTAL:NO")
+        endif()
+        unset(_ds_link_options)
         # Contract import libraries must precede Injector.lib: plugins also link
         # Injector.lib for host runtime symbols, and Injector.dll exports
         # LookupService. If Injector.lib comes first MSVC imports LookupService
