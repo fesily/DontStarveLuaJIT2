@@ -52,9 +52,16 @@ inline uintptr_t resolve_dst_lua_module(const function_relocation::ModuleSection
         detail = "DstSDK bindings lack CoreVm::lua_module";
         return 0;
     }
-    const auto rule = it->second.rules.find("linux");
+#if defined(_WIN32)
+    constexpr const char *platform = "win";
+#elif defined(__APPLE__)
+    constexpr const char *platform = "imac";
+#else
+    constexpr const char *platform = "linux";
+#endif
+    const auto rule = it->second.rules.find(platform);
     if (rule == it->second.rules.end()) {
-        detail = "DstSDK has no linux rule for CoreVm::lua_module";
+        detail = std::string("DstSDK has no ") + platform + " rule for CoreVm::lua_module";
         return 0;
     }
     const auto result = native_sdk::resolve(rule->second, image, callbacks);
