@@ -1,8 +1,7 @@
 # G1 — DST SDK 游戏符号只读核验对照表（版本化，G2a 落地）
 
-- 工作树: `/home/fesily/orca/workspaces/dontstarveluajit2/native-sdk-symbol-rename`
-- 分支/基线: `fesily/native-sdk-symbol-rename` @ `84b43474a3fabbe1d6121d482353604db593b289`
-- **G2a 执行裁定（父会话 `msg_ff281120904d`）**: 本轮仅执行 §4 所列 **8 组纯改名**，**严格不改任何函数签名、语义、数值、锚点、ABI 或行为**；`AppVersion::GetBranch(void* self)` 严格保留 `(void* self)` 签名不变，`FrameProfiler::Push()` 严格保留无参签名不变。
+- 基线提交: `84b43474a3fabbe1d6121d482353604db593b289`
+- **G2a 执行裁定**: 本轮仅执行 §4 所列 **8 组纯改名**，**严格不改任何函数签名、语义、数值、锚点、ABI 或行为**；`AppVersion::GetBranch(void* self)` 严格保留 `(void* self)` 签名不变，`FrameProfiler::Push()` 严格保留无参签名不变。
 - **核实分层**：本表区分「类型/命名空间已核实」与「成员函数原型已核实」；类型/命名空间改名不代表其成员函数原型也已核实。
 - 取证方式: 只读 Ghidra MCP REST + 只读 ELF / Mach-O 符号表解析（`readelf`、`llvm-nm`、`llvm-cxxfilt`、Mach-O `LC_SYMTAB` nlist 解析）。**G1 取证阶段未修改任何仓库文件，未修改 Ghidra 数据库**（G2a 仅落地代码改名并保存本表）；全部 Ghidra 请求均为 GET/只读端点（`/search_byte_patterns`、`/get_function_by_address`、`/decompile_function`、`/read_memory`、`/search_strings`、`/list_segments`、`/list_open_programs`、`/get_current_program_info`）。
 - 样本解析口径: Android 为编译器导出的 `.dynsym`（无 `.symtab`、无 DWARF）；macOS 为 Mach-O `LC_SYMTAB` 原始 nlist（含局部/全局符号及 N_STAB 源文件路径条目，无 `__DWARF` 段）。不使用 Ghidra 自动推断名、不使用人工标签。
@@ -15,20 +14,20 @@
 
 | 项目 | 实测值 |
 |---|---|
-| 服务 | Windows 主机 `http://10.0.0.102:8091`（WSL 侧经 `~/.env` / `dst` profile 配置的 token 访问；认证已开启） |
+| 服务 | 本地受认证 Ghidra MCP 服务（只读访问） |
 | 版本 | `GhidraMCP Headless Server v6.0.0-headless`（`/check_connection`: `Connection OK`） |
 | 当前打开工程 | 仅 1 个程序：`dst_server_765779`（program path `/dst_server_765779`，ELF `x86:LE:64:default`，gcc，image_base `0x100000`，memory_size `6186547`，function_count `13325`，symbol_count `63358`） |
 | 当前目标二进制身份 | 已加载程序内存读取 `.note.gnu.build-id`（`0x100390`..`0x1003b3`）= `f8a0fb2ca6c36a0f98186e6eb3f9f35d9778b76e`；`.comment` 串 = `GCC: (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0`；`.rodata` 字符串 `765779` @ `0x00565970`；段表 `.text` `0x00140da0`–`0x0053c344`。程序内存区完整、无写操作 |
-| 备注 | `executable_path` 指向的 `/C:/Users/fesil/tmp/dst_server_765779` 已不在磁盘，身份以 Ghidra 内已加载内存 + build-id + 编译器串为准；Ghidra 数据库当前未加载任何带符号样本，样本身份由磁盘原始二进制符号表核验（见下） |
+| 备注 | `executable_path` 原导入路径已不在磁盘，身份以 Ghidra 内已加载内存 + build-id + 编译器串为准；Ghidra 数据库当前未加载任何带符号样本，样本身份由磁盘原始二进制符号表核验（见下） |
 
 ### 1.2 带符号样本清单与身份
 
 | 样本 | 路径 | 架构/格式 | 大小 / SHA-256 | 符号来源与数量 | 版本/构建证据 |
 |---|---|---|---|---|---|
-| **Android 2.3.1 主样本** | `/mnt/c/Users/fesil/Downloads/android_libDontStarve_2.3.1.so` | ELF64 AArch64, ET_DYN, stripped（无 `.symtab`/DWARF） | `17,500,416` bytes / `b02c18ce0825712da334f68779bef6d0981e69fc913c96c1413a454dfdc08a6c` | 编译器 `.dynsym`：30,606 条（`.dynsym` 30607 entries；22,748 个唯一 `_Z` mangled 名）；Build ID `2b27f5950080ad134a70c7efcd0f4d43d967cc43` | 文件名 2.3.1；已导出 `AppVersion::GetConfiguration()` → `"PRODUCTION"` @0x3cc8e8，`GetBranch()` → `"release"` @0x3e846c，`GetPlatform()` → `"Android"` @0x3cd699；`eUsageType` / `GetGLUsage` / `HWBuffer` / `cNetworkComponent` / `RakNet::*` 等全量导出 |
-| **Android 2.3.1 交叉核对样本** | `/mnt/c/Users/fesil/.omp/agent/idbs/63481229269e0885-DontStarveTogether_android_internal_test.so/DontStarveTogether_android_internal_test.so` | ELF64 AArch64, stripped | `16,419,072` bytes / `63481229269e0885875708378964de316e795ba33b92edb6537374975c916571` | `.dynsym`；Build ID `16324cdbfa72af6e8ba49df95f24727d1352e1c0` | 其符号 VA（如 `_ZN11IndexBuffer10TargetTypeEv` `0x8f0e70`、`_ZN17cNetworkComponent9Serialize...` `0x6e5210`、`_ZN21cNetworkClientObject214UpdateNetStatsEv` `0x83b540`）与 `3rd/dst/game_decompiler/types_android_2.3.1.hpp` 标注地址逐项相差恒定 `0x100000`（Ghidra image base）；`AppVersion` 同样返回 `release` / `PRODUCTION` / `Android` |
-| **旧 macOS i386 样本** | `/mnt/c/Users/fesil/.omp/agent/idbs/919e9a0280c0769a-dontstarve_steam/dontstarve_steam` | Mach-O i386 executable (`0xfeedface`, cputype 7), non-PIE | `8,647,308` bytes / `919e9a0280c0769a254c8b30968ee7878cf6441d9b68f549c49e6bcd4441fb9c` | Mach-O `LC_SYMTAB`：97,089 nlist entries，15,691 个唯一 mangled `__Z` 符号（另有 N_STAB 源文件/编译单元路径条目，无 `__DWARF` 段） | 版本块 `PRODUCTION\0OSX_STEAM\0 181048 \0 646` @0x3afe34；`AppVersion::GetRevisionString()` → `"181048"` @0x257990，`GetBranch()` → `"release"` @0x2579b2，`GetConfiguration()` → `"PRODUCTION"` @0x2579cc，`GetPlatform()` → `"OSX_STEAM"` @0x2579d9 |
-| **macOS x64 交叉核对/目标样本（补充）** | `/mnt/c/Users/fesil/.omp/agent/idbs/a324619c58f4d7b8-dontstarve_steam_x86_64.macho/dontstarve_steam_x86_64.macho` | Mach-O x86_64 | `7,798,224` bytes / `a324619c58f4d7b86d0881ef40776aed3d8b0a49260f5e707eed082929bb6f5e` | `LC_SYMTAB` 80,148 entries；`llvm-nm` 19,418 条（8,203 个 `__ZN`） | 版本块 `PRODUCTION\0OSX_STEAM\0 578406 \0 865`；含 `AppVersion`、`FrameProfiler`、`HWBuffer`、`Batcher`、`cEntity`、`EntityLuaProxy`、`debug_getsize`、`luaopen_getsize`、`index2adr`、`luaopen_debug` 符号；**不含** `cNetworkComponent`/`RakNet` 符号（被本地裁剪） |
+| **Android 2.3.1 主样本** | `android_libDontStarve_2.3.1.so` | ELF64 AArch64, ET_DYN, stripped（无 `.symtab`/DWARF） | `17,500,416` bytes / `b02c18ce0825712da334f68779bef6d0981e69fc913c96c1413a454dfdc08a6c` | 编译器 `.dynsym`：30,606 条（`.dynsym` 30607 entries；22,748 个唯一 `_Z` mangled 名）；Build ID `2b27f5950080ad134a70c7efcd0f4d43d967cc43` | 文件名 2.3.1；已导出 `AppVersion::GetConfiguration()` → `"PRODUCTION"` @0x3cc8e8，`GetBranch()` → `"release"` @0x3e846c，`GetPlatform()` → `"Android"` @0x3cd699；`eUsageType` / `GetGLUsage` / `HWBuffer` / `cNetworkComponent` / `RakNet::*` 等全量导出 |
+| **Android 2.3.1 交叉核对样本** | `DontStarveTogether_android_internal_test.so` | ELF64 AArch64, stripped | `16,419,072` bytes / `63481229269e0885875708378964de316e795ba33b92edb6537374975c916571` | `.dynsym`；Build ID `16324cdbfa72af6e8ba49df95f24727d1352e1c0` | 其符号 VA（如 `_ZN11IndexBuffer10TargetTypeEv` `0x8f0e70`、`_ZN17cNetworkComponent9Serialize...` `0x6e5210`、`_ZN21cNetworkClientObject214UpdateNetStatsEv` `0x83b540`）与 `3rd/dst/game_decompiler/types_android_2.3.1.hpp` 标注地址逐项相差恒定 `0x100000`（Ghidra image base）；`AppVersion` 同样返回 `release` / `PRODUCTION` / `Android` |
+| **旧 macOS i386 样本** | `dontstarve_steam` | Mach-O i386 executable (`0xfeedface`, cputype 7), non-PIE | `8,647,308` bytes / `919e9a0280c0769a254c8b30968ee7878cf6441d9b68f549c49e6bcd4441fb9c` | Mach-O `LC_SYMTAB`：97,089 nlist entries，15,691 个唯一 mangled `__Z` 符号（另有 N_STAB 源文件/编译单元路径条目，无 `__DWARF` 段） | 版本块 `PRODUCTION\0OSX_STEAM\0 181048 \0 646` @0x3afe34；`AppVersion::GetRevisionString()` → `"181048"` @0x257990，`GetBranch()` → `"release"` @0x2579b2，`GetConfiguration()` → `"PRODUCTION"` @0x2579cc，`GetPlatform()` → `"OSX_STEAM"` @0x2579d9 |
+| **macOS x64 交叉核对/目标样本（补充）** | `dontstarve_steam_x86_64.macho` | Mach-O x86_64 | `7,798,224` bytes / `a324619c58f4d7b86d0881ef40776aed3d8b0a49260f5e707eed082929bb6f5e` | `LC_SYMTAB` 80,148 entries；`llvm-nm` 19,418 条（8,203 个 `__ZN`） | 版本块 `PRODUCTION\0OSX_STEAM\0 578406 \0 865`；含 `AppVersion`、`FrameProfiler`、`HWBuffer`、`Batcher`、`cEntity`、`EntityLuaProxy`、`debug_getsize`、`luaopen_getsize`、`index2adr`、`luaopen_debug` 符号；**不含** `cNetworkComponent`/`RakNet` 符号（被本地裁剪） |
 | 当前 Windows 目标（客户端） | `C:\Program Files (x86)\Steam\steamapps\common\Don't Starve Together\bin64\dontstarve_steam_x64.exe`（WSL: `/mnt/c/...`） | PE32+ x86-64 | `7,239,504` bytes / `863efbabdb4d509c47c038c178ea93e82a620161a5a659b6f5b68134fdf26cf7` | 无符号（PE TimeDateStamp `0x6b29dc29` = `2026-12-22T02:10:49Z`） | 版本相关只读字符串/取址函数：`768999`（`0x140199cd0`）、`752`（`0x140199ce0`）、`release`（`0x140199d00` → `0x1404ef888`）、`NONE`（`0x140199d10`）、`x64`（`0x140199d20`）、`PRODUCTION`（`0x140199d30`）、`WIN32_STEAM`（`0x140199d40`）、`DontStarveTogether`（`0x140199d50`） |
 | 当前 Windows 目标（专用服） | `...\bin64\dontstarve_dedicated_server_nullrenderer_x64.exe` | PE32+ x86-64 | `6,590,288` bytes / `cc3e603708299b9ad98ca4bacc4efc3eacc2c0c6d847b5f9f576cbd699c41fab` | 无符号（PE TS `0x6b29dc1e` = `2026-12-22T02:10:38Z`） | 除渲染相关 `HWBuffer::Init`/`~HWBuffer` 外，win.bro 锚点均唯一命中（见 §2 各条） |
 
@@ -156,7 +155,7 @@
 
 ## 4. G2a 实际执行改名清单（`RENAME`，8 组纯改名）
 
-父会话裁决 `msg_ff281120904d`：本轮实际执行下列 8 组纯改名，**严格不改任何函数签名、语义、数值、锚点、ABI 或行为**。G1 原先提出的 `FrameProfiler::Push(char const*, char const*, unsigned int)` 参数补齐与 `cNetworkComponent::Serialize(RakNet::SerializeParameters*)` 参数补齐均**未执行**；`FrameProfiler::Push()` 保持无参，`cNetworkComponent::Serialize()` 保持 `static void Serialize();`，`RakNet::ReliabilityLayer::SendBitStream(...)` 保持 6 参签名，`AppVersion::GetBranch(void* self)` 严格保留 `(void* self)` 签名不变。
+裁定：本轮实际执行下列 8 组纯改名，**严格不改任何函数签名、语义、数值、锚点、ABI 或行为**。G1 原先提出的 `FrameProfiler::Push(char const*, char const*, unsigned int)` 参数补齐与 `cNetworkComponent::Serialize(RakNet::SerializeParameters*)` 参数补齐均**未执行**；`FrameProfiler::Push()` 保持无参，`cNetworkComponent::Serialize()` 保持 `static void Serialize();`，`RakNet::ReliabilityLayer::SendBitStream(...)` 保持 6 参签名，`AppVersion::GetBranch(void* self)` 严格保留 `(void* self)` 签名不变。
 
 **核实分层**：下表将「类型/命名空间已核实」与「成员函数原型已核实」分开标注；类型/命名空间改名不代表其成员函数原型也已核实。
 
@@ -252,7 +251,7 @@
   - 平台 `.bro` 的 `bind ... = sig(...)` 行数（含跨平台重复）：Linux **8** 行、Windows **22** 行、imac **3** 行，合计 **33** 行；按被绑定声明去重后的唯一目标数为 **24**。
   - `sdk/providers/*` 与 `injector_host/` 中所有游戏侧引用索引均指向 §2.1/§2.2 同名条目（见 §2.3）。
 - 结论分布：
-  - `RENAME`: G1 原建议条目 **12** 项；按父会话裁决 `msg_ff281120904d`（严格不改任何签名/语义/数值/锚点/ABI/行为）实际实施 **8 组纯改名**（见 §4）；`FrameProfiler::Push()` 仅名称一致、为保签名/ABI 归为保持现状，未实施。
+  - `RENAME`: G1 原建议条目 **12** 项；按裁定（严格不改任何签名/语义/数值/锚点/ABI/行为）实际实施 **8 组纯改名**（见 §4）；`FrameProfiler::Push()` 仅名称一致、为保签名/ABI 归为保持现状，未实施。
   - `KEEP_MATCHES`: 12 项（`FrameProfiler` 类、`FrameProfiler::Pop`、`cNetworkClientObject2` 类/方法、`HWBuffer` 类/Init/dtor/vtable TargetType、`Batcher` 类/Flush、`cEntity` 类、`EntityLuaProxy` 类；含 `HWBuffer::TargetType` ABI 备注）
   - `KEEP_CUSTOM`: 自定义 provider/host 接口及分组命名空间（见 §6.2）
   - `DEFER_CONFLICT`: 6 类（合计 8 项，见 §5.1：`eUsageType`、`CoreVm::lua_module`、`CoreVm::register_debug_getsize`、`RPC4::Signal`、`ReliabilityLayer::SendBitStream`、`NetworkComponentReplica3` 类/ctor/dtor 共 3 项）
@@ -265,7 +264,7 @@
 
 ## 8. 按实际消费点分平台 A/B 分类与原型/布局核验摘要
 
-- 依据：P1 只读审计（按实际消费点分平台分类，证据取自当前 Windows 客户端 PE `TimeDateStamp 0x6b29dc29`、当前 Linux r768999 专用服/客户端 ELF、旧 macOS x64/i386 与 Android 2.3.1 交叉样本）。P1 轮仅补充注释；**P2b 轮已按用户批准（`msg_8d843c371bbd`）实施 §8.3.1 的 4 项修正**，其余项维持原状/暂缓（见 §8.3.2）。
+- 依据：P1 只读审计（按实际消费点分平台分类，证据取自当前 Windows 客户端 PE `TimeDateStamp 0x6b29dc29`、当前 Linux r768999 专用服/客户端 ELF、旧 macOS x64/i386 与 Android 2.3.1 交叉样本）。P1 轮仅补充注释；**P2b 轮已按用户批准实施 §8.3.1 的 4 项修正**，其余项维持原状/暂缓（见 §8.3.2）。
 - **SDK 契约 ABI 变化**：`AppVersion::GetBranch` 签名、`eUsageType` 枚举值、`cEntity` 字段偏移（Windows/Linux）均属公开生成头文件契约；所有依赖 `DstSdk.hpp`/`DstSdkDigest.hpp` 的插件、provider 与宿主**必须重编**，旧二进制不能与新 `DstSdkDigest` 混用。
 - 分类口径：
   - **A（纯 Hook/定位/取址锚点）**：仓库代码只取地址做 `Interceptor::attach`/`replace`（不回调原函数）、指令/字节解码、偏移基准、立即数补丁或非空检查；**从不调用原函数**，占位原型不可用于直接调用。
@@ -308,7 +307,7 @@
 
 ### 8.3 已实施修正与剩余风险（来自 P1 §5.2-C）
 
-#### 8.3.1 已按用户批准（`msg_8d843c371bbd`）实施（P2b）
+#### 8.3.1 已按用户批准实施（P2b）
 
 | # | 项 | 实施内容 | 验证 / ABI 影响 |
 |---:|---|---|---|
