@@ -998,5 +998,221 @@ class ProtectedSnapshotToolTest(unittest.TestCase):
         self.assertTrue(any("TimeLastAppRan" in f for f in report["failures"]))
 
 
+class GdbGateTest(IsolationGuardBase):
+    def setUp(self) -> None:
+        super().setUp()
+        if not Path(gate.GDB_BIN).is_file():
+            self.skipTest("gdb binary unavailable for gate fixture")
+
+    def make_gdb_plan(self) -> tuple[dict, Path, Path, Path]:
+        plan = make_plan(self.sb)
+        plan["scenario"] = "gdb_abort_live_01_unit"
+        plan["role"] = "server_gdb_diag"
+        evidence = self.sb["evidence"]
+        outdir = evidence / "logs" / "gdb_abort" / "unit"
+        home = outdir / "gdb-home"
+        tmp = outdir / "gdb-tmp"
+        for path in (outdir, home, tmp, home / ".config", home / ".cache",
+                     home / ".local" / "share"):
+            path.mkdir(parents=True, exist_ok=True)
+        init_file = outdir / "gdb_init.txt"
+        init_file.write_text("\n".join(gate.GDB_INIT_LINES) + "\n", encoding="utf-8")
+        cmd_file = outdir / "gdb_commands.txt"
+        lines: list[str] = []
+        env = plan["env"]
+        for key, value in sorted(env.items()):
+            lines.append(f"set environment {key}={value}")
+        for key in sorted((gate.GDB_ENV_KEYS | {"LINES", "COLUMNS"}) - set(env)):
+            lines.append(f"unset environment {key}")
+        lines.extend([
+            "set $ev_seq = 0",
+            "break 'fini()'",
+            "commands",
+            " silent",
+            " set $ev_seq = $ev_seq + 1",
+            r' printf "GDB_TRACE seq=%d event=fini thread=%d pc=%p\n", $ev_seq, $_thread, $pc',
+            " bt 12",
+            " continue",
+            "end",
+        ])
+        for sig in ("SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE"):
+            lines.append(f"handle {sig} stop print nopass")
+        for sig in ("SIGPIPE", "SIGUSR1", "SIGUSR2"):
+            lines.append(f"handle {sig} nostop noprint pass")
+        cmd_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        gdb_env = {
+            "HOME": str(home),
+            "TMPDIR": str(tmp),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "PATH": gate.GDB_ENV_PATH,
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "TERM": "dumb",
+            "DEBUGINFOD_URLS": "",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+        }
+        gdb_argv = [
+            gate.GDB_BIN, "-q", "-nx", "-nh",
+            "-ix", str(init_file), "-x", str(cmd_file),
+            "--args", *plan["argv"],
+        ]
+        plan["gdb"] = {
+            "strategy": "interactive_starti_stdin",
+            "binary": gate.GDB_BIN,
+            "cwd": plan["cwd"],
+            "argv": gdb_argv,
+            "env": gdb_env,
+            "home": str(home),
+            "tmpdir": str(tmp),
+            "outdir": str(outdir),
+            "init_file": str(init_file),
+            "command_file": str(cmd_file),
+        }
+        return plan, outdir, init_file, cmd_file
+
+    def test_gdb_plan_positive(self) -> None:
+        plan, _, _, _ = self.make_gdb_plan()
+        plan_path = write_plan(self.tmp / "gdb_plan.json", plan)
+        errors, info = gate.verify_plan(plan_path, self.snapshot)
+        self.assertEqual(errors, [], errors)
+        self.assertEqual(info["role"], "server_gdb_diag")
+        self.assertIn("gdb", info)
+        self.assertEqual(info["gdb"]["command_audit"]["breakpoint_count"], 1)
+
+    def test_gdb_plan_rejects_clobber_scenario_and_batch_argv(self) -> None:
+        plan, _, _, _ = self.make_gdb_plan()
+        plan["scenario"] = "live_01_cold_start_all_enabled"
+        self.assertTrue(any("dedicated gdb_abort_*" in e for e in self.verify(plan)))
+        plan, _, _, _ = self.make_gdb_plan()
+        plan["gdb"]["argv"] = ["-batch" if a == "-nh" else a for a in plan["gdb"]["argv"]]
+        self.assertTrue(any("gdb argv must be exact" in e for e in self.verify(plan)))
+
+    def test_gdb_plan_rejects_forbidden_command_and_env_leak(self) -> None:
+        plan, _, _, cmd_file = self.make_gdb_plan()
+        with cmd_file.open("a", encoding="utf-8") as handle:
+            handle.write("shell echo bypass\n")
+        self.assertTrue(any("not allowlisted" in e for e in self.verify(plan)))
+        plan, _, _, _ = self.make_gdb_plan()
+        plan["gdb"]["env"]["LD_PRELOAD"] = "/tmp/bad.so"
+        self.assertTrue(any("not allowlisted" in e and "LD_PRELOAD" in e
+                            for e in self.verify(plan)))
+        plan, _, _, _ = self.make_gdb_plan()
+        plan["gdb"]["env"]["DEBUGINFOD_URLS"] = "https://debuginfod.ubuntu.com"
+        self.assertTrue(any("DEBUGINFOD_URLS" in e for e in self.verify(plan)))
+
+    def test_gdb_plan_rejects_init_drift_and_outside_outdir(self) -> None:
+        plan, _, init_file, _ = self.make_gdb_plan()
+        init_file.write_text("set debuginfod enabled on\n", encoding="utf-8")
+        self.assertTrue(any("init file content" in e for e in self.verify(plan)))
+        plan, outdir, _, _ = self.make_gdb_plan()
+        plan["gdb"]["outdir"] = str(outdir.parent.parent / "elsewhere")
+        self.assertTrue(any("gdb outdir" in e for e in self.verify(plan)))
+
+
+class ForkSaveBindingTest(unittest.TestCase):
+    def _log(self, *, session: str = "ABC123", snapshot: str = "0000000003",
+             child_pid: str = "4242", exit_pid: str | None = None,
+             poll_order: str = "normal", serializations: list[str] | None = None) -> str:
+        exit_pid = exit_pid or child_pid
+        serial_lines = serializations or [f"Serializing world: session/{session}/{snapshot}"]
+        serial_log = "\n".join(serial_lines)
+        running = "TOKEN SVC_POLL_STATUS status=running"
+        idle = "TOKEN SVC_POLL_STATUS status=idle"
+        completed = "TOKEN SVC_POLL_COMPLETED status=idle"
+        if poll_order == "reverse":
+            poll_block = f"{idle}\n{completed}\n{running}"
+        else:
+            poll_block = f"{running}\n{idle}\n{completed}"
+        return (
+            "TOKEN SVC_WORLD_READY sim_post_init\n"
+            f"TOKEN SVC_WORLD_SESSION id={session}\n"
+            "TOKEN SVC_FORK_SAVE_BEGIN pre_poll=idle\n"
+            f"[fork_save] forked child {child_pid} for save\n"
+            "[fork_save] SaveGame result: parent\n"
+            "[fork_save] SaveGame result: child\n"
+            "[fork_save] parent: SaveGame deferred, waiting for child process\n"
+            f"{running}\n"
+            "TOKEN SVC_FORK_SAVE_RETURN ok=true poll=running err=none\n"
+            f"{serial_log}\n"
+            "[fork_save] child save complete, exiting\n"
+            f"[fork_save] child {exit_pid} exited with status 0\n"
+            "[fork_save] parent: child finished, running postsave\n"
+            f"{poll_block}\n"
+            "TOKEN SVC_FORK_SAVE_CALLBACK poll=idle done=true\n"
+        )
+
+    def test_begin_callback_window_binds_exact_async_snapshot(self) -> None:
+        text = self._log() + (
+            "[00:00:18]: Serializing world: session/ABC123/0000000004\n"
+            "[00:00:18]: Serializing world: session/ABC123/0000000005\n"
+        )
+        binding, errors = services.analyze_fork_save_window(text)
+        self.assertEqual(errors, [])
+        self.assertEqual(binding["session"], "ABC123")
+        self.assertEqual(binding["snapshot"], "0000000003")
+        self.assertEqual(binding["child_pid"], "4242")
+
+    def test_window_rejects_child_pid_mismatch_and_poll_order(self) -> None:
+        binding, errors = services.analyze_fork_save_window(
+            self._log(child_pid="1111", exit_pid="2222"))
+        self.assertEqual(binding["child_pid"], "1111")
+        self.assertTrue(any("same PID" in e for e in errors), errors)
+        _, errors = services.analyze_fork_save_window(self._log(poll_order="reverse"))
+        self.assertTrue(any("poll_running must precede poll_idle" in e for e in errors), errors)
+
+    def test_window_requires_unique_serialization(self) -> None:
+        text = self._log(serializations=[
+            "Serializing world: session/ABC123/0000000003",
+            "Serializing world: session/ABC123/0000000004",
+        ])
+        _, errors = services.analyze_fork_save_window(text)
+        self.assertTrue(any("exactly one Serializing world" in e for e in errors), errors)
+
+    def test_reload_wrong_same_session_snapshot_number_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            save = root / "DoNotStarveTogether" / "LiveForkSave" / "Master" / "save"
+            session_dir = save / "session" / "ABC123"
+            session_dir.mkdir(parents=True)
+            snap = session_dir / "0000000003"
+            snap.write_bytes(b"local savedata" + b"\0" * 2048)
+            (session_dir / "0000000003.meta").write_text("meta")
+            (save / "shardindex").write_text("index")
+            (save / "shardindex_time").write_text("time")
+            digest = hashlib.sha256(snap.read_bytes()).hexdigest()
+            loaded, errors = services.verify_reload_loaded_world(
+                "Loading world: session/ABC123/0000000003\n",
+                persist_root=root, cluster="LiveForkSave",
+                expected_session="ABC123", expected_snapshot="0000000003",
+                expected_snapshot_sha256=digest,
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(loaded["snapshot"], "0000000003")
+            self.assertEqual(loaded["snapshot_sha256"], digest)
+            # Same session, different snapshot number must be rejected as a
+            # misload even though the file is absent/might exist later.
+            _, errors = services.verify_reload_loaded_world(
+                "Loading world: session/ABC123/0000000004\n",
+                persist_root=root, cluster="LiveForkSave",
+                expected_session="ABC123", expected_snapshot="0000000003",
+                expected_snapshot_sha256=digest,
+            )
+            self.assertTrue(
+                any("different snapshot is a failure" in e and "0000000004" in e
+                    for e in errors),
+                errors,
+            )
+            _, errors = services.verify_reload_loaded_world(
+                "Loading world: session/OTHER/0000000003\n",
+                persist_root=root, cluster="LiveForkSave",
+                expected_session="ABC123", expected_snapshot="0000000003",
+                expected_snapshot_sha256=digest,
+            )
+            self.assertTrue(any("!= expected ABC123" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()

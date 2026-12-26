@@ -39,6 +39,38 @@ from isolation import (  # noqa: E402
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 PLAN_KEYS = {"scenario", "role", "private_roots", "exe", "cwd", "staged_dist",
              "argv", "env"}
+GDB_ROLE = "server_gdb_diag"
+GDB_BIN = "/usr/bin/gdb"
+GDB_ENV_PATH = "/usr/bin:/bin"
+GDB_ENV_KEYS = {
+    "HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    "PATH", "LANG", "LC_ALL", "TERM", "DEBUGINFOD_URLS",
+    "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
+}
+GDB_INIT_LINES = (
+    "set pagination off",
+    "set confirm off",
+    "set startup-with-shell off",
+    "set debuginfod enabled off",
+    "set debug-file-directory /nonexistent",
+    "set auto-load gdb-scripts off",
+    "set auto-load local-gdbinit off",
+    "set auto-load python-scripts off",
+    "set auto-load scripts-directory /nonexistent",
+    "set auto-load safe-path /nonexistent",
+    "set auto-load libthread-db off",
+    "set index-cache enabled off",
+    "set history save off",
+    "set follow-fork-mode parent",
+    "set detach-on-fork on",
+    "set breakpoint pending on",
+    "set disable-randomization off",
+)
+GDB_TRACE_PRINTF_RE = re.compile(
+    r'^printf "GDB_TRACE seq=%d event=[A-Za-z0-9_]+ thread=%d pc=%p\\n", '
+    r'\$ev_seq, \$_thread, \$pc$'
+)
+GDB_SCENARIO_RE = re.compile(r"^gdb_abort_[A-Za-z0-9][A-Za-z0-9_-]*$")
 SERVER_ENV = {
     "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMPDIR",
     "GAME_DIR", "DST_GAME_DIR", "KLEI_ROOT", "DS_LUAJIT_INJECTOR",
@@ -525,6 +557,335 @@ def _check_private_dir(raw: str, label: str, roots: list[Path], errors: list[str
     return p
 
 
+def _read_gdb_regular_file(path: Path, *, outdir: Path, label: str,
+                           errors: list[str]) -> str | None:
+    try:
+        checked = _raw_abs_no_symlinks(path, label)
+    except IsolationError as exc:
+        errors.append(str(exc))
+        return None
+    try:
+        require_under(checked, outdir, label, must_exist="file")
+    except IsolationError as exc:
+        errors.append(str(exc))
+        return None
+    st = checked.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        errors.append(f"{label} must be a regular non-symlink file: {checked}")
+        return None
+    if st.st_nlink != 1:
+        errors.append(f"{label} must be single-linked: {checked}")
+        return None
+    try:
+        return checked.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        errors.append(f"{label} cannot be read as UTF-8: {checked}: {exc}")
+        return None
+
+
+def _audit_gdb_commands(text: str, plan_env: dict[str, str],
+                        errors: list[str]) -> dict:
+    """Closed-grammar audit of the setup-only GDB command file."""
+    set_env: dict[str, str] = {}
+    unset_env: set[str] = set()
+    breaks = 0
+    commands_blocks = 0
+    in_commands = False
+    trace_printfs = 0
+    handles: dict[str, str] = {}
+    has_seq_init = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if in_commands:
+            if line == "end":
+                in_commands = False
+                continue
+            if line in ("silent", "set $ev_seq = $ev_seq + 1", "continue"):
+                if line == "continue":
+                    pass
+                continue
+            if re.fullmatch(r"bt(?: \d{1,3})?", line):
+                continue
+            if GDB_TRACE_PRINTF_RE.match(line):
+                trace_printfs += 1
+                continue
+            errors.append(f"gdb breakpoint command not allowlisted: {line!r}")
+            continue
+        if line.startswith("set environment "):
+            rest = line[len("set environment "):]
+            if "=" not in rest:
+                errors.append(f"gdb command malformed set environment: {line!r}")
+                continue
+            key, value = rest.split("=", 1)
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                errors.append(f"gdb command invalid env key: {key!r}")
+            elif key not in plan_env:
+                errors.append(f"gdb command sets env key outside plan: {key!r}")
+            elif value != plan_env[key]:
+                errors.append(
+                    f"gdb command env {key}={value!r} != gated plan {plan_env[key]!r}")
+            elif key in set_env:
+                errors.append(f"gdb command duplicate set environment: {key!r}")
+            else:
+                set_env[key] = value
+            continue
+        if line.startswith("unset environment "):
+            key = line[len("unset environment "):]
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                errors.append(f"gdb command malformed unset environment: {line!r}")
+            elif key not in (GDB_ENV_KEYS | {"LINES", "COLUMNS"}):
+                errors.append(f"gdb command unsets non-allowlisted env key: {key!r}")
+            elif key in plan_env:
+                errors.append(f"gdb command unsets gated plan env key: {key!r}")
+            elif key in unset_env:
+                errors.append(f"gdb command duplicate unset environment: {key!r}")
+            else:
+                unset_env.add(key)
+            continue
+        if line == "set $ev_seq = 0":
+            has_seq_init = True
+            continue
+        if re.fullmatch(r"break '[^'\r\n]+'", line):
+            breaks += 1
+            continue
+        if line == "commands":
+            if commands_blocks >= breaks:
+                errors.append("gdb command 'commands' without a preceding breakpoint")
+            commands_blocks += 1
+            in_commands = True
+            continue
+        if line == "end":
+            errors.append("gdb command 'end' outside commands block")
+            continue
+        handle_match = re.fullmatch(
+            r"handle (SIGABRT|SIGSEGV|SIGBUS|SIGILL|SIGFPE) stop print nopass",
+            line)
+        if handle_match:
+            sig = handle_match.group(1)
+            if sig in handles:
+                errors.append(f"gdb command duplicate handle: {sig}")
+            handles[sig] = "fatal"
+            continue
+        handle_match = re.fullmatch(
+            r"handle (SIGPIPE|SIGUSR1|SIGUSR2) nostop noprint pass", line)
+        if handle_match:
+            sig = handle_match.group(1)
+            if sig in handles:
+                errors.append(f"gdb command duplicate handle: {sig}")
+            handles[sig] = "pass"
+            continue
+        errors.append(f"gdb setup command line not allowlisted: {line!r}")
+    if in_commands:
+        errors.append("gdb commands block not closed")
+    expected_unsets = (GDB_ENV_KEYS | {"LINES", "COLUMNS"}) - set(plan_env)
+    if set(set_env) != set(plan_env):
+        errors.append(
+            "gdb command env bijection failed: set="
+            f"{sorted(set_env)} expected={sorted(plan_env)}")
+    if unset_env != expected_unsets:
+        errors.append(
+            "gdb command env unset bijection failed: unset="
+            f"{sorted(unset_env)} expected={sorted(expected_unsets)}")
+    if not has_seq_init:
+        errors.append("gdb setup lacks set $ev_seq = 0")
+    if not breaks:
+        errors.append("gdb setup file has no breakpoint definitions")
+    if commands_blocks != breaks:
+        errors.append(
+            f"gdb setup breakpoint/commands count mismatch: breaks={breaks} "
+            f"commands={commands_blocks}")
+    if trace_printfs != breaks or trace_printfs == 0:
+        errors.append(
+            f"gdb setup GDB_TRACE printf count {trace_printfs} != breaks {breaks}")
+    required_fatal = {"SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE"}
+    required_pass = {"SIGPIPE", "SIGUSR1", "SIGUSR2"}
+    if {k for k, v in handles.items() if v == "fatal"} != required_fatal:
+        errors.append("gdb setup missing required fatal signal handlers")
+    if {k for k, v in handles.items() if v == "pass"} != required_pass:
+        errors.append("gdb setup missing required non-fatal signal handlers")
+    return {
+        "set_env_keys": sorted(set_env),
+        "unset_env_keys": sorted(unset_env),
+        "breakpoint_count": breaks,
+        "commands_blocks": commands_blocks,
+        "trace_printf_count": trace_printfs,
+        "handled_signals": sorted(handles),
+    }
+
+
+def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path | None,
+                       allowed_roots: list[Path], inode_policy: ProtectedInodePolicy,
+                       protected_roots: list[str], errors: list[str]) -> dict:
+    gdb = plan.get("gdb")
+    if not isinstance(gdb, dict):
+        errors.append("server_gdb_diag plan requires gdb object")
+        return {}
+    required_keys = {"strategy", "binary", "cwd", "argv", "env", "home", "tmpdir",
+                     "outdir", "init_file", "command_file"}
+    for key in sorted(required_keys - set(gdb)):
+        errors.append(f"gdb plan missing key: {key}")
+    for key in sorted(set(gdb) - required_keys):
+        errors.append(f"gdb plan has unknown key: {key}")
+    if any(not isinstance(gdb.get(k), str) for k in (
+            "strategy", "binary", "cwd", "outdir", "home", "tmpdir",
+            "init_file", "command_file")):
+        errors.append(
+            "gdb strategy/binary/cwd/outdir/home/tmpdir/init_file/command_file must be strings")
+        return {}
+    if gdb.get("strategy") != "interactive_starti_stdin":
+        errors.append(
+            "gdb strategy must be interactive_starti_stdin (pre-exec starti approval)")
+    if not GDB_SCENARIO_RE.match(str(plan.get("scenario", ""))):
+        errors.append(
+            "server_gdb_diag scenario must be dedicated gdb_abort_* key, got "
+            f"{plan.get('scenario')!r}")
+    binary = gdb["binary"]
+    if binary != GDB_BIN:
+        errors.append(f"gdb binary must be exactly {GDB_BIN}: {binary!r}")
+    try:
+        checked_bin = _raw_abs_no_symlinks(binary, "gdb binary")
+        bst = checked_bin.lstat()
+        if not stat.S_ISREG(bst.st_mode) or stat.S_ISLNK(bst.st_mode):
+            errors.append(f"gdb binary is not a regular non-symlink ELF: {checked_bin}")
+        elif bst.st_nlink != 1:
+            errors.append(f"gdb binary must be single-linked: {checked_bin}")
+        elif not (bst.st_mode & 0o111):
+            errors.append(f"gdb binary is not executable: {checked_bin}")
+        elif checked_bin.read_bytes()[:4] != b"\x7fELF":
+            errors.append(f"gdb binary is not an ELF: {checked_bin}")
+    except (IsolationError, OSError) as exc:
+        errors.append(f"gdb binary invalid: {exc}")
+        checked_bin = None
+    outdir: Path | None = None
+    outdir_raw = gdb["outdir"]
+    gdb_abort_root = evidence / "logs" / "gdb_abort"
+    try:
+        outdir_candidate = _raw_abs_no_symlinks(outdir_raw, "gdb outdir")
+        if outdir_candidate.parent != gdb_abort_root:
+            errors.append(
+                f"gdb outdir must be directly under {gdb_abort_root}: {outdir_candidate}")
+        require_under(outdir_candidate, evidence, "gdb outdir", must_exist="dir")
+        if staged is not None and (is_within(outdir_candidate, staged) or is_within(staged, outdir_candidate)):
+            errors.append(f"gdb outdir overlaps staged distribution: {outdir_candidate}")
+        outdir = outdir_candidate
+    except IsolationError as exc:
+        errors.append(str(exc))
+    if outdir is None:
+        return {}
+    expected_home = outdir / "gdb-home"
+    expected_tmp = outdir / "gdb-tmp"
+    if gdb["home"] != str(expected_home):
+        errors.append(f"gdb home must be {expected_home}: {gdb['home']!r}")
+    if gdb["tmpdir"] != str(expected_tmp):
+        errors.append(f"gdb tmpdir must be {expected_tmp}: {gdb['tmpdir']!r}")
+    for label, path in (
+        ("gdb home", expected_home),
+        ("gdb tmpdir", expected_tmp),
+        ("gdb home config", expected_home / ".config"),
+        ("gdb home cache", expected_home / ".cache"),
+        ("gdb home data", expected_home / ".local" / "share"),
+    ):
+        try:
+            checked = _raw_abs_no_symlinks(path, label)
+            require_under(checked, outdir, label, must_exist="dir")
+            if checked.is_symlink() or not checked.is_dir():
+                errors.append(f"{label} must be a real directory: {checked}")
+        except IsolationError as exc:
+            errors.append(str(exc))
+    expected_env = {
+        "HOME": str(expected_home),
+        "TMPDIR": str(expected_tmp),
+        "XDG_CONFIG_HOME": str(expected_home / ".config"),
+        "XDG_DATA_HOME": str(expected_home / ".local" / "share"),
+        "XDG_CACHE_HOME": str(expected_home / ".cache"),
+        "PATH": GDB_ENV_PATH,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TERM": "dumb",
+        "DEBUGINFOD_URLS": "",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+    }
+    gdb_env = gdb.get("env")
+    if not isinstance(gdb_env, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in gdb_env.items()):
+        errors.append("gdb env must be a string-to-string map")
+    else:
+        for key in sorted(set(gdb_env) - GDB_ENV_KEYS):
+            errors.append(f"gdb env key not allowlisted: {key}")
+        for key in sorted(GDB_ENV_KEYS - set(gdb_env)):
+            errors.append(f"gdb env missing required key: {key}")
+        for key in sorted(GDB_ENV_KEYS & set(gdb_env)):
+            if gdb_env[key] != expected_env[key]:
+                errors.append(
+                    f"gdb env {key}={gdb_env[key]!r}, expected {expected_env[key]!r}")
+    init_file = outdir / "gdb_init.txt"
+    command_file = outdir / "gdb_commands.txt"
+    if gdb["init_file"] != str(init_file):
+        errors.append(f"gdb init_file must be {init_file}: {gdb['init_file']!r}")
+    if gdb["command_file"] != str(command_file):
+        errors.append(f"gdb command_file must be {command_file}: {gdb['command_file']!r}")
+    init_text = _read_gdb_regular_file(init_file, outdir=outdir,
+                                       label="gdb init file", errors=errors)
+    command_text = _read_gdb_regular_file(command_file, outdir=outdir,
+                                          label="gdb command file", errors=errors)
+    if init_text is not None:
+        expected_init = "\n".join(GDB_INIT_LINES) + "\n"
+        if init_text != expected_init:
+            errors.append("gdb init file content does not match exact pre-load hardening set")
+    plan_env = plan.get("env")
+    command_audit: dict = {}
+    if command_text is not None:
+        if not isinstance(plan_env, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in plan_env.items()):
+            errors.append("cannot audit gdb commands without string plan env")
+        else:
+            for key, value in plan_env.items():
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                    errors.append(f"server plan env key unsafe for gdb command file: {key!r}")
+                if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                    errors.append(
+                        f"server plan env {key} contains whitespace/control chars: {value!r}")
+            command_audit = _audit_gdb_commands(command_text, plan_env, errors)
+    if gdb["cwd"] != plan.get("cwd"):
+        errors.append(f"gdb cwd {gdb['cwd']!r} != plan cwd {plan.get('cwd')!r}")
+    expected_argv = [
+        GDB_BIN, "-q", "-nx", "-nh",
+        "-ix", str(init_file), "-x", str(command_file),
+        "--args", *plan.get("argv", []),
+    ]
+    if gdb.get("argv") != expected_argv:
+        errors.append(
+            "gdb argv must be exact -q -nx -nh -ix init -x setup "
+            "--args <server argv> (interactive starti stdin control)")
+    for key, value in sorted((gdb.get("env") or {}).items()) if isinstance(gdb.get("env"), dict) else []:
+        if isinstance(value, str):
+            _check_value_not_protected(value, protected_roots, f"gdb env {key}", errors)
+    for value in gdb.get("argv", []) if isinstance(gdb.get("argv"), list) else []:
+        if isinstance(value, str):
+            _check_value_not_protected(value, protected_roots, "gdb argv", errors)
+    for key in ("binary", "cwd", "outdir", "home", "tmpdir", "init_file", "command_file"):
+        _check_value_not_protected(str(gdb.get(key)), protected_roots, f"gdb {key}", errors)
+    try:
+        files = _count_files_tree(outdir, inode_policy, "gdb output dir", allowed_roots)
+    except IsolationError as exc:
+        errors.append(str(exc))
+        files = 0
+    return {
+        "binary": GDB_BIN,
+        "binary_sha256": sha256_file(checked_bin) if checked_bin is not None and checked_bin.is_file() else None,
+        "outdir": str(outdir),
+        "init_file": str(init_file),
+        "command_file": str(command_file),
+        "init_sha256": sha256_file(init_file) if init_file.is_file() else None,
+        "command_sha256": sha256_file(command_file) if command_file.is_file() else None,
+        "command_audit": command_audit,
+        "output_files": files,
+    }
+
+
 def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[list[str], dict]:
     errors: list[str] = []
     info: dict = {}
@@ -543,14 +904,20 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
         return [str(exc)], info
     if not isinstance(plan, dict):
         return ["launch plan is not a JSON object"], info
-    for key in sorted(PLAN_KEYS - set(plan)):
+    role = plan.get("role")
+    allowed_plan_keys = set(PLAN_KEYS)
+    if role == GDB_ROLE:
+        allowed_plan_keys.add("gdb")
+    for key in sorted(allowed_plan_keys - set(plan)):
         errors.append(f"plan missing key: {key}")
-    for key in sorted(set(plan) - PLAN_KEYS):
+    for key in sorted(set(plan) - allowed_plan_keys):
         errors.append(f"plan has unknown key: {key}")
     if errors:
         return errors, info
-    if plan.get("role") != "server":
-        errors.append(f"plan role must be server (host Steam/client roles forbidden): {plan.get('role')!r}")
+    if role not in ("server", GDB_ROLE):
+        errors.append(
+            "plan role must be server or server_gdb_diag "
+            f"(host Steam/client roles forbidden): {role!r}")
         return errors, info
     private_roots = plan.get("private_roots")
     if not isinstance(private_roots, dict) or not isinstance(private_roots.get("game"), str) \
@@ -572,7 +939,7 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
     game_marker = markers["game"]
     dist_root = Path(evidence_marker["dist_root"])
     allowed_roots = [game, evidence] + ([state] if state is not None else [])
-    info.update({"role": "server", "scenario": plan.get("scenario"),
+    info.update({"role": role, "scenario": plan.get("scenario"),
                  "game": str(game), "evidence": str(evidence),
                  "state": str(state) if state else None})
 
@@ -817,6 +1184,16 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
                   game / "bin64" / "lib64" / "libInjector.so"):
         if os.path.lexists(stale):
             errors.append(f"private game contains stale injector shell/module: {stale}")
+    if role == GDB_ROLE:
+        try:
+            gdb_info = _validate_gdb_plan(
+                plan, game=game, evidence=evidence, staged=staged,
+                allowed_roots=allowed_roots, inode_policy=inode_policy,
+                protected_roots=protected_roots, errors=errors)
+            if gdb_info:
+                info["gdb"] = gdb_info
+        except (IsolationError, OSError, ValueError, TypeError) as exc:
+            errors.append(f"gdb plan validation failed: {exc}")
     info["walked_files"] = total_files
     info["protected_inodes"] = len(protected_inodes)
     info["snapshot_schema"] = snapshot.get("schema")

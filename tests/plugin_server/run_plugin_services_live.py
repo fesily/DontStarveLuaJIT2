@@ -656,20 +656,210 @@ def run_client_ping(
     return True
 
 
-def find_session_snapshots(persist_root: Path, cluster: str) -> tuple[str | None, list[Path]]:
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fork_save_bundle_paths(persist_root: Path, cluster: str,
+                           session_id: str, snapshot_name: str) -> dict[str, Path]:
     save = persist_root / "DoNotStarveTogether" / cluster / "Master" / "save"
-    session_root = save / "session"
-    if not session_root.is_dir():
-        return None, []
-    sessions = [p for p in session_root.iterdir() if p.is_dir()]
-    if len(sessions) != 1:
-        return None, []
-    session_id = sessions[0].name
-    snapshots = sorted(
-        [p for p in sessions[0].iterdir() if p.is_file() and not p.name.endswith(".meta")],
-        key=lambda p: p.stat().st_mtime_ns,
+    session_dir = save / "session" / session_id
+    return {
+        "snapshot": session_dir / snapshot_name,
+        "meta": session_dir / f"{snapshot_name}.meta",
+        "shardindex": save / "shardindex",
+        "shardindex_time": save / "shardindex_time",
+    }
+
+
+def read_fork_save_bundle(persist_root: Path, cluster: str, session_id: str,
+                          snapshot_name: str) -> tuple[dict[str, dict], list[str]]:
+    errors: list[str] = []
+    bundle: dict[str, dict] = {}
+    if (not session_id or not snapshot_name
+            or session_id in (".", "..") or snapshot_name in (".", "..")
+            or "/" in snapshot_name or "\\" in snapshot_name):
+        return bundle, ["invalid bound fork-save session/snapshot name"]
+    paths = fork_save_bundle_paths(persist_root, cluster, session_id, snapshot_name)
+    for label, path in paths.items():
+        if not path.is_file() or path.is_symlink():
+            errors.append(f"fork-save {label} missing or symlink: {path}")
+            continue
+        raw = path.read_bytes()
+        if not raw:
+            errors.append(f"fork-save {label} empty: {path}")
+            continue
+        if label == "snapshot":
+            if len(raw) < 1024:
+                errors.append(f"fork-save snapshot too small: {path} ({len(raw)} bytes)")
+            elif b"local savedata" not in raw[:4096]:
+                errors.append(f"fork-save snapshot not readable save data: {path}")
+        elif label in ("meta", "shardindex", "shardindex_time") and len(raw) == 0:
+            errors.append(f"fork-save {label} empty: {path}")
+        bundle[label] = {
+            "path": str(path),
+            "size": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+    return bundle, errors
+
+
+def analyze_fork_save_window(text: str) -> tuple[dict, list[str]]:
+    """Bind exactly one session/snapshot from BEGIN..CALLBACK and prove order."""
+    errors: list[str] = []
+    result: dict = {}
+    begins = list(re.finditer(r"TOKEN SVC_FORK_SAVE_BEGIN(?![A-Za-z0-9_])", text))
+    callbacks = list(re.finditer(r"TOKEN SVC_FORK_SAVE_CALLBACK(?![A-Za-z0-9_])", text))
+    if len(begins) != 1:
+        errors.append(f"expected exactly one SVC_FORK_SAVE_BEGIN, got {len(begins)}")
+    if len(callbacks) != 1:
+        errors.append(f"expected exactly one SVC_FORK_SAVE_CALLBACK, got {len(callbacks)}")
+    if errors:
+        return result, errors
+    begin, callback = begins[0], callbacks[0]
+    if begin.start() >= callback.start():
+        return result, ["SVC_FORK_SAVE_BEGIN did not precede SVC_FORK_SAVE_CALLBACK"]
+    window = text[begin.end():callback.start()]
+    result["window"] = window
+    result["begin_pos"] = begin.start()
+    result["callback_pos"] = callback.start()
+    event_positions = {
+        "begin": begin.start(),
+        "callback": callback.start(),
+    }
+    serializations = re.findall(
+        r"Serializing world: session/([^/\r\n\s]+)/([^\s/\r\n]+)", window)
+    if len(serializations) != 1:
+        errors.append(
+            "expected exactly one Serializing world between BEGIN and CALLBACK, "
+            f"got {serializations!r}")
+        return result, errors
+    session_id, snapshot_name = serializations[0]
+    if snapshot_name in (".", ".."):
+        return result, [f"unsafe fork-save snapshot name: {snapshot_name!r}"]
+    result["session"] = session_id
+    result["snapshot"] = snapshot_name
+    ser_match = re.search(
+        r"Serializing world: session/" + re.escape(session_id) + "/"
+        + re.escape(snapshot_name), window)
+    if ser_match is None:
+        errors.append("bound Serializing world line disappeared from window")
+    else:
+        event_positions["serializing"] = begin.end() + ser_match.start()
+    required_events = (
+        ("forked_child", r"\[fork_save\] forked child (?:pid=)?(\d+) for save", "forked child pid log"),
+        ("child_save_complete", r"\[fork_save\] child save complete, exiting", "child save complete"),
+        ("child_exit", r"\[fork_save\] child (\d+) exited with status 0", "child exit status 0"),
+        ("parent_finished", r"\[fork_save\] parent: child finished, running postsave",
+         "parent child finished"),
     )
-    return session_id, snapshots
+    child_pid = None
+    exit_pid = None
+    for key, pattern, label in required_events:
+        matches = list(re.finditer(pattern, window))
+        if not matches:
+            errors.append(f"missing {label} in BEGIN..CALLBACK window")
+            continue
+        match = matches[-1]
+        event_positions[key] = begin.end() + match.start()
+        if key == "forked_child":
+            if len(matches) != 1:
+                errors.append(f"expected one forked child log, got {len(matches)}")
+            child_pid = match.group(1)
+        elif key == "child_exit":
+            if len(matches) != 1:
+                errors.append(f"expected one child exit log, got {len(matches)}")
+            exit_pid = match.group(1)
+    if child_pid is not None and exit_pid is not None and child_pid != exit_pid:
+        errors.append(
+            f"forked child pid {child_pid} != exited child pid {exit_pid} (same PID required)")
+    result["child_pid"] = child_pid
+    poll_running = list(re.finditer(r"TOKEN SVC_POLL_STATUS status=running", window))
+    poll_idle = list(re.finditer(r"TOKEN SVC_POLL_STATUS status=idle", window))
+    poll_completed = list(re.finditer(r"TOKEN SVC_POLL_COMPLETED status=idle", window))
+    if not poll_running:
+        errors.append("poll never observed running status in BEGIN..CALLBACK window")
+    else:
+        event_positions["poll_running"] = begin.end() + poll_running[-1].start()
+    if not poll_idle:
+        errors.append("poll never observed idle status in BEGIN..CALLBACK window")
+    else:
+        event_positions["poll_idle"] = begin.end() + poll_idle[-1].start()
+    if len(poll_completed) != 1:
+        errors.append(
+            f"expected exactly one SVC_POLL_COMPLETED status=idle, got {len(poll_completed)}")
+    else:
+        event_positions["poll_completed"] = begin.end() + poll_completed[0].start()
+    return_token = re.search(r"TOKEN SVC_FORK_SAVE_RETURN ok=true poll=running", window)
+    if return_token is None:
+        errors.append("missing SVC_FORK_SAVE_RETURN ok=true poll=running in window")
+    else:
+        event_positions["return"] = begin.end() + return_token.start()
+    checks = (
+        ("forked_child", "serializing"),
+        ("serializing", "child_save_complete"),
+        ("forked_child", "child_exit"),
+        ("child_exit", "parent_finished"),
+        ("poll_running", "poll_idle"),
+        ("poll_idle", "poll_completed"),
+        ("forked_child", "poll_running"),
+        ("parent_finished", "poll_completed"),
+    )
+    for left, right in checks:
+        if left in event_positions and right in event_positions \
+                and event_positions[left] >= event_positions[right]:
+            errors.append(f"fork-save event order violation: {left} must precede {right}")
+    result["event_positions"] = event_positions
+    result["poll_running_count"] = len(poll_running)
+    result["poll_idle_count"] = len(poll_idle)
+    result["poll_completed_count"] = len(poll_completed)
+    return result, errors
+
+
+def verify_reload_loaded_world(
+    text: str, *, persist_root: Path, cluster: str,
+    expected_session: str, expected_snapshot: str,
+    expected_snapshot_sha256: str,
+) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    loaded = list(re.finditer(r"Loading world: session/([^/\r\n\s]+)/([^\s/\r\n]+)", text))
+    if len(loaded) != 1:
+        errors.append(f"expected exactly one Loading world line, got {len(loaded)}")
+        return {}, errors
+    session_id = loaded[0].group(1)
+    snapshot_name = loaded[0].group(2)
+    result = {
+        "session": session_id,
+        "snapshot": snapshot_name,
+        "snapshot_sha256": None,
+    }
+    if session_id != expected_session:
+        errors.append(
+            f"reload loaded session {session_id} != expected {expected_session}")
+    if snapshot_name != expected_snapshot:
+        errors.append(
+            f"reload loaded snapshot {snapshot_name} != expected {expected_snapshot} "
+            f"(same-session different snapshot is a failure)")
+    if session_id == expected_session and snapshot_name == expected_snapshot:
+        path = fork_save_bundle_paths(
+            persist_root, cluster, session_id, snapshot_name)["snapshot"]
+        if not path.is_file() or path.is_symlink():
+            errors.append(f"reload loaded snapshot missing or symlink: {path}")
+        else:
+            raw = path.read_bytes()
+            if len(raw) < 1024 or b"local savedata" not in raw[:4096]:
+                errors.append(f"reload loaded snapshot not readable save data: {path}")
+            digest = hashlib.sha256(raw).hexdigest()
+            result["snapshot_sha256"] = digest
+            if expected_snapshot_sha256 and digest != expected_snapshot_sha256:
+                errors.append(
+                    f"reload loaded snapshot SHA256 {digest} != original "
+                    f"{expected_snapshot_sha256}")
+    return result, errors
 
 
 def run_fork_save(
@@ -692,7 +882,14 @@ def run_fork_save(
     shard_log = info["shard_log"]
     errors: list[str] = []
     session_id: str | None = None
-    snapshot_path: Path | None = None
+    snapshot_name: str | None = None
+    bundle_hashes: dict[str, dict] = {}
+    first_binding: dict = {}
+    first_binding_errors: list[str] = []
+    first_bundle_hashes: dict[str, dict] = {}
+    first_bundle_errors: list[str] = []
+    first_text = ""
+    first_maps = ""
     maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
     if os.path.lexists(maps_path):
         safe_unlink(maps_path, evidence, "evidence", "stale maps file")
@@ -709,11 +906,29 @@ def run_fork_save(
             if not server.wait_for("SVC_WORLD_READY", 240.0):
                 errors.append("world never became ready")
             else:
+                time.sleep(1.0)
+                try:
+                    first_maps = capture_maps(server, maps_path, evidence)
+                except OSError as exc:
+                    errors.append(f"first-run maps capture failed: {exc}")
                 if not server.wait_for("TOKEN SVC_FORK_SAVE_CALLBACK", 90.0):
                     errors.append("fork save callback never completed")
-                time.sleep(1.0)
+                else:
+                    time.sleep(1.0)
+                    server.logs.poll_files()
+                    first_text = server.logs.joined()
+                    # Read the real bound snapshot/meta/index/hashes at async
+                    # completion while this process is still alive.
+                    first_binding, first_binding_errors = analyze_fork_save_window(first_text)
+                    if first_binding.get("session") and first_binding.get("snapshot"):
+                        first_bundle_hashes, first_bundle_errors = read_fork_save_bundle(
+                            persist_root, info["cluster"],
+                            first_binding["session"], first_binding["snapshot"],
+                        )
         finally:
-            exit_code = server.stop(timeout=30.0)
+            # The async fork-save result is the bound snapshot; close without
+            # saving so shutdown cannot write a newer snapshot and truncate it.
+            exit_code = server.stop(timeout=30.0, save=False)
             server.logs.poll_files()
             text = server.logs.joined()
             safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
@@ -722,76 +937,82 @@ def run_fork_save(
                 safe_copy_file(shard_log,
                                evidence / "logs" / f"{scenario}.server_log.txt",
                                evidence, "evidence", "shard log")
+    if not first_text:
+        first_text = text
     if exit_code != 0:
         errors.append(f"server exit code={exit_code} (expected 0)")
     errors.extend(verify_common_service_tokens(text))
     errors.extend(verify_private_unsafedata(game_dir, info["dist"]))
+    if first_maps:
+        errors.extend(check_maps(
+            first_maps, dist=info["dist"], game_dir=game_dir,
+            expect_jolt_file_libs=False,
+        ))
     for needle, label in (
         ("[fork_save] SaveGame result: parent", "parent fork decision"),
         ("[fork_save] parent: SaveGame deferred, waiting for child process", "deferred wait"),
         ("[fork_save] parent: child finished, running postsave", "child completion"),
         ("Serializing world: session/", "child world serialization"),
     ):
-        require_contains(text, needle, label, errors)
-    if not re.search(r"\[fork_save\] forked child (?:pid=\d+|\d+)", text):
+        require_contains(first_text, needle, label, errors)
+    if not re.search(r"\[fork_save\] forked child (?:pid=\d+|\d+)", first_text):
         errors.append("missing real forked child pid log")
-    require_contains(text, "[fork_save] child save complete, exiting", "child save exit log", errors)
-    require_contains(text, "exited with status 0", "child exit status 0 log", errors)
-    if "TOKEN SVC_POLL_STATUS status=running" not in text:
+    require_contains(first_text, "[fork_save] child save complete, exiting",
+                     "child save exit log", errors)
+    require_contains(first_text, "exited with status 0", "child exit status 0 log", errors)
+    if "TOKEN SVC_POLL_STATUS status=running" not in first_text:
         errors.append("fork save poll never observed running status")
-    if "TOKEN SVC_POLL_COMPLETED status=idle" not in text:
+    if "TOKEN SVC_POLL_COMPLETED status=idle" not in first_text:
         errors.append("fork save poll never observed completion status")
     for token, fields in (
         ("SVC_FORK_SAVE_BEGIN", {"pre_poll": "idle"}),
         ("SVC_FORK_SAVE_CALLBACK", {"poll": "idle", "done": "true"}),
     ):
-        parsed = parse_token_fields(text, token)
+        parsed = parse_token_fields(first_text, token)
         if parsed is None:
             errors.append(f"missing {token}")
         else:
             for key, expected in fields.items():
                 if parsed.get(key) != expected:
                     errors.append(f"{token} {key}={parsed.get(key)!r}, expected {expected!r}")
-    ret = parse_token_fields(text, "SVC_FORK_SAVE_RETURN")
+    ret = parse_token_fields(first_text, "SVC_FORK_SAVE_RETURN")
     if ret is None or ret.get("ok") != "true":
         errors.append(f"fork save trigger failed: {ret}")
     elif ret.get("poll") not in ("running", "idle"):
         errors.append(f"unexpected immediate poll status: {ret}")
-    world_session = parse_token_fields(text, "SVC_WORLD_SESSION")
+    world_session = parse_token_fields(first_text, "SVC_WORLD_SESSION")
     if world_session is None or not world_session.get("id") or world_session.get("id") == "none":
         errors.append("missing world session identifier")
     else:
         session_id = world_session["id"]
-    actual_session, snapshots = find_session_snapshots(persist_root, info["cluster"])
-    if actual_session is None:
-        errors.append("save/session directory missing after fork save")
-    elif session_id and actual_session != session_id:
-        errors.append(f"save session {actual_session} != world session {session_id}")
-    if not snapshots:
-        errors.append("no snapshot files written by fork save")
-    else:
-        snapshot_path = snapshots[-1]
-        raw = snapshot_path.read_bytes()
-        if len(raw) < 1024:
-            errors.append(f"snapshot too small: {snapshot_path} ({len(raw)} bytes)")
-        elif b"local savedata" not in raw[:4096]:
-            errors.append(f"snapshot not readable save data: {snapshot_path}")
-        meta = snapshot_path.with_name(snapshot_path.name + ".meta")
-        if not meta.is_file() or meta.stat().st_size == 0:
-            errors.append(f"snapshot metadata missing or empty: {meta}")
-    shardindex = persist_root / "DoNotStarveTogether" / info["cluster"] / "Master" / "save" / "shardindex"
-    shardindex_time = shardindex.with_name("shardindex_time")
-    if not shardindex.is_file() or shardindex.stat().st_size == 0:
-        errors.append("shardindex missing after fork save")
-    if not shardindex_time.is_file() or shardindex_time.stat().st_size == 0:
-        errors.append("shardindex_time missing after fork save")
+    errors.extend(first_binding_errors)
+    binding = first_binding
+    if binding.get("session"):
+        if session_id and binding["session"] != session_id:
+            errors.append(
+                f"bound Serializing world session {binding['session']} != world session {session_id}")
+        session_id = binding["session"]
+        snapshot_name = binding.get("snapshot")
+    errors.extend(first_bundle_errors)
+    bundle_hashes = first_bundle_hashes
+    if session_id and snapshot_name:
+        # Re-read before restart and require byte-identical original hashes.
+        post_stop_hashes, post_errors = read_fork_save_bundle(
+            persist_root, info["cluster"], session_id, snapshot_name)
+        errors.extend(post_errors)
+        for key in ("snapshot", "meta", "shardindex", "shardindex_time"):
+            if bundle_hashes.get(key, {}).get("sha256") != post_stop_hashes.get(key, {}).get("sha256"):
+                errors.append(
+                    f"original fork-save {key} hash changed after no-save close/restart prep")
     if errors:
         print(f"[runner] {scenario}: FAIL ({len(errors)} errors)")
         for error in errors:
             print(f"  - {error}")
         return False
 
-    # Reload the saved world in a fresh process with the same private persist root.
+    # Reload the bound saved world in a fresh process with the same private
+    # persist root. Both first run and reload use save=False shutdown so no
+    # newer snapshot is written/truncated before or during verification.
     safe_clear_unsafedata(game_dir)
     clean_stale_server_logs(game_dir)
     if os.path.lexists(shard_log):
@@ -802,6 +1023,8 @@ def run_fork_save(
     if os.path.lexists(reload_maps_path):
         safe_unlink(reload_maps_path, evidence, "evidence", "stale reload maps")
     reload_maps = ""
+    reload_ready_text = ""
+    reload_loaded: dict = {}
     with ExitStack() as stack:
         stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
         stack.enter_context(stage_private_mod(game_dir, PROBE_SERVICE, "service_probe"))
@@ -817,12 +1040,25 @@ def run_fork_save(
             if not ready:
                 reload_errors.append("reloaded world never became ready")
             else:
+                if not reload.wait_for("SVC_WORLD_SESSION", 30.0):
+                    reload_errors.append("reloaded world never emitted SVC_WORLD_SESSION")
+                reload.logs.poll_files()
+                reload_ready_text = reload.logs.joined()
+                reload_loaded, load_errors = verify_reload_loaded_world(
+                    reload_ready_text,
+                    persist_root=persist_root,
+                    cluster=info["cluster"],
+                    expected_session=session_id or "",
+                    expected_snapshot=snapshot_name or "",
+                    expected_snapshot_sha256=bundle_hashes.get("snapshot", {}).get("sha256", ""),
+                )
+                reload_errors.extend(load_errors)
                 try:
                     reload_maps = capture_maps(reload, reload_maps_path, evidence)
                 except OSError as exc:
                     reload_errors.append(f"reload maps capture failed: {exc}")
         finally:
-            reload_code = reload.stop(timeout=30.0)
+            reload_code = reload.stop(timeout=30.0, save=False)
             reload.logs.poll_files()
             reload_text = reload.logs.joined()
             safe_write_text(evidence / "logs" / f"{scenario}_reload.log", evidence,
@@ -837,25 +1073,6 @@ def run_fork_save(
         reload_errors.append("reload process did not replace the VM with LuaJIT")
     reload_errors.extend(verify_common_service_tokens(reload_text))
     reload_errors.extend(verify_private_unsafedata(game_dir, info["dist"]))
-    loaded = re.search(r"Loading world: session/([^/\r\n]+)/(\S+)", reload_text)
-    if loaded is None:
-        reload_errors.append("reload process did not load a saved world (Loading world:)")
-    else:
-        if session_id and loaded.group(1) != session_id:
-            reload_errors.append(
-                f"reload loaded session {loaded.group(1)} != saved {session_id}"
-            )
-        loaded_snapshot = (persist_root / "DoNotStarveTogether" / info["cluster"]
-                           / "Master" / "save" / "session" / loaded.group(1)
-                           / loaded.group(2))
-        if not loaded_snapshot.is_file() or loaded_snapshot.stat().st_size == 0:
-            reload_errors.append(f"reload referenced missing/empty snapshot: {loaded_snapshot}")
-        elif b"local savedata" not in loaded_snapshot.read_bytes()[:4096]:
-            reload_errors.append(f"reload snapshot is not readable save data: {loaded_snapshot}")
-        if snapshot_path is not None and loaded_snapshot not in snapshots:
-            reload_errors.append(
-                f"reload loaded snapshot outside saved set: {loaded.group(2)}"
-            )
     reload_session = parse_token_fields(reload_text, "SVC_WORLD_SESSION")
     if reload_session is None or (session_id and reload_session.get("id") != session_id):
         reload_errors.append(f"reload world session mismatch: {reload_session} vs {session_id}")
@@ -864,13 +1081,37 @@ def run_fork_save(
             reload_maps, dist=info["dist"], game_dir=game_dir,
             expect_jolt_file_libs=False,
         ))
+    if session_id and snapshot_name and bundle_hashes:
+        final_hashes, final_errors = read_fork_save_bundle(
+            persist_root, info["cluster"], session_id, snapshot_name)
+        reload_errors.extend(final_errors)
+        for key in ("snapshot", "meta", "shardindex", "shardindex_time"):
+            if bundle_hashes.get(key, {}).get("sha256") != final_hashes.get(key, {}).get("sha256"):
+                reload_errors.append(
+                    f"original fork-save {key} hash changed after no-save reload shutdown")
+    result = {
+        "session": session_id,
+        "snapshot": snapshot_name,
+        "child_pid": binding.get("child_pid") if binding else None,
+        "bundle_hashes": bundle_hashes,
+        "reload_loaded": reload_loaded,
+        "first_maps_captured": bool(first_maps),
+        "reload_maps_captured": bool(reload_maps),
+        "first_run_exit": exit_code,
+        "reload_exit": reload_code,
+        "errors": list(errors) + list(reload_errors),
+        "passed": not errors and not reload_errors,
+    }
+    safe_write_text(evidence / "logs" / f"{scenario}_result.json", evidence,
+                    "evidence", json.dumps(result, indent=2, sort_keys=True) + "\n",
+                    "fork save result")
     if reload_errors:
         print(f"[runner] {scenario}_reload: FAIL ({len(reload_errors)} errors)")
         for error in reload_errors:
             print(f"  - {error}")
         return False
     print(f"[runner] {scenario}: PASS exit={exit_code} reload_exit={reload_code} "
-          f"session={session_id} snapshot={snapshot_path.name if snapshot_path else '?'}")
+          f"session={session_id} snapshot={snapshot_name}")
     return True
 
 

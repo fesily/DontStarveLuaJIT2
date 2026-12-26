@@ -145,9 +145,15 @@ def write_launch_plan(
     evidence_root: Path,
     state_root: Path | None = None,
     role: str = "server",
+    gdb: dict | None = None,
 ) -> Path:
-    if role != "server":
-        raise ValueError(f"only private server launch plans are supported: {role!r}")
+    if role not in ("server", "server_gdb_diag"):
+        raise ValueError(
+            f"only private server/server_gdb_diag launch plans are supported: {role!r}")
+    if role == "server_gdb_diag" and not isinstance(gdb, dict):
+        raise ValueError("server_gdb_diag plan requires gdb object")
+    if role == "server" and gdb is not None:
+        raise ValueError("server plan must not carry gdb object")
     private_roots = {
         "game": str(game_dir),
         "evidence": str(evidence_root),
@@ -164,6 +170,8 @@ def write_launch_plan(
         "argv": argv,
         "env": env,
     }
+    if gdb is not None:
+        plan["gdb"] = gdb
     return safe_write_text(
         path, evidence_root, "evidence", json.dumps(plan, indent=2) + "\n",
         "launch plan",
@@ -250,9 +258,9 @@ class ServerProcess:
         path.write_text(Path(f"/proc/{self.pid}/maps").read_text(encoding="utf-8"),
                         encoding="utf-8")
 
-    def stop(self, timeout: float = 30.0) -> int:
+    def stop(self, timeout: float = 30.0, *, save: bool = True) -> int:
         if self.alive():
-            self.send_lua("c_shutdown(true)")
+            self.send_lua("c_shutdown(true)" if save else "c_shutdown(false)")
             try:
                 self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
