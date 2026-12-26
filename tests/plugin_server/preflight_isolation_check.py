@@ -71,6 +71,8 @@ GDB_TRACE_PRINTF_RE = re.compile(
     r'\$ev_seq, \$_thread, \$pc$'
 )
 GDB_SCENARIO_RE = re.compile(r"^gdb_abort_[A-Za-z0-9][A-Za-z0-9_-]*$")
+GDB_PROC_FD_MAPPING_RE = re.compile(r"^/proc/self/fd/[0-9]{1,4}$")
+GDB_SYSROOT_REL = ("work", "gdb_sysroot")
 SERVER_ENV = {
     "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMPDIR",
     "GAME_DIR", "DST_GAME_DIR", "KLEI_ROOT", "DS_LUAJIT_INJECTOR",
@@ -715,6 +717,77 @@ def _audit_gdb_commands(text: str, plan_env: dict[str, str],
     }
 
 
+def gdb_init_lines(sysroot: Path) -> tuple[str, ...]:
+    return GDB_INIT_LINES + (f"set sysroot {sysroot}",)
+
+
+def _validate_gdb_sysroot_mapping(mapping, *, sysroot: Path, staged: Path | None,
+                                  errors: list[str]) -> dict:
+    result: dict = {}
+    if not isinstance(mapping, dict) or not mapping:
+        errors.append("gdb sysroot_mapping must be a non-empty object")
+        return result
+    declared_names: set[str] = set()
+    for guest in sorted(mapping):
+        if not isinstance(guest, str) or not GDB_PROC_FD_MAPPING_RE.match(guest):
+            errors.append(f"gdb sysroot_mapping key must match {GDB_PROC_FD_MAPPING_RE.pattern}: {guest!r}")
+            continue
+        entry = mapping[guest]
+        if not isinstance(entry, dict) or set(entry) != {"staged_rel", "sha256"}:
+            errors.append(f"gdb sysroot_mapping[{guest}] must contain exactly staged_rel/sha256")
+            continue
+        staged_rel = entry.get("staged_rel")
+        digest = entry.get("sha256")
+        if (not isinstance(staged_rel, str) or not staged_rel
+                or staged_rel.startswith("/") or ".." in Path(staged_rel).parts):
+            errors.append(f"gdb sysroot_mapping[{guest}] invalid staged_rel: {staged_rel!r}")
+            continue
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            errors.append(f"gdb sysroot_mapping[{guest}] invalid sha256: {digest!r}")
+            continue
+        declared_names.add(guest.rsplit("/", 1)[1])
+        if staged is None:
+            errors.append(f"gdb sysroot_mapping[{guest}] has no validated staged_dist")
+            continue
+        try:
+            src = require_under(staged / staged_rel, staged,
+                                f"gdb sysroot mapping source {guest}", must_exist="file")
+            src = _raw_abs_no_symlinks(src, f"gdb sysroot mapping source {guest}")
+            sst = src.lstat()
+            if not stat.S_ISREG(sst.st_mode) or stat.S_ISLNK(sst.st_mode) or sst.st_nlink != 1:
+                errors.append(f"gdb sysroot mapping source must be regular single-link: {src}")
+            elif sha256_file(src) != digest:
+                errors.append(f"gdb sysroot mapping source hash mismatch: {src}")
+        except (IsolationError, OSError) as exc:
+            errors.append(f"gdb sysroot mapping source invalid for {guest}: {exc}")
+        try:
+            dest = _raw_abs_no_symlinks(sysroot / guest.lstrip("/"),
+                                        f"gdb sysroot mapping target {guest}")
+            require_under(dest, sysroot, f"gdb sysroot mapping target {guest}",
+                          must_exist="file")
+            dst = dest.lstat()
+            if not stat.S_ISREG(dst.st_mode) or stat.S_ISLNK(dst.st_mode) or dst.st_nlink != 1:
+                errors.append(f"gdb sysroot mapping target must be regular single-link: {dest}")
+            elif sha256_file(dest) != digest:
+                errors.append(f"gdb sysroot mapping target hash mismatch: {dest}")
+        except (IsolationError, OSError) as exc:
+            errors.append(f"gdb sysroot mapping target invalid for {guest}: {exc}")
+        result[guest] = entry
+    fd_dir = sysroot / "proc" / "self" / "fd"
+    if not fd_dir.is_dir() or fd_dir.is_symlink():
+        errors.append(f"gdb sysroot missing proc/self/fd directory: {fd_dir}")
+    else:
+        try:
+            actual_names = sorted(p.name for p in fd_dir.iterdir())
+        except OSError as exc:
+            errors.append(f"gdb sysroot proc/self/fd unreadable: {exc}")
+        else:
+            if actual_names != sorted(declared_names):
+                errors.append(
+                    f"gdb sysroot proc/self/fd entries {actual_names} != declared {sorted(declared_names)}")
+    return result
+
+
 def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path | None,
                        allowed_roots: list[Path], inode_policy: ProtectedInodePolicy,
                        protected_roots: list[str], errors: list[str]) -> dict:
@@ -723,16 +796,17 @@ def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path |
         errors.append("server_gdb_diag plan requires gdb object")
         return {}
     required_keys = {"strategy", "binary", "cwd", "argv", "env", "home", "tmpdir",
-                     "outdir", "init_file", "command_file"}
+                     "outdir", "init_file", "command_file", "sysroot",
+                     "sysroot_mapping"}
     for key in sorted(required_keys - set(gdb)):
         errors.append(f"gdb plan missing key: {key}")
     for key in sorted(set(gdb) - required_keys):
         errors.append(f"gdb plan has unknown key: {key}")
     if any(not isinstance(gdb.get(k), str) for k in (
             "strategy", "binary", "cwd", "outdir", "home", "tmpdir",
-            "init_file", "command_file")):
+            "init_file", "command_file", "sysroot")):
         errors.append(
-            "gdb strategy/binary/cwd/outdir/home/tmpdir/init_file/command_file must be strings")
+            "gdb strategy/binary/cwd/outdir/home/tmpdir/init_file/command_file/sysroot must be strings")
         return {}
     if gdb.get("strategy") != "interactive_starti_stdin":
         errors.append(
@@ -774,6 +848,24 @@ def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path |
         errors.append(str(exc))
     if outdir is None:
         return {}
+    scenario = str(plan.get("scenario", ""))
+    expected_sysroot = evidence / GDB_SYSROOT_REL[0] / GDB_SYSROOT_REL[1] / scenario
+    sysroot: Path | None = None
+    if gdb["sysroot"] != str(expected_sysroot):
+        errors.append(f"gdb sysroot must be {expected_sysroot}: {gdb['sysroot']!r}")
+    try:
+        sysroot = _raw_abs_no_symlinks(gdb["sysroot"], "gdb sysroot")
+        require_under(sysroot, evidence, "gdb sysroot", must_exist="dir")
+        if is_within(sysroot, game):
+            errors.append(f"gdb sysroot must not be inside private game: {sysroot}")
+        if staged is not None and (is_within(sysroot, staged) or is_within(staged, sysroot)):
+            errors.append(f"gdb sysroot overlaps staged distribution: {sysroot}")
+        if is_within(sysroot, outdir) or is_within(outdir, sysroot):
+            errors.append(f"gdb sysroot overlaps gdb outdir: {sysroot}")
+        scan_tree_no_links(sysroot, "gdb sysroot")
+    except (IsolationError, OSError) as exc:
+        errors.append(f"gdb sysroot invalid: {exc}")
+        sysroot = None
     expected_home = outdir / "gdb-home"
     expected_tmp = outdir / "gdb-tmp"
     if gdb["home"] != str(expected_home):
@@ -832,9 +924,22 @@ def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path |
     command_text = _read_gdb_regular_file(command_file, outdir=outdir,
                                           label="gdb command file", errors=errors)
     if init_text is not None:
-        expected_init = "\n".join(GDB_INIT_LINES) + "\n"
+        expected_init = "\n".join(gdb_init_lines(expected_sysroot)) + "\n"
         if init_text != expected_init:
             errors.append("gdb init file content does not match exact pre-load hardening set")
+    sysroot_mapping: dict = {}
+    if sysroot is not None:
+        sysroot_mapping = _validate_gdb_sysroot_mapping(
+            gdb.get("sysroot_mapping"), sysroot=sysroot, staged=staged, errors=errors)
+    sysroot_files = 0
+    if sysroot is not None:
+        try:
+            sysroot_files = _count_files_tree(
+                sysroot, inode_policy, "gdb sysroot", allowed_roots)
+        except IsolationError as exc:
+            errors.append(str(exc))
+    else:
+        errors.append("gdb sysroot_mapping cannot be validated without sysroot")
     plan_env = plan.get("env")
     command_audit: dict = {}
     if command_text is not None:
@@ -866,7 +971,8 @@ def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path |
     for value in gdb.get("argv", []) if isinstance(gdb.get("argv"), list) else []:
         if isinstance(value, str):
             _check_value_not_protected(value, protected_roots, "gdb argv", errors)
-    for key in ("binary", "cwd", "outdir", "home", "tmpdir", "init_file", "command_file"):
+    for key in ("binary", "cwd", "outdir", "home", "tmpdir", "init_file",
+                "command_file", "sysroot"):
         _check_value_not_protected(str(gdb.get(key)), protected_roots, f"gdb {key}", errors)
     try:
         files = _count_files_tree(outdir, inode_policy, "gdb output dir", allowed_roots)
@@ -883,6 +989,9 @@ def _validate_gdb_plan(plan: dict, *, game: Path, evidence: Path, staged: Path |
         "command_sha256": sha256_file(command_file) if command_file.is_file() else None,
         "command_audit": command_audit,
         "output_files": files,
+        "sysroot": str(expected_sysroot),
+        "sysroot_files": sysroot_files,
+        "sysroot_mapping": sysroot_mapping,
     }
 
 

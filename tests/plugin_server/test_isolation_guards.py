@@ -1015,8 +1015,22 @@ class GdbGateTest(IsolationGuardBase):
         for path in (outdir, home, tmp, home / ".config", home / ".cache",
                      home / ".local" / "share"):
             path.mkdir(parents=True, exist_ok=True)
+        scenario = plan["scenario"]
+        sysroot = evidence / gate.GDB_SYSROOT_REL[0] / gate.GDB_SYSROOT_REL[1] / scenario
+        mapping: dict[str, dict[str, str]] = {}
+        staged = Path(plan["staged_dist"])
+        for guest, rel in (
+            ("/proc/self/fd/11", "plugins/plugin_physics_jolt/libdj_backend.so"),
+            ("/proc/self/fd/12", "plugins/plugin_physics_jolt/libJolt.so"),
+        ):
+            src = staged / rel
+            dst = sysroot / guest.lstrip("/")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+            mapping[guest] = {"staged_rel": rel, "sha256": sha(src)}
         init_file = outdir / "gdb_init.txt"
-        init_file.write_text("\n".join(gate.GDB_INIT_LINES) + "\n", encoding="utf-8")
+        init_file.write_text(
+            "\n".join(gate.gdb_init_lines(sysroot)) + "\n", encoding="utf-8")
         cmd_file = outdir / "gdb_commands.txt"
         lines: list[str] = []
         env = plan["env"]
@@ -1070,6 +1084,8 @@ class GdbGateTest(IsolationGuardBase):
             "outdir": str(outdir),
             "init_file": str(init_file),
             "command_file": str(cmd_file),
+            "sysroot": str(sysroot),
+            "sysroot_mapping": mapping,
         }
         return plan, outdir, init_file, cmd_file
 
@@ -1081,6 +1097,9 @@ class GdbGateTest(IsolationGuardBase):
         self.assertEqual(info["role"], "server_gdb_diag")
         self.assertIn("gdb", info)
         self.assertEqual(info["gdb"]["command_audit"]["breakpoint_count"], 1)
+        self.assertEqual(info["gdb"]["sysroot_files"], 2)
+        self.assertEqual(sorted(info["gdb"]["sysroot_mapping"]),
+                         ["/proc/self/fd/11", "/proc/self/fd/12"])
 
     def test_gdb_plan_rejects_clobber_scenario_and_batch_argv(self) -> None:
         plan, _, _, _ = self.make_gdb_plan()
@@ -1110,6 +1129,30 @@ class GdbGateTest(IsolationGuardBase):
         plan, outdir, _, _ = self.make_gdb_plan()
         plan["gdb"]["outdir"] = str(outdir.parent.parent / "elsewhere")
         self.assertTrue(any("gdb outdir" in e for e in self.verify(plan)))
+
+    def test_gdb_plan_rejects_sysroot_drift_and_mapping_mismatch(self) -> None:
+        plan, outdir, init_file, _ = self.make_gdb_plan()
+        plan["gdb"]["sysroot_mapping"]["/proc/self/fd/11"]["sha256"] = "0" * 64
+        self.assertTrue(any("sysroot mapping target hash mismatch" in e
+                            for e in self.verify(plan)))
+        plan, outdir, init_file, _ = self.make_gdb_plan()
+        sysroot = Path(plan["gdb"]["sysroot"])
+        (sysroot / "proc" / "self" / "fd" / "13").write_bytes(b"extra")
+        self.assertTrue(any("proc/self/fd entries" in e for e in self.verify(plan)))
+        plan, outdir, init_file, _ = self.make_gdb_plan()
+        sysroot = Path(plan["gdb"]["sysroot"])
+        (sysroot / "proc" / "self" / "fd" / "11").unlink()
+        (sysroot / "proc" / "self" / "fd" / "11").symlink_to(
+            Path(plan["staged_dist"]) / "plugins/plugin_physics_jolt/libdj_backend.so")
+        errors = self.verify(plan)
+        self.assertTrue(any("symlink" in e for e in errors), errors)
+        plan, outdir, init_file, _ = self.make_gdb_plan()
+        plan["gdb"]["sysroot"] = str(outdir / "gdb-sysroot")
+        self.assertTrue(any("gdb sysroot must be" in e for e in self.verify(plan)))
+        plan, outdir, init_file, _ = self.make_gdb_plan()
+        init_file.write_text(
+            "\n".join(gate.GDB_INIT_LINES) + "\n", encoding="utf-8")
+        self.assertTrue(any("init file content" in e for e in self.verify(plan)))
 
 
 class ForkSaveBindingTest(unittest.TestCase):
