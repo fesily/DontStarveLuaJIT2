@@ -1,5 +1,6 @@
 #include "BackendLoader.hpp"
 
+#include "core/PackagedModule.hpp"
 #include "util/PathText.hpp"
 
 #include <system_error>
@@ -9,9 +10,9 @@
 #    define NOMINMAX
 #  endif
 #  include <Windows.h>
-#  include "core/PackagedModule.hpp"
 #else
 #  include <dlfcn.h>
+#  include <sys/stat.h>
 #endif
 
 namespace physics_jolt_plugin {
@@ -57,54 +58,91 @@ struct LibraryGuard {
 
 #if defined(_WIN32)
 constexpr const char *kBackendFileName = "dj_backend.dll";
+constexpr const char *kJoltFileName = "Jolt.dll";
+#elif defined(__APPLE__)
+constexpr const char *kBackendFileName = "libdj_backend.dylib";
+constexpr const char *kJoltFileName = "libJolt.dylib";
 #else
 constexpr const char *kBackendFileName = "libdj_backend.so";
+constexpr const char *kJoltFileName = "libJolt.so";
 #endif
 
+bool path_is_link(const std::filesystem::path& path) {
 #if defined(_WIN32)
-bool path_is_reparse_point(const std::filesystem::path& path) {
     const DWORD attrs = GetFileAttributesW(path.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES &&
            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+#endif
 }
 
-// Materialize a plugin-private module (dj_backend.dll, Jolt.dll) from its
-// ".dll.pkg" twin before LoadLibrary. Any symlink/reparse point on the plugin
-// directory, canonical file or twin is rejected: materialization never writes
-// through a link.
+bool path_is_real_directory(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+bool path_is_regular_nolink(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+// Materialize a plugin-private module (dj_backend, Jolt) from its ".pkg" twin
+// before loading it. Every link check is done on all platforms: a symlinked or
+// junctioned plugin directory, backend or twin is rejected, and materialization
+// never writes through a link (the directory identity is pinned for the whole
+// copy/publish).
 bool prepare_private_module(const std::filesystem::path& plugin_dir,
                             const std::filesystem::path& name, bool required,
                             std::string& error) {
-    const auto canonical = plugin_dir / name;
-    const auto twin = ds::packaged::packaged_path(canonical);
-    if (path_is_reparse_point(plugin_dir)) {
+    if (path_is_link(plugin_dir) || !path_is_real_directory(plugin_dir)) {
         error = "plugin directory is a symbolic link or reparse point: " +
                 ds::util::path_to_utf8(plugin_dir);
         return false;
     }
-    if (path_is_reparse_point(canonical)) {
-        error = "refusing symbolic link/reparse point backend: " +
+    const auto identity = ds::packaged::pack_root_identity(plugin_dir);
+    if (!identity.valid) {
+        error = "cannot pin plugin directory: " + ds::util::path_to_utf8(plugin_dir);
+        return false;
+    }
+    const auto canonical = plugin_dir / name;
+    const auto twin = ds::packaged::packaged_path(canonical);
+    if (path_is_link(canonical)) {
+        error = "refusing symbolic link or reparse point backend: " +
                 ds::util::path_to_utf8(canonical);
         return false;
     }
-    if (path_is_reparse_point(twin)) {
-        error = "refusing symbolic link/reparse point package twin: " +
+    if (path_is_link(twin)) {
+        error = "refusing symbolic link or reparse point package twin: " +
                 ds::util::path_to_utf8(twin);
         return false;
     }
     std::error_code ec;
-    if (std::filesystem::is_regular_file(twin, ec)) {
-        (void)ds::packaged::exists_or_materialize(canonical);
-        std::error_code check_ec;
-        if (!std::filesystem::is_regular_file(canonical, check_ec) ||
-            path_is_reparse_point(canonical)) {
+    if (ds::packaged::detail::is_regular(twin)) {
+        if (!ds::packaged::materialize_in_root(plugin_dir, name, &identity) ||
+            !path_is_regular_nolink(canonical)) {
             error = "cannot materialize " + ds::util::path_to_utf8(canonical) +
                     " from its .pkg twin";
             return false;
         }
         return true;
     }
-    if (std::filesystem::is_regular_file(canonical, ec)) {
+    if (path_is_regular_nolink(canonical)) {
         return true;
     }
     if (required) {
@@ -113,7 +151,6 @@ bool prepare_private_module(const std::filesystem::path& plugin_dir,
     }
     return true;
 }
-#endif
 
 } // namespace
 
@@ -128,15 +165,13 @@ bool LoadBackendBesidePluginModule(const std::filesystem::path& plugin_module_pa
     }
     const std::filesystem::path plugin_dir = plugin_module_path.parent_path();
     const std::filesystem::path candidate = plugin_dir / std::filesystem::path(kBackendFileName);
-#if defined(_WIN32)
     if (!prepare_private_module(plugin_dir, std::filesystem::path(kBackendFileName), true,
                                 error)) {
         return false;
     }
-    if (!prepare_private_module(plugin_dir, std::filesystem::path("Jolt.dll"), false, error)) {
+    if (!prepare_private_module(plugin_dir, std::filesystem::path(kJoltFileName), false, error)) {
         return false;
     }
-#endif
     return LoadBackendFile(candidate, api_out, handle_out, error);
 }
 
@@ -158,11 +193,15 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
             path.wstring().c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS |
                     LOAD_LIBRARY_SEARCH_USER_DIRS);
-    if (!raw_handle) {
+    DWORD load_error = raw_handle ? 0 : GetLastError();
+    // Pre-KB2533623 systems reject the search flags with ERROR_INVALID_PARAMETER;
+    // only then fall back to the legacy loader. A missing co-located dependency
+    // (e.g. Jolt.dll) must never fall back to PATH or another directory.
+    if (!raw_handle && load_error == ERROR_INVALID_PARAMETER) {
         SetLastError(0);
         raw_handle = LoadLibraryW(path.wstring().c_str());
+        load_error = raw_handle ? 0 : GetLastError();
     }
-    const DWORD load_error = raw_handle ? 0 : GetLastError();
     SetErrorMode(previous_mode);
     if (!raw_handle) {
         error = "LoadLibrary failed for " + ds::util::path_to_utf8(path) +

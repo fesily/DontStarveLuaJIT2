@@ -164,6 +164,10 @@ inline const char *get_string(const char *key) {
     auto *h = host();
     return h ? h->GetString(key) : nullptr;
 }
+inline const char *module_path() {
+    auto *h = host();
+    return h ? h->GetModulePath() : nullptr;
+}
 inline void log(int level, const char *message) {
     if (auto *h = host()) h->Log(level, message ? message : "");
 }

@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -60,6 +61,55 @@ SKIP_DIR_NAMES = {".git", ".svn", "__pycache__", "update_pending"}
 SKIP_SUFFIXES = {".lib", ".exp", ".ilk", ".obj", ".log", ".bak", ".orig", ".tmp", ".pyc"}
 SKIP_NAMES = {"Thumbs.db", ".ds_plugin_update.lock", "test.log"}
 SKIP_INFIXES = (".ds_materialize_tmp",)
+
+# Old layouts: providers lived in <mod>/sdk and the Jolt backend lived in
+# deps/. Co-located providers/private deps are the only shipped layout now.
+# Only these explicitly owned retired filenames are ever pruned; unknown user
+# files in those directories are preserved.
+_LEGACY_SDK_STEMS = (
+    "core_vm",
+    "fps_render",
+    "network_rpc",
+    "network_sim",
+    "network_stats",
+    "network_tick",
+    "sim_lagcomp",
+    "physics_jolt",
+)
+_MODULE_SUFFIXES = (".dll", ".so", ".dylib")
+OWNED_LEGACY_SDK_NAMES = frozenset(
+    f"sdk_{stem}{suffix}{twin}".lower()
+    for stem in _LEGACY_SDK_STEMS
+    for suffix in _MODULE_SUFFIXES
+    for twin in ("", ".pkg")
+)
+LEGACY_PRIVATE_DEP_NAMES = frozenset(
+    f"{stem}{suffix}{twin}".lower()
+    for stem in ("dj_backend", "libdj_backend", "Jolt", "libJolt")
+    for suffix in _MODULE_SUFFIXES
+    for twin in ("", ".pkg")
+)
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """True for a symlink or Windows junction/reparse point (never follow it)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def platform_module_suffix() -> str:
@@ -142,6 +192,15 @@ def resolve_target(
 def _skip(rel: Path) -> bool:
     if any(part in SKIP_DIR_NAMES for part in rel.parts[:-1]):
         return True
+    # Retired layouts never leave the source tree, even incrementally.
+    if rel.parts and rel.parts[0] == "sdk":
+        return True
+    if (
+        len(rel.parts) >= 2
+        and rel.parts[0] == "deps"
+        and rel.parts[1].lower() in LEGACY_PRIVATE_DEP_NAMES
+    ):
+        return True
     name = rel.name
     if name in SKIP_NAMES:
         return True
@@ -153,9 +212,16 @@ def _skip(rel: Path) -> bool:
 def _payload(source: Path) -> list[Path]:
     files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(source):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in SKIP_DIR_NAMES and not _is_reparse_or_symlink(Path(dirpath, d))
+        )
         for name in sorted(filenames):
-            rel = Path(dirpath, name).relative_to(source)
+            path = Path(dirpath, name)
+            if _is_reparse_or_symlink(path):
+                continue
+            rel = path.relative_to(source)
             if not _skip(rel):
                 files.append(rel)
     return files
@@ -190,13 +256,9 @@ def _copy_if_changed(src: Path, dst: Path) -> bool:
 # must not resurrect a previous build's copy of it.
 PLUGIN_DIR_REMOVABLE_SUFFIXES = {".lua", ".pkg"}
 
-# Old layouts: providers lived in <mod>/sdk and the Jolt backend lived in
-# deps/. Co-located providers/private deps are the only shipped layout now.
-LEGACY_PRIVATE_DEP_PREFIXES = ("dj_backend", "libdj_backend", "jolt", "libjolt")
 
-
-def _is_legacy_private_dep(name: str) -> bool:
-    return name.lower().startswith(LEGACY_PRIVATE_DEP_PREFIXES)
+def _is_owned_legacy_sdk_entry(entry: Path) -> bool:
+    return entry.name.lower() in OWNED_LEGACY_SDK_NAMES
 
 
 def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
@@ -216,6 +278,8 @@ def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
         return []
     stale: list[Path] = []
     for entry in sorted(dst_plugins.iterdir()):
+        if _is_reparse_or_symlink(entry):
+            continue  # never traverse or delete through a symlink/junction
         if (src_plugins / entry.name).exists():
             continue
         if entry.is_dir():
@@ -252,6 +316,8 @@ def _stale_package_files(source: Path, target: Path, module_suffix: str) -> list
         return []
     stale: list[Path] = []
     for pkg in sorted(dst_plugins.iterdir()):
+        if _is_reparse_or_symlink(pkg):
+            continue  # never traverse or delete through a symlink/junction
         if not pkg.is_dir() or pkg.name.rfind("plugin_", 0) != 0:
             continue
         src_pkg = src_plugins / pkg.name
@@ -259,42 +325,43 @@ def _stale_package_files(source: Path, target: Path, module_suffix: str) -> list
             continue  # whole package directory is pruned by _stale_plugin_entries
         allowed = _allowed_plugin_files(src_pkg, module_suffix)
         for dirpath, dirnames, filenames in os.walk(pkg):
-            dirnames.sort()
+            dirnames[:] = sorted(
+                d for d in dirnames if not _is_reparse_or_symlink(Path(dirpath, d))
+            )
             for name in sorted(filenames):
                 path = Path(dirpath, name)
+                if _is_reparse_or_symlink(path):
+                    continue
                 if path.relative_to(pkg) not in allowed:
                     stale.append(path)
     return stale
 
 
-def _source_ships_dep(source_deps: Path, name: str, module_suffix: str) -> bool:
-    if (source_deps / name).exists():
-        return True
-    if name.endswith(".pkg") and _is_twin(name, module_suffix):
-        return (source_deps / name[: -len(".pkg")]).exists()
-    if name.endswith(module_suffix):
-        return (source_deps / (name + ".pkg")).exists()
-    return False
-
-
 def _stale_legacy_layout(source: Path, target: Path, module_suffix: str) -> list[Path]:
-    """Legacy Mod/sdk, legacy deps/<private dep>, and stale plugin-dir files."""
+    """Retired deps/<owned private dep> files and stale plugin-dir files."""
     stale: list[Path] = []
-    legacy_sdk = target / "sdk"
-    if legacy_sdk.is_dir() and not (source / "sdk").exists():
-        stale.append(legacy_sdk)
     target_deps = target / "deps"
-    source_deps = source / "deps"
-    if target_deps.is_dir():
+    if not _is_reparse_or_symlink(target_deps) and target_deps.is_dir():
         for entry in sorted(target_deps.iterdir()):
-            if (
-                entry.is_file()
-                and _is_legacy_private_dep(entry.name)
-                and not _source_ships_dep(source_deps, entry.name, module_suffix)
-            ):
+            if _is_reparse_or_symlink(entry):
+                continue
+            if entry.is_file() and entry.name.lower() in LEGACY_PRIVATE_DEP_NAMES:
                 stale.append(entry)
     stale.extend(_stale_package_files(source, target, module_suffix))
     return stale
+
+
+def _owned_legacy_sdk_files(target: Path) -> list[Path]:
+    legacy_sdk = target / "sdk"
+    if _is_reparse_or_symlink(legacy_sdk) or not legacy_sdk.is_dir():
+        return []
+    owned: list[Path] = []
+    for entry in sorted(legacy_sdk.iterdir()):
+        if _is_reparse_or_symlink(entry):
+            continue
+        if entry.is_file() and _is_owned_legacy_sdk_entry(entry):
+            owned.append(entry)
+    return owned
 
 
 def deploy(
@@ -342,6 +409,39 @@ def deploy(
             errors.append("%s: %s" % (twin_rel.as_posix(), exc.strerror or exc))
 
     pruned: list[str] = []
+    # Legacy Mod/sdk: only this project's retired provider files, never links,
+    # and the directory only when it ends up completely empty (unknown user
+    # files keep it alive).
+    sdk_dir = target / "sdk"
+    sdk_files = _owned_legacy_sdk_files(target)
+    for owned in sdk_files:
+        rel = owned.relative_to(target).as_posix()
+        pruned.append(rel)
+        if dry_run:
+            continue
+        try:
+            owned.unlink()
+        except OSError as exc:
+            errors.append("%s: %s" % (rel, exc.strerror or exc))
+    if not _is_reparse_or_symlink(sdk_dir) and sdk_dir.is_dir():
+        try:
+            remaining = list(sdk_dir.iterdir())
+        except OSError:
+            remaining = []
+        if dry_run:
+            would_be_empty = all(
+                _is_owned_legacy_sdk_entry(entry) and not _is_reparse_or_symlink(entry)
+                for entry in remaining
+            )
+        else:
+            would_be_empty = not remaining
+        if would_be_empty:
+            pruned.append("sdk")
+            if not dry_run:
+                try:
+                    sdk_dir.rmdir()
+                except OSError as exc:
+                    errors.append("sdk: %s" % (exc.strerror or exc))
     stale_entries = _stale_plugin_entries(source, target)
     stale_entries.extend(_stale_legacy_layout(source, target, module_suffix))
     stale_entries = sorted(
@@ -349,6 +449,8 @@ def deploy(
         key=lambda p: p.relative_to(target).as_posix(),
     )
     for stale in stale_entries:
+        if _is_reparse_or_symlink(stale):
+            continue  # never delete through/at a symlink or junction
         rel = stale.relative_to(target).as_posix()
         pruned.append(rel)
         if dry_run:

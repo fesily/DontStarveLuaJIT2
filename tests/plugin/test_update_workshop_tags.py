@@ -120,6 +120,40 @@ class StageContentTest(unittest.TestCase):
         self.assertEqual(files, 10)
         self.assertFalse(any(name.startswith("sdk/") for name in staged), staged)
 
+    def test_retired_sdk_and_deps_layout_is_skipped(self) -> None:
+        files, staged, _dest = self._stage(
+            extra={
+                "sdk/sdk_core_vm.dll": "legacy-provider",
+                "sdk/sdk_physics_jolt.so.pkg": "legacy-provider-pkg",
+                "deps/dj_backend.dll": "legacy-backend",
+                "deps/dj_backend.dll.pkg": "legacy-backend-pkg",
+                "deps/libdj_backend.so": "legacy-backend-so",
+                "deps/libdj_backend.so.pkg": "legacy-backend-so-pkg",
+                "deps/Jolt.dll": "legacy-jolt",
+                "deps/Jolt.dll.pkg": "legacy-jolt-pkg",
+                "deps/jolt.dll.pkg": "legacy-jolt-case",
+                "deps/libJolt.so": "legacy-jolt-so",
+                "deps/libJolt.so.pkg": "legacy-jolt-so-pkg",
+            }
+        )
+        self.assertEqual(files, 10)
+        self.assertFalse(any(name.startswith("sdk/") for name in staged), staged)
+        for retired in (
+            "deps/dj_backend.dll",
+            "deps/dj_backend.dll.pkg",
+            "deps/libdj_backend.so",
+            "deps/libdj_backend.so.pkg",
+            "deps/Jolt.dll",
+            "deps/Jolt.dll.pkg",
+            "deps/jolt.dll.pkg",
+            "deps/libJolt.so",
+            "deps/libJolt.so.pkg",
+        ):
+            self.assertNotIn(retired, staged)
+        # Co-located copies inside the plugin package are the shipped payload.
+        self.assertIn("plugins/plugin_physics_jolt/dj_backend.dll.pkg", staged)
+        self.assertIn("plugins/plugin_physics_jolt/Jolt.dll.pkg", staged)
+
     def test_already_packed_tree_is_kept_as_payload(self) -> None:
         # Release zips ship "<name>.pkg" only: those files are the payload, not leftovers,
         # so they must be staged as-is (no double suffix, no filtering).

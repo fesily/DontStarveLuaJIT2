@@ -43,28 +43,6 @@ void host_log(void *, int level, const char *message) {
     ds::native_host::log(level, message);
 }
 
-std::filesystem::path plugin_module_dir() {
-#if defined(_WIN32)
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCWSTR>(&plugin_module_dir), &module))
-        return {};
-    std::wstring buffer(32768, L'\0');
-    const DWORD length =
-            GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
-    if (!length || length >= buffer.size()) return {};
-    buffer.resize(length);
-    return std::filesystem::path(buffer);
-#else
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void *>(&plugin_module_dir), &info) && info.dli_fname)
-        return std::filesystem::path(info.dli_fname);
-    return {};
-#endif
-}
-
 void unload_backend(void *handle) {
     if (!handle) return;
 #if defined(_WIN32)
@@ -76,11 +54,18 @@ void unload_backend(void *handle) {
 
 const DJApi *load_backend(std::string &error) {
     // Private dependency: always beside plugin_physics_jolt.{dll,so}, never in
-    // deps/ and never resolved through PATH or the loader search path.
+    // deps/ and never resolved through PATH or the loader search path. The host
+    // supplies its admitted module path: Linux loads modules from anonymous
+    // mappings, so dladdr cannot recover it.
+    const char *host_path = ds::native_host::module_path();
+    if (!host_path || !*host_path) {
+        error = "cannot determine host-admitted plugin path";
+        return nullptr;
+    }
     const DJApi *api = nullptr;
     void *handle = nullptr;
-    if (!physics_jolt_plugin::LoadBackendBesidePluginModule(plugin_module_dir(), &api,
-                                                            &handle, error)) {
+    if (!physics_jolt_plugin::LoadBackendBesidePluginModule(
+                ds::util::path_from_utf8(host_path), &api, &handle, error)) {
         return nullptr;
     }
     g_backend_handle = handle;

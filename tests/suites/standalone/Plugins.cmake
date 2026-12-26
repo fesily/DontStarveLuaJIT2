@@ -182,6 +182,14 @@ find_package(spdlog CONFIG REQUIRED)
 target_link_libraries(test_config_source_whitelist PRIVATE spdlog::spdlog)
 ds_add_test(offline_plugins config_source_whitelist COMMAND test_config_source_whitelist)
 
+if(TARGET native_sdk_framework)
+    add_executable(test_injector_host_digest
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_injector_host_digest.cpp)
+    target_compile_features(test_injector_host_digest PRIVATE cxx_std_23)
+    target_link_libraries(test_injector_host_digest PRIVATE native_sdk_framework)
+    ds_add_test(offline_plugins injector_host_digest COMMAND test_injector_host_digest)
+endif()
+
 # Workshop layout: "<name>.pkg" twins materialized before LoadLibrary (header-only).
 add_executable(test_packaged_module
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_packaged_module.cpp)

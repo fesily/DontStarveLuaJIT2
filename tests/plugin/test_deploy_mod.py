@@ -8,6 +8,8 @@ skip rules that must not leak build scaffolding into the live mod folder.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -47,6 +49,36 @@ def snapshot(root: Path) -> dict[str, str]:
         for p in sorted(root.rglob("*"))
         if p.is_file()
     }
+
+
+def make_dir_link(link: Path, target: Path) -> bool:
+    """Directory junction on Windows (no privilege), symlink elsewhere."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+                check=False,
+            )
+            return result.returncode == 0 and link.exists()
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        return False
+
+
+def remove_dir_link(link: Path) -> None:
+    if os.name == "nt":
+        try:
+            os.rmdir(link)
+            return
+        except OSError:
+            pass
+    try:
+        os.unlink(link)
+    except OSError:
+        pass
 
 
 class ResolveTargetTest(unittest.TestCase):
@@ -302,7 +334,8 @@ class LegacyLayoutPruneTest(unittest.TestCase):
         source, target, game = self._setup()
         legacy_sdk = target / "sdk"
         legacy_sdk.mkdir(parents=True)
-        (legacy_sdk / "sdk_old.dll").write_text("old provider")
+        (legacy_sdk / "sdk_core_vm.dll").write_text("old provider")
+        (legacy_sdk / "sdk_core_vm.dll.pkg").write_text("old provider twin")
         deps = target / "deps"
         deps.mkdir(parents=True)
         for name in (
@@ -325,6 +358,8 @@ class LegacyLayoutPruneTest(unittest.TestCase):
         pruned = set(result["pruned"])
         expected = {
             "sdk",
+            "sdk/sdk_core_vm.dll",
+            "sdk/sdk_core_vm.dll.pkg",
             "deps/dj_backend.dll",
             "deps/dj_backend.dll.pkg",
             "deps/libdj_backend.so",
@@ -345,18 +380,91 @@ class LegacyLayoutPruneTest(unittest.TestCase):
         self.assertEqual((deps / "keep.txt").read_text(), "unrelated")
         self.assertEqual((pkg / "plugin_dummy.dll").read_text(), "plugin")
 
-    def test_private_dep_shipped_by_source_is_kept(self) -> None:
+    def test_retired_source_layout_is_never_copied_and_target_is_pruned(self) -> None:
         source, target, game = self._setup()
-        (source / "deps").mkdir(parents=True, exist_ok=True)
-        (source / "deps" / "Jolt.dll").write_text("new jolt")
+        # Incremental Mod/ trees may still carry retired files. They must never
+        # reach the target, even when the source still contains them.
+        (source / "sdk").mkdir(parents=True, exist_ok=True)
+        (source / "sdk" / "sdk_core_vm.dll").write_text("stale provider")
+        (source / "deps" / "dj_backend.dll").write_text("stale backend")
+        (source / "deps" / "Jolt.dll").write_text("stale jolt")
         (target / "deps").mkdir(parents=True)
-        (target / "deps" / "Jolt.dll").write_text("old jolt")
-        (target / "deps" / "Jolt.dll.pkg").write_text("old twin")
+        (target / "deps" / "dj_backend.dll").write_text("old target backend")
+        (target / "deps" / "Jolt.dll").write_text("old target jolt")
+        (target / "deps" / "Jolt.dll.pkg").write_text("old target twin")
+        (target / "deps" / "keep.txt").write_text("unrelated")
 
         result = dm.deploy(source, target, game_dir=game)
-        self.assertNotIn("deps/Jolt.dll", result["pruned"])
-        self.assertNotIn("deps/Jolt.dll.pkg", result["pruned"])
-        self.assertEqual((target / "deps" / "Jolt.dll").read_text(), "new jolt")
+        self.assertFalse((target / "sdk").exists())
+        self.assertFalse((target / "deps" / "dj_backend.dll").exists())
+        self.assertFalse((target / "deps" / "Jolt.dll").exists())
+        self.assertFalse((target / "deps" / "Jolt.dll.pkg").exists())
+        self.assertEqual((target / "deps" / "keep.txt").read_text(), "unrelated")
+        self.assertIn("deps/dj_backend.dll", result["pruned"])
+        self.assertIn("deps/Jolt.dll", result["pruned"])
+
+    def test_legacy_sdk_preserves_unknown_user_file(self) -> None:
+        source, target, game = self._setup()
+        legacy_sdk = target / "sdk"
+        legacy_sdk.mkdir(parents=True)
+        (legacy_sdk / "sdk_core_vm.dll").write_text("old provider")
+        (legacy_sdk / "user_note.txt").write_text("keep me")
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertIn("sdk/sdk_core_vm.dll", result["pruned"])
+        self.assertNotIn("sdk", result["pruned"])
+        self.assertTrue(legacy_sdk.is_dir())
+        self.assertEqual((legacy_sdk / "user_note.txt").read_text(), "keep me")
+        self.assertFalse((legacy_sdk / "sdk_core_vm.dll").exists())
+
+    def test_empty_legacy_sdk_is_removed(self) -> None:
+        source, target, game = self._setup()
+        legacy_sdk = target / "sdk"
+        legacy_sdk.mkdir(parents=True)
+        (legacy_sdk / "sdk_fps_render.dll.pkg").write_text("old provider")
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertEqual(
+            sorted(result["pruned"]),
+            ["sdk", "sdk/sdk_fps_render.dll.pkg"],
+        )
+        self.assertFalse(legacy_sdk.exists())
+
+    def test_linked_plugin_dir_is_never_traversed_or_pruned(self) -> None:
+        source, target, game = self._setup()
+        outside = target.parent / "outside_plugin"
+        outside.mkdir(parents=True)
+        (outside / "outside_keep.dll").write_text("outside")
+        link = target / "plugins" / "plugin_link"
+        self.assertTrue(make_dir_link(link, outside))
+        self.addCleanup(remove_dir_link, link)
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertNotIn("plugins/plugin_link", result["pruned"])
+        self.assertTrue((outside / "outside_keep.dll").is_file())
+        self.assertEqual((outside / "outside_keep.dll").read_text(), "outside")
+
+    def test_linked_sdk_and_deps_are_never_traversed(self) -> None:
+        source, target, game = self._setup()
+        outside_sdk = target.parent / "outside_sdk"
+        outside_sdk.mkdir(parents=True)
+        (outside_sdk / "sdk_core_vm.dll").write_text("outside")
+        outside_dep = target.parent / "outside_dep"
+        outside_dep.mkdir(parents=True)
+        (outside_dep / "dj_backend.dll").write_text("outside dep")
+        sdk_link = target / "sdk"
+        dep_link = target / "deps" / "dj_backend.dll"
+        self.assertTrue(make_dir_link(sdk_link, outside_sdk))
+        self.assertTrue(make_dir_link(dep_link, outside_dep))
+        self.addCleanup(remove_dir_link, sdk_link)
+        self.addCleanup(remove_dir_link, dep_link)
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertNotIn("sdk", result["pruned"])
+        self.assertNotIn("sdk/sdk_core_vm.dll", result["pruned"])
+        self.assertNotIn("deps/dj_backend.dll", result["pruned"])
+        self.assertEqual((outside_sdk / "sdk_core_vm.dll").read_text(), "outside")
+        self.assertEqual((outside_dep / "dj_backend.dll").read_text(), "outside dep")
 
     def test_packaged_plugin_twin_is_not_pruned_as_stale(self) -> None:
         source, target, game = self._setup()
@@ -381,11 +489,26 @@ class SkipRuleTest(unittest.TestCase):
             "Injector.lib",
             "build.log",
             "Injector.dll.ds_materialize_tmp_1_0",
+            "sdk/sdk_core_vm.dll",
+            "sdk/sdk_physics_jolt.so.pkg",
+            "deps/dj_backend.dll",
+            "deps/dj_backend.dll.pkg",
+            "deps/libdj_backend.so",
+            "deps/Jolt.dll",
+            "deps/jolt.dll.pkg",
+            "deps/libJolt.so.pkg",
         ):
             self.assertTrue(dm._skip(Path(rel)), rel)
 
     def test_payload_files_kept(self) -> None:
-        for rel in ("modinfo.lua", "Injector.dll", "Injector.pdb", "deps/lua51DS.dll"):
+        for rel in (
+            "modinfo.lua",
+            "Injector.dll",
+            "Injector.pdb",
+            "deps/lua51DS.dll",
+            "plugins/plugin_physics_jolt/dj_backend.dll",
+            "plugins/plugin_physics_jolt/Jolt.dll.pkg",
+        ):
             self.assertFalse(dm._skip(Path(rel)), rel)
 
 

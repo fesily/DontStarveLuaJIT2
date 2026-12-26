@@ -295,7 +295,13 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
                         }
                         const auto canonical_path =
                             package_dir / util::path_from_utf8(canonical_name);
-                        (void)ds::packaged::exists_or_materialize(canonical_path);
+                        if (!ds::packaged::materialize_in_root(
+                                    package_dir, util::path_from_utf8(canonical_name),
+                                    &spec.root_id)) {
+                            reject_provider("materialize_failed");
+                            rejected = true;
+                            break;
+                        }
                         std::string verify_reason;
                         if (!external_pack_file_is_regular(package_dir, canonical_name,
                                                            &verify_reason, &spec.root_id)) {

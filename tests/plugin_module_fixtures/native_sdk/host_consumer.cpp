@@ -34,6 +34,10 @@ extern "C" NATIVE_SDK_ENTRY bool NativeModuleInitialize() {
     if (!host->GetNumber("rate", &rate) || rate != 2.5) return false;
     const char *name = host->GetString("name");
     if (!name || std::strcmp(name, "native-sdk") != 0) return false;
+    const char *module_path = host->GetModulePath();
+    if (!module_path || !*module_path ||
+        std::strstr(module_path, "host_consumer") == nullptr)
+        return false;
     host->Log(1, "host consumer init");
     const unsigned char types[2] = {3, 3}; // GiType::I32 return, I32 arg
     if (!host->PublishService("test.service", types, 2,

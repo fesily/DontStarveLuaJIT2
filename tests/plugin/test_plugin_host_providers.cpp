@@ -22,6 +22,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <Windows.h>
 #include <fcntl.h>
 #include <io.h>
 #include <share.h>
@@ -90,10 +91,42 @@ namespace {
         std::error_code ec;
         fs::create_symlink(target, link, ec);
         if (ec) {
-            std::fprintf(stderr, "symlink unavailable on this host: %s\n", ec.message().c_str());
+            std::fprintf(stderr, "[SKIP] symlink unavailable on this host: %s\n",
+                         ec.message().c_str());
             return false;
         }
         return true;
+    }
+
+    // Directory link that works without privilege on Windows (junction) and on
+    // POSIX (symlink). Junction tests are required, never skipped.
+    bool make_dir_link(const fs::path &link, const fs::path &target) {
+#if defined(_WIN32)
+        std::wstring command = L"cmd.exe /c mklink /J \"" + link.wstring() + L"\" \"" +
+                               target.wstring() + L"\"";
+        STARTUPINFOW info{};
+        info.cb = sizeof(info);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                            nullptr, nullptr, &info, &process)) {
+            return false;
+        }
+        WaitForSingleObject(process.hProcess, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        return code == 0 && GetFileAttributesW(link.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+        std::error_code ec;
+        fs::create_directory_symlink(target, link, ec);
+        return !ec;
+#endif
+    }
+
+    void remove_link(const fs::path &link) {
+        std::error_code ec;
+        fs::remove(link, ec);
     }
 
     class StderrCapture {
@@ -420,6 +453,37 @@ TEST_CASE("plugin_host_providers/symlinked_package_dir_rejected") {
     CHECK(log.find("declared provider 'sdk_dir' rejected (symlink_rejected)") !=
           std::string::npos);
     CHECK_FALSE(has_file(f.files, link / (std::string{"sdk_dir"} + module_ext())));
+}
+
+TEST_CASE("plugin_host_providers/junctioned_package_dir_rejected_without_materialization") {
+    Fixture f("junction_dir");
+    const auto real_dir = f.temp.dir / "real_junction_package";
+    fs::create_directories(real_dir);
+    PluginPackageSpec spec;
+    spec.info.ok = true;
+    spec.info.plugin_id = "example.junction";
+    spec.info.native.emplace();
+    spec.info.native->providers = {"sdk_dir"};
+    spec.root = real_dir;
+    spec.stem = "plugin_junction";
+    spec.module = real_dir / (std::string{"plugin_junction"} + module_ext());
+    write_bytes(spec.module, kPayload);
+    const auto twin = real_dir / (std::string{"sdk_dir"} + module_ext() + ".pkg");
+    write_bytes(twin, kPayload);
+
+    const auto link = f.plugins_root / "plugin_junction";
+    REQUIRE(make_dir_link(link, real_dir));
+    spec.root = link;
+    REQUIRE(f.host.register_package(std::move(spec)));
+
+    std::string log;
+    f.run_capture(&log);
+    CHECK(log.find("declared provider 'sdk_dir' rejected (symlink_rejected)") !=
+          std::string::npos);
+    // Never materialize the .pkg through the junction.
+    CHECK_FALSE(fs::exists(real_dir / (std::string{"sdk_dir"} + module_ext())));
+    CHECK(fs::exists(twin));
+    remove_link(link);
 }
 
 TEST_CASE("plugin_host_providers/packaged_provider_is_materialized_and_passed") {

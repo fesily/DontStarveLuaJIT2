@@ -15,6 +15,7 @@ namespace InjectorHost {
         virtual void SetError(const char* detail) = 0;
         virtual void FailPartial(const char* detail) = 0;
         virtual void Log(int level, const char* message) = 0;
+        virtual const char* GetModulePath() const = 0;
     protected:
         ~IInjectorHost() = default;
     };

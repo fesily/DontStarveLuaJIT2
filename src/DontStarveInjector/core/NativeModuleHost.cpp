@@ -88,10 +88,14 @@ struct ModuleHostService final : InjectorHost::IInjectorHost {
     const ConfigView *config = nullptr;
     bool is_client = true;
     std::string module_id;
+    std::string module_path;
     std::string last_error;
     std::string last_partial;
 
     bool IsClient() const override { return is_client; }
+    const char *GetModulePath() const override {
+        return module_path.empty() ? nullptr : module_path.c_str();
+    }
     bool GetBool(const char *key, bool *out) const override {
         if (!out) return false;
         const auto *value = config_value(key);
@@ -584,9 +588,22 @@ struct NativeModuleHost::Impl {
                              reinterpret_cast<std::uintptr_t>(&InjectorHost::GetInjectorHost));
     }
 
+    void record_module_path(const std::string &id, const std::filesystem::path &path) {
+        module_paths[id] = path;
+        const auto it = services.find(id);
+        if (it != services.end()) it->second->module_path = ds::util::path_to_utf8(path);
+    }
+
     ModuleHostService *service_for(const std::string &id) {
         auto it = services.find(id);
-        if (it != services.end()) return it->second.get();
+        if (it != services.end()) {
+            if (it->second->module_path.empty()) {
+                const auto path_it = module_paths.find(id);
+                if (path_it != module_paths.end())
+                    it->second->module_path = ds::util::path_to_utf8(path_it->second);
+            }
+            return it->second.get();
+        }
         auto service = std::make_unique<ModuleHostService>();
         service->callbacks = options.callbacks;
         if (options.callbacks.module_log) {
@@ -594,6 +611,9 @@ struct NativeModuleHost::Impl {
         }
         service->is_client = options.is_client;
         service->module_id = id;
+        const auto path_it = module_paths.find(id);
+        if (path_it != module_paths.end())
+            service->module_path = ds::util::path_to_utf8(path_it->second);
         const auto configured = options.module_configs.find(id);
         service->config = configured != options.module_configs.end() ? configured->second : default_config;
         auto *raw = service.get();
@@ -899,7 +919,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
         std::string error;
         if (!load_native_elf(it->second.bytes, impl.catalog.symbols, loaded, error))
             throw std::runtime_error("native ELF load failed (" + error + "): " + ds::util::path_to_utf8(image.path));
-        impl.module_paths[image.id] = image.path;
+        impl.record_module_path(image.id, image.path);
         impl.loaded.emplace(image.id, std::move(loaded));
         impl.mapped_order.push_back(image.id);
     };
@@ -1816,13 +1836,29 @@ struct NativeModuleHost::Impl {
                              reinterpret_cast<std::uintptr_t>(&InjectorHost::GetInjectorHost));
     }
 
+    void record_module_path(const std::string &id, const std::filesystem::path &path) {
+        module_paths[id] = path;
+        const auto it = services.find(id);
+        if (it != services.end()) it->second->module_path = ds::util::path_to_utf8(path);
+    }
+
     ModuleHostService *service_for(const std::string &id) {
         auto it = services.find(id);
-        if (it != services.end()) return it->second.get();
+        if (it != services.end()) {
+            if (it->second->module_path.empty()) {
+                const auto path_it = module_paths.find(id);
+                if (path_it != module_paths.end())
+                    it->second->module_path = ds::util::path_to_utf8(path_it->second);
+            }
+            return it->second.get();
+        }
         auto service = std::make_unique<ModuleHostService>();
         service->callbacks = options.callbacks;
         service->is_client = options.is_client;
         service->module_id = id;
+        const auto path_it = module_paths.find(id);
+        if (path_it != module_paths.end())
+            service->module_path = ds::util::path_to_utf8(path_it->second);
         const auto configured = options.module_configs.find(id);
         service->config = configured != options.module_configs.end() ? configured->second : options.config;
         auto *raw = service.get();
@@ -2053,7 +2089,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
             }
         }
 #endif
-        impl.module_paths[image.id] = image.path;
+        impl.record_module_path(image.id, image.path);
         impl.modules.emplace(image.id, std::move(platform_module));
         impl.mapped_order.push_back(image.id);
     };

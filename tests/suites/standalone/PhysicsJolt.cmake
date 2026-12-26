@@ -91,6 +91,37 @@ if(WIN32)
 endif()
 ds_add_test(offline_physics physics_jolt_bridge COMMAND test_physics_jolt_bridge)
 
+# Cold-process backend resolution: not linked to dj_backend or Jolt, runs from
+# a directory with no sibling Jolt.dll/dj_backend.dll, stages a .pkg-only
+# (Windows) or plain .so (Linux) plugin dir and verifies materialization,
+# loading and the missing-Jolt/PATH-decoy failure.
+add_executable(test_physics_jolt_cold
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_physics_jolt_cold.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_physics_jolt/BackendLoader.cpp)
+target_compile_features(test_physics_jolt_cold PRIVATE cxx_std_23)
+target_include_directories(test_physics_jolt_cold PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/plugins/plugin_physics_jolt"
+    "${CMAKE_SOURCE_DIR}/3rd/jolt_adapter/include")
+target_compile_definitions(test_physics_jolt_cold PRIVATE
+    DS_TEST_REAL_DJ_BACKEND="$<TARGET_FILE:dj_backend>")
+set(_jolt_cold_deps dj_backend)
+if(TARGET Jolt)
+    get_target_property(_ds_jolt_cold_type Jolt TYPE)
+    if(_ds_jolt_cold_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
+        target_compile_definitions(test_physics_jolt_cold PRIVATE
+            DS_TEST_REAL_JOLT="$<TARGET_FILE:Jolt>")
+        list(APPEND _jolt_cold_deps Jolt)
+    endif()
+    unset(_ds_jolt_cold_type)
+endif()
+target_link_libraries(test_physics_jolt_cold PRIVATE ${CMAKE_DL_LIBS})
+add_dependencies(test_physics_jolt_cold ${_jolt_cold_deps})
+set_target_properties(test_physics_jolt_cold PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/physics_jolt_cold/$<CONFIG>")
+ds_add_test(offline_physics physics_jolt_cold COMMAND test_physics_jolt_cold)
+unset(_jolt_cold_deps)
+
 # platform-guarded-branch-verification: compile Bridge.cpp with the Linux
 # Itanium ABI forced on every host (including Windows MSVC), so identifiers and
 # type drift in the branch the host normally skips cannot go unnoticed. The

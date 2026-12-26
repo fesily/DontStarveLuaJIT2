@@ -21,6 +21,7 @@
 #  include <Windows.h>
 #else
 #  include <dlfcn.h>
+#  include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -2424,6 +2425,38 @@ void close_backend_handle(void *handle) {
 #endif
 }
 
+bool make_test_link(const std::filesystem::path &link, const std::filesystem::path &target) {
+#if defined(_WIN32)
+    std::error_code ec;
+    std::filesystem::create_symlink(target, link, ec);
+    if (!ec) return true;
+    // No symlink privilege: a junction is still a reparse point (no admin needed).
+    std::wstring command = L"cmd.exe /c mklink /J \"" + link.wstring() + L"\" \"" +
+                           target.wstring() + L"\"";
+    STARTUPINFOW info{};
+    info.cb = sizeof(info);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &info, &process))
+        return false;
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code == 0 && GetFileAttributesW(link.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+    std::error_code ec;
+    std::filesystem::create_symlink(target, link, ec);
+    return !ec;
+#endif
+}
+
+void remove_test_link(const std::filesystem::path &link) {
+    std::error_code ec;
+    std::filesystem::remove(link, ec);
+}
+
 bool copy_test_file(const std::filesystem::path &from, const std::filesystem::path &to) {
     std::error_code ec;
     std::filesystem::create_directories(to.parent_path(), ec);
@@ -2449,6 +2482,11 @@ void test_plugin_directory_backend_resolution() {
 #else
     constexpr const char *module_name = "plugin_physics_jolt.so";
 #endif
+    const auto pkg_twin = [](const fs::path &pkg, const fs::path &name) {
+        fs::path twin = pkg / name;
+        twin += ".pkg";
+        return twin;
+    };
     const fs::path backend_src{DS_TEST_REAL_DJ_BACKEND};
 #if defined(DS_TEST_REAL_JOLT)
     const fs::path jolt_src{DS_TEST_REAL_JOLT};
@@ -2486,6 +2524,75 @@ void test_plugin_directory_backend_resolution() {
         CHECK(handle == nullptr);
         CHECK(!error.empty());
     }
+
+    // A symlinked/junctioned plugin directory is rejected before any load or
+    // materialization through it.
+    {
+        const fs::path real_pkg = base / "linked-real" / "plugin_physics_jolt";
+        fs::create_directories(real_pkg, ec);
+        CHECK(copy_test_file(backend_src, pkg_twin(real_pkg, backend_src.filename())));
+#if defined(DS_TEST_REAL_JOLT)
+        CHECK(copy_test_file(jolt_src, pkg_twin(real_pkg, jolt_src.filename())));
+#endif
+        const fs::path linked_pkg = base / "linked-real" / "plugin_link";
+        CHECK(make_test_link(linked_pkg, real_pkg));
+        const DJApi *api = reinterpret_cast<const DJApi *>(0x1);
+        void *handle = reinterpret_cast<void *>(0x1);
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendBesidePluginModule(
+            linked_pkg / module_name, &api, &handle, error));
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(error.find("symbolic link or reparse point") != std::string::npos);
+        // Never materialized through the linked directory.
+        CHECK(!fs::exists(real_pkg / backend_src.filename()));
+#if defined(DS_TEST_REAL_JOLT)
+        CHECK(!fs::exists(real_pkg / jolt_src.filename()));
+#endif
+        remove_test_link(linked_pkg);
+    }
+
+    // A symlinked/junctioned backend file is rejected.
+    {
+        const fs::path pkg = base / "linked-backend" / "plugin_physics_jolt";
+        fs::create_directories(pkg, ec);
+        const fs::path outside_dir = base / "linked-backend" / "outside";
+        fs::create_directories(outside_dir, ec);
+        CHECK(copy_test_file(backend_src, outside_dir / backend_src.filename()));
+        CHECK(make_test_link(pkg / backend_src.filename(), outside_dir));
+        const DJApi *api = reinterpret_cast<const DJApi *>(0x1);
+        void *handle = reinterpret_cast<void *>(0x1);
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendBesidePluginModule(pkg / module_name, &api,
+                                                                  &handle, error));
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(error.find("symbolic link or reparse point backend") != std::string::npos);
+        remove_test_link(pkg / backend_src.filename());
+    }
+
+#if defined(DS_TEST_REAL_JOLT)
+    // A symlinked/junctioned co-located Jolt is rejected even when the backend
+    // itself is a regular file.
+    {
+        const fs::path pkg = base / "linked-jolt" / "plugin_physics_jolt";
+        fs::create_directories(pkg, ec);
+        CHECK(copy_test_file(backend_src, pkg / backend_src.filename()));
+        const fs::path outside_dir = base / "linked-jolt" / "outside";
+        fs::create_directories(outside_dir, ec);
+        CHECK(copy_test_file(jolt_src, outside_dir / jolt_src.filename()));
+        CHECK(make_test_link(pkg / jolt_src.filename(), outside_dir));
+        const DJApi *api = reinterpret_cast<const DJApi *>(0x1);
+        void *handle = reinterpret_cast<void *>(0x1);
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendBesidePluginModule(pkg / module_name, &api,
+                                                                  &handle, error));
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(error.find("symbolic link or reparse point") != std::string::npos);
+        remove_test_link(pkg / jolt_src.filename());
+    }
+#endif
 
     // A legacy deps/ backend is never found when the plugin directory is empty.
     {
