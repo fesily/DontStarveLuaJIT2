@@ -116,6 +116,7 @@ def run_smoke(
                     "STRESS_LAN_OFFLINE": "1",
                     "STRESS_CONNECT_IP": "127.0.0.1",
                     "STRESS_CONNECT_PORT": str(port),
+                    "STRESS_SKIP_MOD_WARNING": "1",
                 })
             else:
                 host_env = {

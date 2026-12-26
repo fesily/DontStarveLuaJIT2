@@ -27,6 +27,7 @@ from harness.inject_env import _copy_if_different, stage_inject_shell  # noqa: E
 from harness.logs import LogWatcher  # noqa: E402
 from harness.mods import injected_mod, write_test_params  # noqa: E402
 from harness.skip import SKIP_EXIT, map_exit  # noqa: E402
+from plugin_client import run_client_inject_smoke  # noqa: E402
 
 
 class SkipExitTest(unittest.TestCase):
@@ -220,10 +221,7 @@ class ClientExecutorTest(unittest.TestCase):
                 self.assertEqual((game_dir, mods, extra_env), (game, "stress_test_bot", env))
                 self.assertFalse(configure_injector)
                 self.assertTrue(persist_root.is_dir())
-                self.assertEqual(
-                    (persist_root / "DoNotStarveTogether" / "client.ini").read_text(encoding="ascii"),
-                    "[MISC]\nwarn_mods_enabled = false\n",
-                )
+                self.assertFalse((persist_root / "DoNotStarveTogether" / "client.ini").exists())
                 self.assertTrue(appid.is_file())
                 launch_events.append(name)
                 roots.append(persist_root)
@@ -291,7 +289,7 @@ class ClientExecutorTest(unittest.TestCase):
 
             def fail_client(*args, **kwargs):
                 persist = kwargs["persist_root"]
-                self.assertTrue((persist / "DoNotStarveTogether" / "client.ini").is_file())
+                self.assertTrue(persist.is_dir())
                 client_persists.append(persist)
                 raise OSError("spawn failed")
 
@@ -336,12 +334,7 @@ class ClientExecutorTest(unittest.TestCase):
                 persist = Path(command[command.index("-persistent_storage_root") + 1])
                 captured["persist"] = persist
                 self.assertTrue(persist.name.startswith("ds_client_"))
-                ini = persist / "DoNotStarveTogether" / "client.ini"
-                self.assertTrue(ini.is_file())
-                self.assertEqual(
-                    ini.read_text(encoding="ascii"),
-                    "[MISC]\nwarn_mods_enabled = false\n",
-                )
+                self.assertFalse((persist / "DoNotStarveTogether" / "client.ini").exists())
                 return fake_proc
 
             with mock.patch.object(network, "find_client_exe", return_value=exe), \
@@ -670,6 +663,32 @@ class LogWatcherTest(unittest.TestCase):
                     proc.stdout.close()
                 proc.kill()
                 proc.wait(timeout=10)
+
+
+class ClientInjectSmokeTest(unittest.TestCase):
+    def test_loopback_skips_mods_enabled_warning(self) -> None:
+        fake_proc = mock.Mock()
+        fake_proc.elapsed_until.return_value = 1.0
+        fake_executor = mock.Mock()
+        fake_executor.start_local_server.return_value = (fake_proc, 11000)
+        fake_executor.client.return_value = fake_proc
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = fake_executor
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(run_client_inject_smoke.network, "client_executor",
+                                  return_value=manager), \
+                mock.patch.object(run_client_inject_smoke.network, "wait_dedicated_ready",
+                                  return_value=True), \
+                mock.patch.object(run_client_inject_smoke, "wait_for_injection",
+                                  return_value=False):
+            self.assertEqual(
+                run_client_inject_smoke.run_smoke(Path(tmp), "p1b", "Loopback", None, None),
+                1,
+            )
+        mods = fake_executor.client.call_args.args[0]
+        extra_env = fake_executor.client.call_args.args[1]
+        self.assertEqual(mods, "plugin_lc_probe;stress_test_bot")
+        self.assertEqual(extra_env["STRESS_SKIP_MOD_WARNING"], "1")
 
 
 if __name__ == "__main__":

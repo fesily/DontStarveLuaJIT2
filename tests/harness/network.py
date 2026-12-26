@@ -230,14 +230,6 @@ def _validate_isolated_persist_root(persist_root: Path | None) -> Path:
     return resolved
 
 
-def _seed_isolated_client_ini(persist_root: Path) -> None:
-    config_dir = persist_root / "DoNotStarveTogether"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    ini = config_dir / "client.ini"
-    if not ini.exists():
-        ini.write_text("[MISC]\nwarn_mods_enabled = false\n", encoding="ascii")
-
-
 def _stage_fixture_params(game_dir: Path, force_mods: str, extra_env: dict | None) -> None:
     """Refresh ``test_params.lua`` for every staged fixture mod about to launch.
 
@@ -326,7 +318,6 @@ class ClientExecutor:
             persist_root = Path(mkdtemp(prefix="ds_client_"))
             self._cleanup.callback(remove_persist_tree, persist_root)
         persist_root = _validate_isolated_persist_root(persist_root)
-        _seed_isolated_client_ini(persist_root)
         client = start_client(
             self.game, force_mods, extra_env, persist_root=persist_root,
         )
@@ -355,7 +346,6 @@ class ClientExecutor:
                 self._next_client_id += 1
                 persist = root / name
                 persist.mkdir()
-                _seed_isolated_client_ini(persist)
                 client = start_client(
                     self.game, force_mods, extra_env, persist_root=persist, name=name,
                     configure_injector=configure_injector,
