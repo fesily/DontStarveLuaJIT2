@@ -13,9 +13,11 @@
 #else
 #  include <algorithm>
 #  include <cerrno>
+#  include <cstdint>
 #  include <cstring>
 #  include <dlfcn.h>
 #  include <fcntl.h>
+#  include <limits>
 #  include <string_view>
 #  include <sys/stat.h>
 #  include <unistd.h>
@@ -174,11 +176,34 @@ bool pread_exact(int fd, void* buffer, size_t length, off_t offset) {
     return true;
 }
 
+bool add_overflow_u64(uint64_t a, uint64_t b, uint64_t& out) {
+    if (a > std::numeric_limits<uint64_t>::max() - b) return true;
+    out = a + b;
+    return false;
+}
+
+bool mul_overflow_u64(uint64_t a, uint64_t b, uint64_t& out) {
+    if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) return true;
+    out = a * b;
+    return false;
+}
+
 // Report whether the ELF shared object behind `fd` carries a DT_NEEDED entry
-// equal to `soname`. Conservative: any malformed or unreadable dynamic section
-// returns true so a dependency can never be silently resolved from outside the
-// pinned plugin directory.
+// equal to `soname`. Uses the loader-authoritative PT_DYNAMIC and PT_LOAD
+// program headers, not section headers. Conservative: any malformed, truncated
+// or unterminated dynamic data returns true so a dependency can never be
+// silently resolved from outside the pinned plugin directory.
 bool elf_fd_needs_library(int fd, std::string_view soname) {
+    constexpr uint64_t kMaxOffT = static_cast<uint64_t>(std::numeric_limits<off_t>::max());
+    constexpr uint64_t kMaxDynamicBytes = 16u * 1024u * 1024u;
+    constexpr uint64_t kMaxStrtabBytes = 16u * 1024u * 1024u;
+    struct stat file_st{};
+    if (::fstat(fd, &file_st) != 0 || !S_ISREG(file_st.st_mode) || file_st.st_size < 0) {
+        return true;
+    }
+    const uint64_t file_size = static_cast<uint64_t>(file_st.st_size);
+    if (file_size < sizeof(Elf64_Ehdr)) return true;
+
     Elf64_Ehdr header{};
     if (!pread_exact(fd, &header, sizeof(header), 0)) return true;
     if (header.e_ident[EI_MAG0] != ELFMAG0 || header.e_ident[EI_MAG1] != ELFMAG1 ||
@@ -186,56 +211,111 @@ bool elf_fd_needs_library(int fd, std::string_view soname) {
         header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB) {
         return true;
     }
-    if (header.e_shoff == 0 || header.e_shnum == 0 ||
-        header.e_shentsize != sizeof(Elf64_Shdr) || header.e_shnum > 65535) {
+    if (header.e_phentsize != sizeof(Elf64_Phdr) || header.e_phnum == 0 ||
+        header.e_phnum > 1024) {
         return true;
     }
-    const uint64_t table_size = static_cast<uint64_t>(header.e_shnum) * sizeof(Elf64_Shdr);
-    if (table_size > 16u * 1024u * 1024u) return true;
-    std::vector<Elf64_Shdr> sections(header.e_shnum);
-    if (!pread_exact(fd, sections.data(), static_cast<size_t>(table_size),
-                     static_cast<off_t>(header.e_shoff))) {
+    const uint64_t phnum = header.e_phnum;
+    uint64_t ph_table_size = 0;
+    if (mul_overflow_u64(phnum, sizeof(Elf64_Phdr), ph_table_size)) return true;
+    uint64_t ph_end = 0;
+    if (add_overflow_u64(header.e_phoff, ph_table_size, ph_end)) return true;
+    if (ph_end > file_size || ph_end > kMaxOffT) return true;
+    std::vector<Elf64_Phdr> phdrs(static_cast<size_t>(phnum));
+    if (!pread_exact(fd, phdrs.data(), static_cast<size_t>(ph_table_size),
+                     static_cast<off_t>(header.e_phoff))) {
         return true;
     }
-    const Elf64_Shdr* dynamic_section = nullptr;
-    for (const auto& section : sections) {
-        if (section.sh_type == SHT_DYNAMIC) {
-            dynamic_section = &section;
+
+    const Elf64_Phdr* dynamic_phdr = nullptr;
+    size_t dynamic_count = 0;
+    std::vector<Elf64_Phdr> load_segments;
+    for (const auto& phdr : phdrs) {
+        if (phdr.p_type == PT_DYNAMIC) {
+            dynamic_phdr = &phdr;
+            ++dynamic_count;
+        } else if (phdr.p_type == PT_LOAD) {
+            load_segments.push_back(phdr);
+        }
+    }
+    if (dynamic_count != 1 || dynamic_phdr == nullptr) return true;
+    if (dynamic_phdr->p_filesz == 0 || dynamic_phdr->p_filesz % sizeof(Elf64_Dyn) != 0 ||
+        dynamic_phdr->p_filesz > kMaxDynamicBytes) {
+        return true;
+    }
+    uint64_t dynamic_end = 0;
+    if (add_overflow_u64(dynamic_phdr->p_offset, dynamic_phdr->p_filesz, dynamic_end)) {
+        return true;
+    }
+    if (dynamic_end > file_size || dynamic_end > kMaxOffT) return true;
+
+    auto vaddr_to_offset = [&load_segments, file_size](uint64_t vaddr, uint64_t size,
+                                                       uint64_t& out_off) -> bool {
+        for (const auto& seg : load_segments) {
+            if (vaddr < seg.p_vaddr) continue;
+            const uint64_t delta = vaddr - seg.p_vaddr;
+            if (delta > seg.p_filesz) continue;
+            if (size > seg.p_filesz - delta) continue;
+            uint64_t start = 0;
+            if (add_overflow_u64(seg.p_offset, delta, start)) continue;
+            uint64_t end = 0;
+            if (add_overflow_u64(start, size, end)) continue;
+            if (end > file_size) continue;
+            out_off = start;
+            return true;
+        }
+        return false;
+    };
+
+    const size_t dynamic_count_entries =
+            static_cast<size_t>(dynamic_phdr->p_filesz / sizeof(Elf64_Dyn));
+    std::vector<Elf64_Dyn> entries(dynamic_count_entries);
+    if (!pread_exact(fd, entries.data(), static_cast<size_t>(dynamic_phdr->p_filesz),
+                     static_cast<off_t>(dynamic_phdr->p_offset))) {
+        return true;
+    }
+
+    bool has_strtab = false;
+    uint64_t strtab_vaddr = 0;
+    bool has_strsz = false;
+    uint64_t strsz = 0;
+    bool saw_dt_null = false;
+    std::vector<uint64_t> needed_offsets;
+    for (const auto& entry : entries) {
+        if (entry.d_tag == DT_NULL) {
+            saw_dt_null = true;
             break;
         }
-    }
-    if (!dynamic_section) return true;
-    if (dynamic_section->sh_link >= sections.size() || dynamic_section->sh_size == 0 ||
-        dynamic_section->sh_size % sizeof(Elf64_Dyn) != 0 ||
-        dynamic_section->sh_size > 1024u * 1024u) {
-        return true;
-    }
-    const Elf64_Shdr& strtab = sections[dynamic_section->sh_link];
-    if (strtab.sh_type != SHT_STRTAB || strtab.sh_size == 0 ||
-        strtab.sh_size > 64u * 1024u * 1024u) {
-        return true;
-    }
-    std::vector<Elf64_Dyn> entries(dynamic_section->sh_size / sizeof(Elf64_Dyn));
-    if (!pread_exact(fd, entries.data(), dynamic_section->sh_size,
-                     static_cast<off_t>(dynamic_section->sh_offset))) {
-        return true;
-    }
-    for (const auto& entry : entries) {
-        if (entry.d_tag == DT_NULL) break;
-        if (entry.d_tag != DT_NEEDED) continue;
-        const uint64_t offset = entry.d_un.d_val;
-        if (offset >= strtab.sh_size) return true;
-        const size_t available = static_cast<size_t>(
-                std::min<uint64_t>(strtab.sh_size - offset, 4096));
-        std::vector<char> value(available);
-        if (!pread_exact(fd, value.data(), available,
-                         static_cast<off_t>(strtab.sh_offset + offset))) {
-            return true;
+        if (entry.d_tag == DT_STRTAB) {
+            has_strtab = true;
+            strtab_vaddr = entry.d_un.d_ptr;
+        } else if (entry.d_tag == DT_STRSZ) {
+            has_strsz = true;
+            strsz = entry.d_un.d_val;
+        } else if (entry.d_tag == DT_NEEDED) {
+            needed_offsets.push_back(entry.d_un.d_val);
         }
-        const size_t length = ::strnlen(value.data(), available);
-        if (length < available && std::string_view(value.data(), length) == soname) {
-            return true;
-        }
+    }
+    if (!saw_dt_null) return true;
+    if (needed_offsets.empty()) return false;
+    if (!has_strtab || !has_strsz || strsz == 0 || strsz > kMaxStrtabBytes) return true;
+
+    uint64_t strtab_off = 0;
+    if (!vaddr_to_offset(strtab_vaddr, strsz, strtab_off)) return true;
+    if (strtab_off > kMaxOffT) return true;
+    std::vector<char> strtab(static_cast<size_t>(strsz));
+    if (!pread_exact(fd, strtab.data(), static_cast<size_t>(strsz),
+                     static_cast<off_t>(strtab_off))) {
+        return true;
+    }
+    for (const uint64_t offset : needed_offsets) {
+        if (offset >= strsz) return true;
+        const char* begin = strtab.data() + offset;
+        const size_t remaining = static_cast<size_t>(strsz - offset);
+        const void* nul = std::memchr(begin, '\0', remaining);
+        if (!nul) return true;
+        const size_t length = static_cast<const char*>(nul) - begin;
+        if (std::string_view(begin, length) == soname) return true;
     }
     return false;
 }

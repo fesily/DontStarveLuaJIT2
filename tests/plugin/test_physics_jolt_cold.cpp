@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #if defined(_WIN32)
 #  ifndef NOMINMAX
@@ -18,8 +19,11 @@
 #  endif
 #  include <Windows.h>
 #else
+#  include <cerrno>
+#  include <cstring>
 #  include <dlfcn.h>
 #  include <sys/stat.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #endif
 
@@ -69,7 +73,33 @@ bool module_loaded_from(const wchar_t* name, const fs::path& expected) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(__linux__)
+    // Child mode: glibc already processed LD_LIBRARY_PATH=<decoy_dir> at
+    // startup, so the parent proves the PT_DYNAMIC guard blocks fallback even
+    // when the dynamic loader's live search path contains a decoy libJolt.so.
+    if (argc >= 3 && std::string_view(argv[1]) == "--child-missing-jolt") {
+        const fs::path pkg = argv[2];
+        const DJApi* api = reinterpret_cast<const DJApi*>(0x1);
+        void* handle = reinterpret_cast<void*>(0x1);
+        std::string error;
+        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
+                pkg / "plugin_physics_jolt.so", &api, &handle, error);
+        if (loaded) {
+            std::fprintf(stderr, "child unexpectedly loaded backend via decoy libJolt.so\n");
+            return 2;
+        }
+        if (api != nullptr || handle != nullptr) return 3;
+        if (error.find("libJolt.so") == std::string::npos) {
+            std::fprintf(stderr, "child error did not name libJolt.so: %s\n", error.c_str());
+            return 4;
+        }
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     const fs::path base =
             fs::temp_directory_path() /
             ("ds_jolt_cold_" + std::to_string(
@@ -161,35 +191,41 @@ int main() {
 #else
     // Linux: plain .so layout beside the plugin module.
 #if defined(DS_TEST_REAL_JOLT)
-    // 1. Missing sibling libJolt.so fails closed even with a decoy on
-    //    LD_LIBRARY_PATH. Runs first, while no Jolt image is loaded.
+    // 1. Missing sibling libJolt.so fails closed even with a decoy libJolt.so
+    //    on LD_LIBRARY_PATH. The check runs in a freshly exec'd child so glibc
+    //    has the decoy in its startup search path, not just the C environment.
     {
         const fs::path pkg = base / "linux-missing-jolt" / "plugins" / "plugin_physics_jolt";
         fs::create_directories(pkg, ec);
         CHECK(copy_test_file(backend_src, pkg / backend_src.filename()));
         const fs::path decoy = base / "linux-decoy";
         CHECK(copy_test_file(fs::path{DS_TEST_REAL_JOLT}, decoy / "libJolt.so"));
+        CHECK(!fs::exists(pkg / "libJolt.so"));
 
-        const char* old_ld_path = std::getenv("LD_LIBRARY_PATH");
-        const std::string saved_ld_path = old_ld_path ? old_ld_path : "";
-        CHECK(::setenv("LD_LIBRARY_PATH", decoy.string().c_str(), 1) == 0);
-
-        const DJApi* api = reinterpret_cast<const DJApi*>(0x1);
-        void* handle = reinterpret_cast<void*>(0x1);
-        std::string error;
-        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
-                pkg / "plugin_physics_jolt.so", &api, &handle, error);
-        CHECK(!loaded);
-        CHECK(api == nullptr);
-        CHECK(handle == nullptr);
-        CHECK(error.find("missing sibling libJolt.so") != std::string::npos);
-        CHECK(dlopen((decoy / "libJolt.so").string().c_str(), RTLD_NOW | RTLD_NOLOAD) ==
-              nullptr);
-
-        if (old_ld_path) {
-            ::setenv("LD_LIBRARY_PATH", saved_ld_path.c_str(), 1);
-        } else {
-            ::unsetenv("LD_LIBRARY_PATH");
+        const std::string exe = "/proc/self/exe";
+        const std::string pkg_arg = pkg.string();
+        const std::string decoy_ld_path = decoy.string();
+        const pid_t pid = ::fork();
+        CHECK(pid >= 0);
+        if (pid == 0) {
+            if (::setenv("LD_LIBRARY_PATH", decoy_ld_path.c_str(), 1) != 0) ::_exit(125);
+            char* const child_argv[] = {const_cast<char*>(exe.c_str()),
+                                        const_cast<char*>("--child-missing-jolt"),
+                                        const_cast<char*>(pkg_arg.c_str()), nullptr};
+            ::execv(exe.c_str(), child_argv);
+            ::_exit(126);
+        }
+        if (pid > 0) {
+            int status = 0;
+            const pid_t waited = ::waitpid(pid, &status, 0);
+            if (waited != pid) std::fprintf(stderr, "waitpid failed: %s\n", std::strerror(errno));
+            CHECK(waited == pid);
+            CHECK(WIFEXITED(status));
+            if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+                std::fprintf(stderr, "child missing-jolt check exited %d\n",
+                             WEXITSTATUS(status));
+            }
+            if (WIFEXITED(status)) CHECK(WEXITSTATUS(status) == 0);
         }
     }
 #endif
@@ -209,6 +245,18 @@ int main() {
         CHECK(api == nullptr);
         CHECK(handle == nullptr);
         CHECK(!error.empty());
+
+        // Bypass prepare_private_module so LoadBackendFile itself reaches
+        // openat(..., O_NOFOLLOW | O_NONBLOCK) and the S_ISREG rejection.
+        const DJApi* direct_api = reinterpret_cast<const DJApi*>(0x1);
+        void* direct_handle = reinterpret_cast<void*>(0x1);
+        std::string direct_error;
+        const bool direct_loaded = physics_jolt_plugin::LoadBackendFile(
+                pkg / backend_src.filename(), &direct_api, &direct_handle, direct_error);
+        CHECK(!direct_loaded);
+        CHECK(direct_api == nullptr);
+        CHECK(direct_handle == nullptr);
+        CHECK(direct_error.find("non-regular") != std::string::npos);
     }
     {
         const fs::path pkg = base / "linux-fifo-jolt" / "plugins" / "plugin_physics_jolt";
