@@ -539,6 +539,25 @@ def verify_jolt_inactive(text: str, *, absent_modules: tuple[str, ...]) -> list[
     return errors
 
 
+SHUTDOWN_FATAL_MARKERS = (
+    "pure virtual method called",
+    "terminate called without an active exception",
+)
+
+
+def verify_host_shutdown_lifecycle(text: str, *, require_jolt_stderr: bool) -> list[str]:
+    errors: list[str] = []
+    native_text = "\n".join(jolt_helper.raw_native_sdk_lines(text))
+    if "[native-sdk] host shutdown complete: session closed" not in native_text:
+        errors.append("missing raw stderr native-sdk host shutdown complete marker")
+    if require_jolt_stderr and "[native-sdk] [physics_jolt] shutdown " not in native_text:
+        errors.append("missing raw stderr physics_jolt shutdown marker")
+    for marker in SHUTDOWN_FATAL_MARKERS:
+        if marker in text:
+            errors.append(f"forbidden shutdown crash marker: {marker}")
+    return errors
+
+
 def verify_common_runtime(text: str, maps_text: str, *, dist: Path, game_dir: Path,
                           expect_jolt_file_libs: bool) -> list[str]:
     errors: list[str] = []
@@ -664,6 +683,9 @@ def run_scenario(
     if scenario == "live_01_cold_start_all_enabled":
         errors.extend(verify_jolt_enabled(text, require_all_modules=True))
         errors.extend(verify_service_probe_loaded(text))
+        errors.extend(verify_host_shutdown_lifecycle(
+            text, require_jolt_stderr=True,
+        ))
         errors.extend(verify_common_runtime(
             text, maps_text, dist=info["dist"], game_dir=game_dir,
             expect_jolt_file_libs=True,

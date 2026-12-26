@@ -1308,5 +1308,60 @@ class ForkSaveBindingTest(unittest.TestCase):
             self.assertTrue(any("!= expected ABC123" in e for e in errors), errors)
 
 
+class ShutdownLogRegressionTest(unittest.TestCase):
+    """Old live_01 info crash must stay rejected; fixed shutdown must retain stderr."""
+
+    OLD_CRASH_LOG = (
+        "[native-sdk] [physics_jolt] shutdown worlds=1 active=0 steps=1255 "
+        "substeps=1316 bodies=202 destroyed=94 writes=4776 teleports=34 "
+        "velocities=0 forces=0 contacts=105772 rays=0 ray_hits=0 aabbs=0 "
+        "aabb_hits=0 refused=0 failed=0\n"
+        "pure virtual method called\n"
+        "terminate called without an active exception\n"
+    )
+    FIXED_LOG = (
+        "[native-sdk] [physics_jolt] shutdown worlds=1 active=0 steps=1255 "
+        "substeps=1316 bodies=202 destroyed=94 writes=4776 teleports=34 "
+        "velocities=0 forces=0 contacts=105772 rays=0 ray_hits=0 aabbs=0 "
+        "aabb_hits=0 refused=0 failed=0\n"
+        "[2026-12-26 20:41:59.500] [info] [native-sdk] [physics_jolt] shutdown "
+        "worlds=1 active=0 steps=1255\n"
+        "[native-sdk] host shutdown complete: session closed\n"
+        "[2026-12-26 20:41:59.501] [info] [native-sdk] host shutdown complete: session closed\n"
+    )
+
+    def test_old_live01_info_crash_log_is_rejected(self) -> None:
+        errors = run_live_acceptance.verify_host_shutdown_lifecycle(
+            self.OLD_CRASH_LOG, require_jolt_stderr=True)
+        self.assertTrue(any("host shutdown complete" in e for e in errors), errors)
+        self.assertTrue(any("pure virtual" in e for e in errors), errors)
+        self.assertTrue(any("terminate called" in e for e in errors), errors)
+        self.assertFalse(any("physics_jolt shutdown" in e for e in errors), errors)
+
+    def test_fixed_shutdown_log_retains_stderr_and_passes(self) -> None:
+        errors = run_live_acceptance.verify_host_shutdown_lifecycle(
+            self.FIXED_LOG, require_jolt_stderr=True)
+        self.assertEqual(errors, [], errors)
+
+    def test_timestamped_spdlog_mirror_is_not_raw_stderr(self) -> None:
+        mirror_only = (
+            "[2026-12-26 20:41:59.500] [info] [native-sdk] [physics_jolt] shutdown "
+            "worlds=1 active=0\n"
+            "[2026-12-26 20:41:59.501] [info] [native-sdk] host shutdown complete: "
+            "session closed\n"
+        )
+        errors = run_live_acceptance.verify_host_shutdown_lifecycle(
+            mirror_only, require_jolt_stderr=True)
+        self.assertTrue(any("host shutdown complete" in e for e in errors), errors)
+        self.assertTrue(any("physics_jolt shutdown" in e for e in errors), errors)
+
+    def test_missing_jolt_shutdown_stderr_is_rejected(self) -> None:
+        text = "[native-sdk] host shutdown complete: session closed\n"
+        errors = run_live_acceptance.verify_host_shutdown_lifecycle(
+            text, require_jolt_stderr=True)
+        self.assertEqual(
+            errors, ["missing raw stderr physics_jolt shutdown marker"], errors)
+
+
 if __name__ == "__main__":
     unittest.main()
