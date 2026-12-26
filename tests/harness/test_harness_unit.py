@@ -20,7 +20,7 @@ TESTS_DIR = Path(__file__).resolve().parents[1]
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from harness import network  # noqa: E402
+from harness import cluster, network  # noqa: E402
 from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
 from harness.game_dir import SERVER_EXE_RELATIVE  # noqa: E402
 from harness.inject_env import _copy_if_different, stage_inject_shell  # noqa: E402
@@ -407,7 +407,7 @@ class ClientExecutorTest(unittest.TestCase):
             game = tmp / "game"
             (game / "bin64").mkdir(parents=True)
             klei_root = tmp / "klei"
-            save_dir = klei_root / "DoNotStarveTogether" / "123456" / "client_save"
+            save_dir = klei_root / "123456" / "client_save"
             save_dir.mkdir(parents=True)
             index_files = {}
             for name in ("boot_modindex", "modindex"):
@@ -417,20 +417,23 @@ class ClientExecutorTest(unittest.TestCase):
                 index_files[name] = path
 
             with mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_root)}), \
-                    mock.patch.object(network, "stage_inject_shell", return_value=True), \
-                    mock.patch("harness.cluster.client_mod_index_reset",
-                               side_effect=AssertionError("must not reset real user Klei index")) as reset:
-                with network.client_executor(game, loopback=True) as executor:
+                    mock.patch.object(network, "stage_inject_shell", return_value=True):
+                self.assertIn(save_dir, cluster._client_save_dirs())
+                before = {
+                    path: (path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in index_files.values()
+                }
+                with network.client_executor(game, loopback=False) as executor:
                     self.assertIsNotNone(executor)
+                    self.assertEqual(list(save_dir.glob("*.harness-bak")), [])
                     for path in index_files.values():
                         self.assertEqual(path.read_bytes(), b"cached-index")
-                        self.assertEqual(int(path.stat().st_mtime), 1_600_000_000)
-                reset.assert_not_called()
+                        self.assertEqual(path.stat().st_mtime_ns, before[path][1])
+                    self.assertEqual(list(save_dir.glob("*.harness-bak")), [])
 
             for path in index_files.values():
-                self.assertEqual(path.read_bytes(), b"cached-index")
-                self.assertEqual(int(path.stat().st_mtime), 1_600_000_000)
-                self.assertFalse(path.with_name(path.name + ".harness-bak").exists())
+                self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before[path])
+            self.assertEqual(list(save_dir.glob("*.harness-bak")), [])
 
     def test_start_client_refuses_mixed_case_klei_aliases_on_case_insensitive_platforms(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
