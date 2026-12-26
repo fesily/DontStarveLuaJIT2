@@ -200,6 +200,35 @@ def ensure_steam_appid(game_dir: Path, cleanup: ExitStack | None = None) -> None
         print(f"[lc] WARN: cannot write {appid}: {exc}", file=sys.stderr)
 
 
+def _validate_isolated_persist_root(persist_root: Path | None) -> Path:
+    if persist_root is None or str(persist_root).strip() == "":
+        raise ValueError("start_client requires an explicit isolated persist_root")
+    resolved = Path(persist_root).resolve(strict=False)
+    forbidden = [
+        Path.home() / "Documents" / "Klei",
+        Path.home() / ".klei",
+        Path.home() / "Library" / "Application Support" / "Klei",
+    ]
+    klei_root = os.environ.get("KLEI_ROOT", "").strip()
+    if klei_root:
+        forbidden.append(Path(klei_root))
+    candidate = os.path.normcase(str(resolved))
+    for root in forbidden:
+        forbidden_text = os.path.normcase(str(root.resolve(strict=False)))
+        prefix = forbidden_text.rstrip(os.sep) + os.sep
+        if candidate == forbidden_text or candidate.startswith(prefix):
+            raise ValueError(f"start_client refuses real user Klei persistence root: {resolved}")
+    return resolved
+
+
+def _seed_isolated_client_ini(persist_root: Path) -> None:
+    config_dir = persist_root / "DoNotStarveTogether"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    ini = config_dir / "client.ini"
+    if not ini.exists():
+        ini.write_text("[MISC]\nwarn_mods_enabled = false\n", encoding="ascii")
+
+
 def _stage_fixture_params(game_dir: Path, force_mods: str, extra_env: dict | None) -> None:
     """Refresh ``test_params.lua`` for every staged fixture mod about to launch.
 
@@ -221,11 +250,11 @@ def start_client(
     exe = find_client_exe(game_dir)
     if exe is None:
         raise FileNotFoundError(f"DST client binary not found under {game_dir}")
+    persist_root = _validate_isolated_persist_root(persist_root)
     ensure_steam_appid(game_dir)
     _stage_fixture_params(game_dir, force_mods, extra_env)
     command = [str(exe.resolve()), "-debug_random_data", "-offline", f"-force_enable_mods={force_mods}"]
-    if persist_root is not None:
-        command.extend(["-persistent_storage_root", str(persist_root)])
+    command.extend(["-persistent_storage_root", str(persist_root)])
     return _launch(name, command, game_dir, extra_env, on_observe, subprocess.DEVNULL,
                    configure_injector=configure_injector)
 
@@ -280,8 +309,18 @@ class ClientExecutor:
         self._cleanup.callback(server.stop, graceful_lua="c_shutdown(true)")
         return server, port
 
-    def client(self, force_mods: str, extra_env: dict) -> LogProcess:
-        client = start_client(self.game, force_mods, extra_env)
+    def client(
+        self, force_mods: str, extra_env: dict | None = None, *,
+        persist_root: Path | None = None,
+    ) -> LogProcess:
+        if persist_root is None:
+            persist_root = Path(mkdtemp(prefix="ds_client_"))
+            self._cleanup.callback(remove_persist_tree, persist_root)
+        persist_root = _validate_isolated_persist_root(persist_root)
+        _seed_isolated_client_ini(persist_root)
+        client = start_client(
+            self.game, force_mods, extra_env, persist_root=persist_root,
+        )
         self._cleanup.callback(client.stop)
         return client
 
@@ -307,6 +346,7 @@ class ClientExecutor:
                 self._next_client_id += 1
                 persist = root / name
                 persist.mkdir()
+                _seed_isolated_client_ini(persist)
                 client = start_client(
                     self.game, force_mods, extra_env, persist_root=persist, name=name,
                     configure_injector=configure_injector,

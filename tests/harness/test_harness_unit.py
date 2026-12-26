@@ -220,6 +220,10 @@ class ClientExecutorTest(unittest.TestCase):
                 self.assertEqual((game_dir, mods, extra_env), (game, "stress_test_bot", env))
                 self.assertFalse(configure_injector)
                 self.assertTrue(persist_root.is_dir())
+                self.assertEqual(
+                    (persist_root / "DoNotStarveTogether" / "client.ini").read_text(encoding="ascii"),
+                    "[MISC]\nwarn_mods_enabled = false\n",
+                )
                 self.assertTrue(appid.is_file())
                 launch_events.append(name)
                 roots.append(persist_root)
@@ -276,12 +280,20 @@ class ClientExecutorTest(unittest.TestCase):
             server = mock.Mock()
             persist_roots = []
 
+            client_persists = []
+
             def start(game_dir, cluster, persist):
                 self.assertEqual(game_dir, game)
                 self.assertEqual(cluster, "Loopback")
                 self.assertTrue((persist / "DoNotStarveTogether/Loopback/Master/server.ini").is_file())
                 persist_roots.append(persist)
                 return server
+
+            def fail_client(*args, **kwargs):
+                persist = kwargs["persist_root"]
+                self.assertTrue((persist / "DoNotStarveTogether" / "client.ini").is_file())
+                client_persists.append(persist)
+                raise OSError("spawn failed")
 
             def stop(**_):
                 self.assertTrue(persist_roots[0].is_dir())
@@ -293,7 +305,7 @@ class ClientExecutorTest(unittest.TestCase):
             with mock.patch.object(network, "stage_inject_shell", return_value=True), \
                     mock.patch.object(network, "free_udp_port", return_value=11000), \
                     mock.patch.object(network, "start_dedicated", side_effect=start), \
-                    mock.patch.object(network, "start_client", side_effect=OSError("spawn failed")):
+                    mock.patch.object(network, "start_client", side_effect=fail_client):
                 with self.assertRaisesRegex(OSError, "spawn failed"):
                     with network.client_executor(game, loopback=True) as executor:
                         _, port = executor.start_local_server("Loopback")
@@ -305,6 +317,89 @@ class ClientExecutorTest(unittest.TestCase):
             self.assertFalse(bot.exists())
             self.assertFalse(appid.exists())
             self.assertFalse(persist_roots[0].exists())
+            self.assertEqual(len(client_persists), 1)
+            self.assertFalse(client_persists[0].exists())
+
+    def test_client_allocates_isolated_persist_root_and_cleans_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "bin64").mkdir()
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            (game / "bin64" / "steam_appid.txt").write_text("322330", encoding="ascii")
+            captured = {}
+            fake_proc = mock.Mock()
+
+            def launch(name, command, game_dir, extra_env, on_observe, stdin, *,
+                       configure_injector=True):
+                captured["command"] = command
+                persist = Path(command[command.index("-persistent_storage_root") + 1])
+                captured["persist"] = persist
+                self.assertTrue(persist.name.startswith("ds_client_"))
+                ini = persist / "DoNotStarveTogether" / "client.ini"
+                self.assertTrue(ini.is_file())
+                self.assertEqual(
+                    ini.read_text(encoding="ascii"),
+                    "[MISC]\nwarn_mods_enabled = false\n",
+                )
+                return fake_proc
+
+            with mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch", side_effect=launch), \
+                    ExitStack() as cleanup:
+                executor = network.ClientExecutor(game, cleanup)
+                self.assertIs(executor.client(""), fake_proc)
+                self.assertTrue(captured["persist"].is_dir())
+                command = captured["command"]
+                index = command.index("-persistent_storage_root")
+                self.assertEqual(command[index + 1], str(captured["persist"]))
+
+            fake_proc.stop.assert_called_once_with()
+            self.assertFalse(captured["persist"].exists())
+
+    def test_start_client_refuses_missing_persist_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "bin64").mkdir()
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            with mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch") as launch:
+                for value in (None, "", "   "):
+                    with self.subTest(value=value):
+                        with self.assertRaisesRegex(
+                            ValueError, "requires an explicit isolated persist_root",
+                        ):
+                            network.start_client(game, "", persist_root=value)
+                launch.assert_not_called()
+
+    def test_start_client_refuses_real_user_klei_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            home = tmp / "home"
+            klei_env = tmp / "env_klei"
+            forbidden_roots = (
+                home / "Documents" / "Klei",
+                home / ".klei",
+                home / "Library" / "Application Support" / "Klei",
+                klei_env,
+            )
+            with mock.patch.object(network.Path, "home", return_value=home), \
+                    mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_env)}), \
+                    mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch") as launch:
+                for root in forbidden_roots:
+                    for candidate in (root, root / "DoNotStarveTogether" / "nested"):
+                        with self.subTest(candidate=candidate):
+                            with self.assertRaisesRegex(
+                                ValueError, "refuses real user Klei persistence root",
+                            ):
+                                network.start_client(game, "", persist_root=candidate)
+                launch.assert_not_called()
 
 
 class ShellRefreshTest(unittest.TestCase):
