@@ -54,13 +54,147 @@ FILE_ENV = {"DS_LUAJIT_INJECTOR", "LD_PRELOAD"}
 CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 SAFE_SHARD = "Master"
 SAFE_CONF_DIR = "DoNotStarveTogether"
+STEAM_DRIFT_SECTIONS = {
+    "steam_home_top_level",
+    "steam_install_logs_full",
+    "steam_install_userdata_full",
+    "steam_install_config_full",
+    "steam_appworkshop_322330",
+    "acf_parsed",
+}
 
 
 def _plan_walk_error(error: OSError) -> None:
     raise IsolationError(f"preflight walk error at {error.filename!r}: {error.strerror or error}") from error
 
 
-def load_protected_snapshot(path: Path | str) -> tuple[set[tuple[int, int]], list[str], dict]:
+def _add_protected_node(nodes: dict[tuple[int, int], dict], devino, *, path,
+                        section: str, kind: str, role: str) -> None:
+    if not (isinstance(devino, tuple) and len(devino) == 2
+            and all(isinstance(v, int) for v in devino)):
+        return
+    node_path = path if isinstance(path, str) and path else None
+    key = (node_path, section, kind, role)
+    nodes.setdefault(devino, {})[key] = {
+        "dev": devino[0],
+        "ino": devino[1],
+        "path": node_path,
+        "section": section,
+        "kind": kind if isinstance(kind, str) else "unknown",
+        "role": role,
+        "driftable_steam": section in STEAM_DRIFT_SECTIONS,
+    }
+
+
+def _add_meta_node(nodes, meta, *, section: str, path=None, role: str = "self",
+                   handled: set[int] | None = None) -> None:
+    if not isinstance(meta, dict):
+        return
+    if handled is not None:
+        handled.add(id(meta))
+    path_value = path if isinstance(path, str) and path else (
+        meta.get("realpath") if isinstance(meta.get("realpath"), str)
+        else meta.get("path") if isinstance(meta.get("path"), str) else None
+    )
+    dev, ino = meta.get("dev"), meta.get("ino")
+    if isinstance(dev, int) and isinstance(ino, int):
+        _add_protected_node(nodes, (dev, ino), path=path_value,
+                            section=section, kind=meta.get("kind", "unknown"), role=role)
+    tdev, tino = meta.get("target_dev"), meta.get("target_ino")
+    if isinstance(tdev, int) and isinstance(tino, int):
+        _add_protected_node(nodes, (tdev, tino),
+                            path=meta.get("realpath") or meta.get("link_target"),
+                            section=section,
+                            kind=meta.get("target_kind", "unknown"), role="target")
+
+
+def _collect_protected_node_index(data: dict) -> dict[tuple[int, int], list[dict]]:
+    nodes: dict[tuple[int, int], dict] = {}
+    handled: set[int] = set()
+    for section_name, section in sorted(data.get("sections", {}).items()):
+        if not isinstance(section, dict):
+            continue
+        root = section.get("root")
+        root_real = None
+        if isinstance(root, dict):
+            root_real = root.get("realpath") or root.get("path")
+            _add_meta_node(nodes, root, section=section_name,
+                           path=root_real, role="root", handled=handled)
+        entries = section.get("entries")
+        if isinstance(entries, list):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                handled.add(id(entry))
+                rel = entry.get("path")
+                abs_path = None
+                if isinstance(rel, str) and isinstance(root_real, str) and root_real:
+                    abs_path = os.path.abspath(os.path.join(root_real, rel))
+                else:
+                    abs_path = (entry.get("realpath") or entry.get("link_target")
+                                or rel)
+                dev, ino = entry.get("dev"), entry.get("ino")
+                if isinstance(dev, int) and isinstance(ino, int):
+                    _add_protected_node(
+                        nodes, (dev, ino), path=abs_path, section=section_name,
+                        kind=entry.get("kind", "unknown"), role="self")
+                tdev, tino = entry.get("target_dev"), entry.get("target_ino")
+                if isinstance(tdev, int) and isinstance(tino, int):
+                    _add_protected_node(
+                        nodes, (tdev, tino),
+                        path=entry.get("realpath") or entry.get("link_target"),
+                        section=section_name,
+                        kind=entry.get("target_kind", "unknown"), role="target")
+        meta = section.get("meta")
+        if isinstance(meta, dict):
+            _add_meta_node(nodes, meta, section=section_name, handled=handled)
+    for key, value in sorted(data.get("paths", {}).items()):
+        if isinstance(value, dict):
+            handled.add(id(value))
+            path_value = value.get("path") or value.get("realpath")
+            _add_meta_node(nodes, value, section=f"paths:{key}", path=path_value,
+                           handled=handled)
+            if isinstance(value.get("meta"), dict):
+                _add_meta_node(nodes, value["meta"], section=f"paths:{key}",
+                               path=path_value, handled=handled)
+        elif isinstance(value, str):
+            # A path string carries no inode metadata; keep it for root checks.
+            pass
+
+    # Fail closed for any inode-like metadata shape we did not classify above:
+    # unknown snapshot nodes are static protected nodes, never stale Steam nodes.
+    def fallback(value) -> None:
+        if isinstance(value, dict):
+            unexplained = id(value) not in handled
+            dev, ino = value.get("dev"), value.get("ino")
+            if unexplained and isinstance(dev, int) and isinstance(ino, int):
+                _add_protected_node(
+                    nodes, (dev, ino),
+                    path=value.get("path") or value.get("realpath"),
+                    section="unclassified", kind=value.get("kind", "unknown"),
+                    role="unknown")
+            tdev, tino = value.get("target_dev"), value.get("target_ino")
+            if unexplained and isinstance(tdev, int) and isinstance(tino, int):
+                _add_protected_node(
+                    nodes, (tdev, tino),
+                    path=value.get("realpath") or value.get("link_target"),
+                    section="unclassified",
+                    kind=value.get("target_kind", "unknown"), role="target")
+            for nested in value.values():
+                fallback(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                fallback(nested)
+
+    fallback(data.get("sections", {}))
+    for value in data.get("paths", {}).values():
+        fallback(value)
+    return {devino: list(entries.values()) for devino, entries in nodes.items()}
+
+
+def load_protected_snapshot(
+        path: Path | str) -> tuple[set[tuple[int, int]], list[str], dict,
+                                   dict[tuple[int, int], list[dict]]]:
     snapshot_path = _raw_abs_no_symlinks(path, "protected snapshot")
     if not snapshot_path.is_file() or snapshot_path.is_symlink():
         raise IsolationError(f"protected snapshot missing or symlink: {snapshot_path}")
@@ -79,42 +213,257 @@ def load_protected_snapshot(path: Path | str) -> tuple[set[tuple[int, int]], lis
         if isinstance(section, dict):
             if section.get("completed") is False or section.get("truncated") is True:
                 raise IsolationError(f"protected snapshot section incomplete: {name}")
-    inodes: set[tuple[int, int]] = set()
+    protected_nodes = _collect_protected_node_index(data)
+    inodes = set(protected_nodes)
     roots: set[str] = set()
-
-    def collect(value) -> None:
-        if isinstance(value, dict):
-            dev = value.get("dev")
-            ino = value.get("ino")
-            if isinstance(dev, int) and isinstance(ino, int):
-                inodes.add((dev, ino))
-            tdev = value.get("target_dev")
-            tino = value.get("target_ino")
-            if isinstance(tdev, int) and isinstance(tino, int):
-                inodes.add((tdev, tino))
-            for nested in value.values():
-                collect(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                collect(nested)
-
-    collect(data.get("sections", {}))
     for value in data.get("paths", {}).values():
         if isinstance(value, dict):
             for key in ("path", "realpath"):
                 if isinstance(value.get(key), str) and value[key]:
                     roots.add(os.path.realpath(value[key]))
-            collect(value)
         elif isinstance(value, str) and value:
             roots.add(os.path.realpath(value))
     if not inodes:
         raise IsolationError("protected snapshot has no inode metadata")
     if not roots:
         raise IsolationError("protected snapshot has no protected root paths")
-    return inodes, sorted(roots), data
+    return inodes, sorted(roots), data, protected_nodes
 
 
-def _count_files_tree(root: Path, protected_inodes: set[tuple[int, int]], label: str,
+def _protected_scope_roots(snapshot: dict) -> list[str]:
+    roots: list[str] = []
+
+    def add(raw) -> None:
+        if not isinstance(raw, str) or not raw:
+            return
+        if not os.path.isabs(raw) or ".." in Path(raw).parts:
+            raise IsolationError(f"protected scope root is not a safe absolute path: {raw!r}")
+        if raw not in roots:
+            roots.append(raw)
+
+    for value in snapshot.get("paths", {}).values():
+        if isinstance(value, str):
+            add(value)
+        elif isinstance(value, dict):
+            add(value.get("path"))
+            add(value.get("realpath"))
+    for section in snapshot.get("sections", {}).values():
+        if isinstance(section, dict) and isinstance(section.get("root"), dict):
+            add(section["root"].get("realpath"))
+            add(section["root"].get("path"))
+    if not roots:
+        raise IsolationError("protected scope has no roots")
+    return roots
+
+
+def _scan_current_protected_scope(snapshot: dict, target_inode: tuple[int, int]) -> dict:
+    roots = _protected_scope_roots(snapshot)
+    counts = {"entries": 0, "files": 0, "dirs": 0, "symlinks": 0, "target_refs": 0}
+    referenced_by: str | None = None
+    scanned_roots: list[str] = []
+    scanned_dirs: set[str] = set()
+
+    def record(st: os.stat_result, path: str, *, target: bool = False) -> None:
+        nonlocal referenced_by
+        if target:
+            counts["target_refs"] += 1
+        else:
+            counts["entries"] += 1
+            if stat.S_ISLNK(st.st_mode):
+                counts["symlinks"] += 1
+            elif stat.S_ISDIR(st.st_mode):
+                counts["dirs"] += 1
+            elif stat.S_ISREG(st.st_mode):
+                counts["files"] += 1
+        if (st.st_dev, st.st_ino) == target_inode and referenced_by is None:
+            referenced_by = path
+
+    def scan_dir(path: Path) -> None:
+        canonical = os.path.realpath(path)
+        if canonical in scanned_dirs:
+            return
+        scanned_dirs.add(canonical)
+        try:
+            root_st = os.lstat(path)
+        except OSError as exc:
+            raise IsolationError(f"protected scope lstat failed at {path}: {exc}") from exc
+        record(root_st, str(path))
+        if not stat.S_ISDIR(root_st.st_mode):
+            return
+        for dirpath, dirnames, filenames in os.walk(
+                path, followlinks=False, onerror=_plan_walk_error):
+            dirnames.sort()
+            filenames.sort()
+            for name in dirnames + filenames:
+                child = Path(dirpath) / name
+                try:
+                    cst = os.lstat(child)
+                except OSError as exc:
+                    raise IsolationError(
+                        f"protected scope lstat failed at {child}: {exc}") from exc
+                record(cst, str(child))
+                if stat.S_ISLNK(cst.st_mode):
+                    try:
+                        tst = os.stat(child)
+                    except FileNotFoundError:
+                        # Existing protected scope contains broken symlinks.
+                        pass
+                    except OSError as exc:
+                        raise IsolationError(
+                            f"protected scope symlink stat failed at {child}: {exc}") from exc
+                    else:
+                        record(tst, f"{child}->target", target=True)
+
+    for raw_root in roots:
+        root = Path(raw_root)
+        scanned_roots.append(raw_root)
+        try:
+            root_st = os.lstat(root)
+        except FileNotFoundError as exc:
+            raise IsolationError(f"protected scope root missing: {root}") from exc
+        except OSError as exc:
+            raise IsolationError(f"protected scope root lstat failed: {root}: {exc}") from exc
+        record(root_st, str(root))
+        if stat.S_ISLNK(root_st.st_mode):
+            try:
+                target_st = os.stat(root)
+            except OSError as exc:
+                raise IsolationError(f"protected scope symlink root target failed: {root}: {exc}") from exc
+            record(target_st, f"{root}->target", target=True)
+            if stat.S_ISDIR(target_st.st_mode):
+                scan_dir(Path(os.path.realpath(root)))
+        elif stat.S_ISDIR(root_st.st_mode):
+            scan_dir(root)
+    return {
+        "roots": scanned_roots,
+        "entries": counts["entries"],
+        "files": counts["files"],
+        "dirs": counts["dirs"],
+        "symlinks": counts["symlinks"],
+        "target_refs": counts["target_refs"],
+        "inode_referenced": referenced_by is not None,
+        "referenced_by": referenced_by,
+    }
+
+
+def _check_original_path_replaced(node: dict, devino: tuple[int, int]) -> dict:
+    path = node.get("path")
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
+        return {"path": path, "replaced": False,
+                "error": "insufficient evidence: protected node lacks a safe original path"}
+    try:
+        checked = _raw_abs_no_symlinks(path, "protected node path")
+    except IsolationError as exc:
+        return {"path": path, "replaced": False, "error": str(exc)}
+    try:
+        st = checked.lstat()
+    except FileNotFoundError:
+        return {"path": path, "replaced": True, "state": "missing"}
+    except OSError as exc:
+        return {"path": path, "replaced": False,
+                "error": f"original protected path lstat failed: {exc}"}
+    same = (st.st_dev, st.st_ino) == devino
+    return {
+        "path": path,
+        "replaced": not same,
+        "state": "exists",
+        "current_dev": st.st_dev,
+        "current_ino": st.st_ino,
+        "current_kind": (
+            "symlink" if stat.S_ISLNK(st.st_mode) else
+            "dir" if stat.S_ISDIR(st.st_mode) else
+            "file" if stat.S_ISREG(st.st_mode) else "other"
+        ),
+    }
+
+
+class ProtectedInodePolicy:
+    """Allow only proven stale (replaced) driftable Steam nodes.
+
+    Static protected nodes, real shared inodes, unreplaced original paths,
+    incomplete evidence, protected-scope traversal failures, and any current
+    protected-scope reference to the inode are rejected fail-closed.
+    """
+
+    def __init__(self, protected_nodes: dict[tuple[int, int], list[dict]],
+                 snapshot: dict) -> None:
+        self.nodes = protected_nodes
+        self.snapshot = snapshot
+        self.cache: dict[tuple[int, int], dict] = {}
+        self.diagnostics: list[dict] = []
+
+    def _resolve(self, devino: tuple[int, int]) -> dict:
+        matched = self.nodes.get(devino, [])
+        diagnostic: dict = {
+            "inode": f"{devino[0]}:{devino[1]}",
+            "dev": devino[0],
+            "ino": devino[1],
+            "decision": "rejected",
+            "reason": "",
+            "error": "",
+            "matched_nodes": matched,
+        }
+        if not matched:
+            diagnostic["reason"] = "no_protected_node_metadata"
+            diagnostic["error"] = "shares inode with protected host (no node metadata)"
+            return diagnostic
+        static = [node for node in matched if not node.get("driftable_steam")]
+        if static:
+            diagnostic["reason"] = "static_protected_node_conflict"
+            diagnostic["error"] = (
+                "shares inode with static protected host node "
+                + ", ".join(sorted({f"{n['section']}:{n['path']}" for n in static})))
+            return diagnostic
+        path_checks: list[dict] = []
+        for node in matched:
+            check = _check_original_path_replaced(node, devino)
+            path_checks.append(check)
+            if not check.get("replaced"):
+                diagnostic["original_path_checks"] = path_checks
+                diagnostic["reason"] = "original_path_not_replaced"
+                diagnostic["error"] = (
+                    "shares inode with driftable Steam node whose original path is not "
+                    f"replaced or evidence is incomplete: {check}")
+                return diagnostic
+        diagnostic["original_path_checks"] = path_checks
+        try:
+            scan = _scan_current_protected_scope(self.snapshot, devino)
+        except (IsolationError, OSError) as exc:
+            diagnostic["reason"] = "protected_scope_scan_failed"
+            diagnostic["error"] = f"shares inode with protected host; protected scope rescan failed: {exc}"
+            return diagnostic
+        diagnostic["protected_scope_scan"] = scan
+        if scan.get("inode_referenced"):
+            diagnostic["reason"] = "inode_still_referenced"
+            diagnostic["error"] = (
+                "shares inode with protected host; inode still referenced by current "
+                f"protected scope at {scan.get('referenced_by')}")
+            return diagnostic
+        diagnostic["decision"] = "allowed_stale_steam_inode_reuse"
+        diagnostic["reason"] = (
+            "driftable Steam original paths replaced and current protected "
+            "scope does not reference inode")
+        return diagnostic
+
+    def resolve(self, devino: tuple[int, int]) -> dict:
+        diagnostic = self.cache.get(devino)
+        if diagnostic is None:
+            diagnostic = self._resolve(devino)
+            self.cache[devino] = diagnostic
+            self.diagnostics.append(diagnostic)
+        return diagnostic
+
+    def check(self, path: Path, st: os.stat_result, label: str) -> None:
+        devino = (st.st_dev, st.st_ino)
+        if devino not in self.nodes:
+            return
+        diagnostic = self.resolve(devino)
+        if diagnostic["decision"] != "allowed_stale_steam_inode_reuse":
+            raise IsolationError(
+                f"{label}: {diagnostic['error']} at {path} (inode {devino[0]}:{devino[1]})")
+
+
+def _count_files_tree(root: Path, policy: ProtectedInodePolicy, label: str,
                       allowed_roots: list[Path]) -> int:
     root_checked = _raw_abs_no_symlinks(root, label)
     if not root_checked.is_dir():
@@ -122,8 +471,7 @@ def _count_files_tree(root: Path, protected_inodes: set[tuple[int, int]], label:
     rst = root_checked.lstat()
     if stat.S_ISLNK(rst.st_mode):
         raise IsolationError(f"{label}: root is a symlink: {root_checked}")
-    if (rst.st_dev, rst.st_ino) in protected_inodes:
-        raise IsolationError(f"{label}: root shares inode with protected host: {root_checked}")
+    policy.check(root_checked, rst, label)
     files = 0
     for dirpath, dirnames, filenames in os.walk(
             root_checked, followlinks=False, onerror=_plan_walk_error):
@@ -139,8 +487,7 @@ def _count_files_tree(root: Path, protected_inodes: set[tuple[int, int]], label:
                 raise IsolationError(f"{label}: symlink forbidden inside tree: {child}")
             if not any(is_within(child, allowed) for allowed in allowed_roots):
                 raise IsolationError(f"{label}: path outside private roots: {child}")
-            if (cst.st_dev, cst.st_ino) in protected_inodes:
-                raise IsolationError(f"{label}: shares inode with protected host: {child}")
+            policy.check(child, cst, label)
             if stat.S_ISREG(cst.st_mode):
                 if cst.st_nlink != 1:
                     raise IsolationError(
@@ -182,9 +529,11 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
     errors: list[str] = []
     info: dict = {}
     try:
-        protected_inodes, protected_roots, snapshot = load_protected_snapshot(protected_snapshot)
+        protected_inodes, protected_roots, snapshot, protected_nodes = load_protected_snapshot(
+            protected_snapshot)
     except (IsolationError, OSError, ValueError) as exc:
         return [str(exc)], info
+    inode_policy = ProtectedInodePolicy(protected_nodes, snapshot)
     try:
         plan_file = _raw_abs_no_symlinks(plan_path, "launch plan")
         if not plan_file.is_file() or plan_file.is_symlink():
@@ -445,7 +794,7 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
             continue
         seen.add(path)
         try:
-            files = _count_files_tree(path, protected_inodes, label, allowed_roots)
+            files = _count_files_tree(path, inode_policy, label, allowed_roots)
             total_files += files
             if label == "private_game":
                 info["game_files"] = files
@@ -471,6 +820,7 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
     info["walked_files"] = total_files
     info["protected_inodes"] = len(protected_inodes)
     info["snapshot_schema"] = snapshot.get("schema")
+    info["inode_collision_diagnostics"] = inode_policy.diagnostics
     return errors, info
 
 
@@ -483,6 +833,9 @@ def main(argv: list[str] | None = None) -> int:
         errors, info = verify_plan(args.launch_plan, args.protected_snapshot)
     except Exception as exc:
         errors, info = [f"unexpected preflight exception: {exc}"], {}
+    for diagnostic in info.get("inode_collision_diagnostics", []):
+        print("[preflight] inode-diagnostic " + json.dumps(
+            diagnostic, sort_keys=True, separators=(",", ":")))
     if errors:
         print(f"[preflight] FAIL plan={args.launch_plan} errors={len(errors)}")
         for error in errors:

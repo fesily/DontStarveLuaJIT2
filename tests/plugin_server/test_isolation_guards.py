@@ -131,6 +131,76 @@ def make_protected_snapshot(tmp: Path, protected_dir: Path) -> Path:
     return path
 
 
+def make_driftable_snapshot(
+    tmp: Path,
+    protected_dir: Path,
+    *,
+    entry_devino: tuple[int, int],
+    entry_path: str = "config/localconfig.vdf",
+    section: str = "steam_install_userdata_full",
+    missing_scope: bool = False,
+    static_devino: tuple[int, int] | None = None,
+    omit_entry_path: bool = False,
+) -> Path:
+    protected_dir.mkdir(parents=True, exist_ok=True)
+    current_path = protected_dir / entry_path
+    current_path.parent.mkdir(parents=True, exist_ok=True)
+    current_path.write_text("replacement\n", encoding="utf-8")
+    root_st = protected_dir.lstat()
+    entry = {
+        "kind": "file",
+        "dev": entry_devino[0],
+        "ino": entry_devino[1],
+        "nlink": 1,
+    }
+    if not omit_entry_path:
+        entry["path"] = entry_path
+        entry["realpath"] = str(current_path)
+    sections = {
+        section: {
+            "completed": True,
+            "truncated": False,
+            "root": {
+                "dev": root_st.st_dev,
+                "ino": root_st.st_ino,
+                "kind": "dir",
+                "realpath": str(protected_dir),
+            },
+            "entries": [entry],
+        }
+    }
+    if static_devino is not None:
+        sections["protected_full"] = {
+            "completed": True,
+            "truncated": False,
+            "entries": [{
+                "path": "canary.bin", "kind": "file",
+                "dev": static_devino[0], "ino": static_devino[1], "nlink": 1,
+            }],
+        }
+    paths = {
+        "protected_test": {
+            "path": str(protected_dir),
+            "realpath": str(protected_dir),
+        }
+    }
+    if missing_scope:
+        paths["missing_scope"] = {
+            "path": str(protected_dir / "missing-root"),
+            "realpath": str(protected_dir / "missing-root"),
+        }
+    data = {
+        "schema": 2,
+        "completed": True,
+        "errors": [],
+        "paths": paths,
+        "sections": sections,
+    }
+    path = tmp / "driftable_snapshot.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
 def make_plan(sandbox: dict, *, root: Path | None = None) -> dict:
     game = sandbox["game"]
     state = sandbox["state"]
@@ -214,9 +284,120 @@ class IsolationGuardBase(unittest.TestCase):
 
 
 class GatePositiveAndBypassTest(IsolationGuardBase):
+    def verify_snapshot(self, plan: dict, snapshot: Path) -> tuple[list[str], dict]:
+        plan_path = write_plan(self.tmp / "plan.json", plan)
+        return gate.verify_plan(plan_path, snapshot)
+
     def test_positive_plan_passes(self) -> None:
         errors = self.verify(make_plan(self.sb))
         self.assertEqual(errors, [])
+
+    def test_stale_driftable_steam_inode_reuse_allowed_with_diagnostic(self) -> None:
+        plan = make_plan(self.sb)
+        private_dir = self.sb["state"] / "klei" / "reused-session"
+        private_dir.mkdir(parents=True)
+        st = private_dir.lstat()
+        protected_dir = self.tmp / "steam_protected"
+        snapshot = make_driftable_snapshot(
+            self.tmp, protected_dir, entry_devino=(st.st_dev, st.st_ino))
+        # Deliberately snapshot kind=file while the private inode is a dir:
+        # reuse must be proven by path/rescan evidence, never by node type.
+        errors, info = self.verify_snapshot(plan, snapshot)
+        self.assertEqual(errors, [])
+        diagnostics = info["inode_collision_diagnostics"]
+        self.assertEqual(len(diagnostics), 1)
+        diag = diagnostics[0]
+        self.assertEqual(diag["decision"], "allowed_stale_steam_inode_reuse")
+        self.assertEqual(diag["reason"],
+                         "driftable Steam original paths replaced and current protected "
+                         "scope does not reference inode")
+        self.assertEqual(diag["matched_nodes"][0]["section"], "steam_install_userdata_full")
+        self.assertTrue(diag["original_path_checks"][0]["replaced"])
+        self.assertFalse(diag["protected_scope_scan"]["inode_referenced"])
+
+    def test_static_protected_node_collision_still_rejected(self) -> None:
+        plan = make_plan(self.sb)
+        private_file = self.sb["state"] / "klei" / "static-private.bin"
+        private_file.write_bytes(b"private")
+        st = private_file.lstat()
+        protected_dir = self.tmp / "steam_protected_static"
+        snapshot = make_driftable_snapshot(
+            self.tmp, protected_dir, entry_devino=(st.st_dev, st.st_ino),
+            static_devino=(st.st_dev, st.st_ino))
+        errors, info = self.verify_snapshot(plan, snapshot)
+        self.assertTrue(any("static protected host node" in e for e in errors), errors)
+        diag = info["inode_collision_diagnostics"][0]
+        self.assertEqual(diag["decision"], "rejected")
+        self.assertEqual(diag["reason"], "static_protected_node_conflict")
+
+    def test_steam_static_manifest_collision_rejected(self) -> None:
+        plan = make_plan(self.sb)
+        private_file = self.sb["state"] / "klei" / "manifest-private.bin"
+        private_file.write_bytes(b"private")
+        st = private_file.lstat()
+        protected_dir = self.tmp / "steam_protected_manifest"
+        snapshot = make_driftable_snapshot(
+            self.tmp, protected_dir, entry_devino=(st.st_dev, st.st_ino),
+            section="steam_appmanifest_322330")
+        errors, info = self.verify_snapshot(plan, snapshot)
+        self.assertTrue(any("static protected host node" in e for e in errors), errors)
+        self.assertEqual(
+            info["inode_collision_diagnostics"][0]["reason"],
+            "static_protected_node_conflict")
+
+    def test_stale_inode_still_referenced_in_protected_scope_rejected(self) -> None:
+        plan = make_plan(self.sb)
+        private_dir = self.sb["state"] / "klei" / "still-referenced"
+        private_dir.mkdir(parents=True)
+        st = private_dir.lstat()
+        protected_dir = self.tmp / "steam_protected_referenced"
+        snapshot = make_driftable_snapshot(
+            self.tmp, protected_dir, entry_devino=(st.st_dev, st.st_ino))
+        os.symlink(private_dir, protected_dir / "alias-to-private")
+        errors, info = self.verify_snapshot(plan, snapshot)
+        self.assertTrue(any("still referenced by current protected scope" in e
+                            for e in errors), errors)
+        diag = info["inode_collision_diagnostics"][0]
+        self.assertEqual(diag["reason"], "inode_still_referenced")
+        self.assertTrue(diag["protected_scope_scan"]["inode_referenced"])
+
+    def test_stale_scan_failure_and_missing_evidence_rejected(self) -> None:
+        plan = make_plan(self.sb)
+        private_dir = self.sb["state"] / "klei" / "scan-fail"
+        private_dir.mkdir(parents=True)
+        st = private_dir.lstat()
+        protected_dir = self.tmp / "steam_protected_missing"
+        snapshot = make_driftable_snapshot(
+            self.tmp, protected_dir, entry_devino=(st.st_dev, st.st_ino),
+            missing_scope=True)
+        errors, info = self.verify_snapshot(plan, snapshot)
+        self.assertTrue(any("protected scope rescan failed" in e for e in errors), errors)
+        self.assertEqual(
+            info["inode_collision_diagnostics"][0]["reason"],
+            "protected_scope_scan_failed")
+        protected_dir2 = self.tmp / "steam_protected_no_path"
+        snapshot2 = make_driftable_snapshot(
+            self.tmp, protected_dir2, entry_devino=(st.st_dev, st.st_ino),
+            omit_entry_path=True)
+        errors2, info2 = self.verify_snapshot(plan, snapshot2)
+        self.assertTrue(any("insufficient evidence" in e for e in errors2), errors2)
+        self.assertEqual(
+            info2["inode_collision_diagnostics"][0]["reason"],
+            "original_path_not_replaced")
+
+    def test_original_path_same_inode_and_real_hardlink_rejected(self) -> None:
+        plan = make_plan(self.sb)
+        private_file = self.sb["state"] / "klei" / "original-same.bin"
+        private_file.write_bytes(b"private")
+        st = private_file.lstat()
+        result = gate._check_original_path_replaced(
+            {"path": str(private_file)}, (st.st_dev, st.st_ino))
+        self.assertFalse(result["replaced"])
+        canary = self.protected / "canary.bin"
+        os.link(canary, self.sb["game"] / "bin64" / "hardlink-canary")
+        errors = self.verify(plan)
+        self.assertTrue(any("hardlink forbidden" in e or "shares inode" in e
+                            for e in errors), errors)
 
     def test_log_level_optional_and_allowlisted(self) -> None:
         plan = make_plan(self.sb)
@@ -304,11 +485,7 @@ class GatePositiveAndBypassTest(IsolationGuardBase):
         errors = self.verify(plan)
         self.assertTrue(any("symlink forbidden" in error for error in errors), errors)
 
-    def test_protected_inode_collision_and_hardlink_rejected(self) -> None:
-        canary = self.protected / "canary.bin"
-        os.link(canary, self.sb["game"] / "bin64" / "hardlink-canary")
-        errors = self.verify(make_plan(self.sb))
-        self.assertTrue(any("hardlink forbidden" in e or "shares inode" in e for e in errors), errors)
+    # The stale-inode/hardlink policy tests live in GatePositiveAndBypassTest.
 
     def test_schema2_snapshot_required(self) -> None:
         data = json.loads(self.snapshot.read_text())
