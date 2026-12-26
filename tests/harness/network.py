@@ -183,6 +183,8 @@ def start_dedicated(
         "-conf_dir", "DoNotStarveTogether", "-cluster", cluster, "-shard", "Master",
         "-backup_log_count", "3", "-backup_log_period", "0", "-sigprefix", "DST_Master",
     ]
+    if sys.platform.startswith("linux"):
+        extra_env = {"HOME": str(persist_root.resolve()), **(extra_env or {})}
     return _launch("dedicated", command, game_dir, extra_env, on_observe, subprocess.PIPE)
 
 

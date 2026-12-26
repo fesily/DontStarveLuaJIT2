@@ -159,6 +159,8 @@ class DedicatedExecutorTest(unittest.TestCase):
 
         def launch(command, **kwargs):
             self.assertEqual(Path(command[0]), self.exe)
+            if sys.platform.startswith("linux"):
+                self.assertEqual(kwargs["env"]["HOME"], str(executor.persist_root.resolve()))
             return popen([sys.executable, "-c", next(programs)], **kwargs)
 
         with mock.patch("harness.executor.stage_inject_shell", return_value=True) as stage, \
