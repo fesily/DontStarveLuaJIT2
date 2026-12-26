@@ -143,11 +143,34 @@ def platform_module_suffix() -> str:
     return ".so"
 
 
+def _has_module_suffix(name: str, module_suffix: str) -> bool:
+    return name.endswith(module_suffix) or (module_suffix == ".dylib" and name.endswith(".so"))
+
+
 def _is_twin(name: str, module_suffix: str) -> bool:
     if not name.endswith(".pkg"):
         return False
     stem = name[: -len(".pkg")]
-    return stem.endswith(module_suffix) or (module_suffix == ".dylib" and stem.endswith(".so"))
+    return _has_module_suffix(stem, module_suffix)
+
+
+def _deploy_twin_rel(rel: Path, module_suffix: str) -> Path:
+    """Published twin a deployed module is written to (`rel` when it has none).
+
+    Covers both the Windows published rule (`<name>.dll` -> `<name>.dll.pkg` in
+    `pack_payload.published_name`) and the platform twin the runtime materializer
+    maps (`libdj_backend.so` -> `libdj_backend.so.pkg` on Linux, `*.so.pkg` /
+    `*.dylib.pkg` on macOS).
+    """
+    pub = published_name(rel)
+    if pub != rel:
+        return pub
+    if (
+        (len(rel.parts) == 1 or rel.parts[0] in ("deps", "plugins"))
+        and _has_module_suffix(rel.name, module_suffix)
+    ):
+        return rel.with_name(rel.name + ".pkg")
+    return rel
 
 
 def tree_is_packaged(root: Path, module_suffix: str) -> bool:
@@ -210,7 +233,7 @@ def resolve_target(
     steamapps = game_dir.parent.parent if game_dir else None
     if steamapps:
         workshop = steamapps / "workshop" / "content" / APP_ID / item
-        if workshop.is_dir():
+        if workshop.is_dir() or _is_reparse_or_symlink(workshop):
             return workshop, "workshop item"
     if game_dir:
         return game_dir / "mods" / mod_folder, "mods/<folder>"
@@ -349,10 +372,9 @@ def _allowed_plugin_files(
         allowed.add(rel)
         name = rel.name
         if packaged:
-            published = published_name(package_root / rel).relative_to(package_root)
-            allowed.add(published)
-            if name.endswith(module_suffix):
-                allowed.add(rel.with_name(name + ".pkg"))
+            allowed.add(
+                _deploy_twin_rel(package_root / rel, module_suffix).relative_to(package_root)
+            )
         if _is_twin(name, module_suffix):
             allowed.add(rel.with_name(name[: -len(".pkg")]))
     return allowed
@@ -441,7 +463,7 @@ def deploy(
     for rel in files:
         _reject_linked_components(target / rel, target)
         if packaged:
-            twin_rel = published_name(rel)
+            twin_rel = _deploy_twin_rel(rel, module_suffix)
             if twin_rel != rel:
                 _reject_linked_components(target / twin_rel, target)
     copied = unchanged = twins = 0
@@ -465,7 +487,7 @@ def deploy(
         unchanged += 0 if changed else 1
         if not packaged:
             continue
-        twin_rel = published_name(rel)
+        twin_rel = _deploy_twin_rel(rel, module_suffix)
         if twin_rel == rel:
             continue
         twins += 1
@@ -617,11 +639,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     game_dir = args.game_dir.resolve() if args.game_dir else detect_game_dir()
-    target, reason = resolve_target(args.target, game_dir, args.mod_folder, args.workshop_item)
+    # Keep the path as given (absolute, not resolved): resolving an existing
+    # symlink/junction --target would dereference it and hide the link from
+    # deploy()'s reparse-point rejection.
+    override = (
+        Path(os.path.abspath(os.path.expanduser(str(args.target))))
+        if args.target is not None
+        else None
+    )
+    target, reason = resolve_target(override, game_dir, args.mod_folder, args.workshop_item)
     if target is None:
         print("deploy: game directory not found; pass --game-dir or --target", file=sys.stderr)
         return 1
-    target = target.resolve() if target.exists() else target
 
     log("deploy: source  %s" % source)
     log("deploy: target  %s  (%s)" % (target, reason))

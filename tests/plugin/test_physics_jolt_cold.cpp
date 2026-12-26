@@ -49,12 +49,7 @@ bool copy_test_file(const fs::path& from, const fs::path& to) {
 }
 
 void close_backend(void* handle) {
-    if (!handle) return;
-#if defined(_WIN32)
-    FreeLibrary(static_cast<HMODULE>(handle));
-#else
-    dlclose(handle);
-#endif
+    physics_jolt_plugin::UnloadBackendHandle(handle);
 }
 
 #if defined(_WIN32)

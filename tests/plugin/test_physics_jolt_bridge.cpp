@@ -2417,12 +2417,7 @@ void test_failure_boundaries() {
 }
 
 void close_backend_handle(void *handle) {
-    if (!handle) return;
-#if defined(_WIN32)
-    FreeLibrary(static_cast<HMODULE>(handle));
-#else
-    dlclose(handle);
-#endif
+    physics_jolt_plugin::UnloadBackendHandle(handle);
 }
 
 bool make_test_link(const std::filesystem::path &link, const std::filesystem::path &target) {

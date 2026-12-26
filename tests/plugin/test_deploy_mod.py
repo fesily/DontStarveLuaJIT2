@@ -8,11 +8,14 @@ skip rules that must not leak build scaffolding into the live mod folder.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -520,6 +523,52 @@ class LegacyLayoutPruneTest(unittest.TestCase):
         self.assertFalse((pkg / ("ghost" + suffix + ".pkg")).exists())
         self.assertFalse((pkg / "ghost_published.dll.pkg").exists())
 
+    def test_platform_suffix_twin_is_written_and_kept_even_for_foreign_suffix(self) -> None:
+        # Runs the Linux (.so) branch on every host: the source ships a .so
+        # module, the target already carries its stale .so.pkg twin plus a stale
+        # unshipped twin. Deploy must rewrite the platform twin to the new bytes
+        # and prune only the unshipped one.
+        source, target, game = self._setup()
+        (source / "plugins" / "plugin_dummy" / "plugin_dummy.so").write_text("linux plugin")
+        pkg = target / "plugins" / "plugin_dummy"
+        pkg.mkdir(parents=True)
+        (pkg / "plugin_dummy.so.pkg").write_text("old Linux twin")
+        (pkg / "plugin_dummy.dll.pkg").write_text("old published twin")
+        (pkg / "ghost.so.pkg").write_text("stale ghost")
+
+        with unittest.mock.patch.object(dm, "platform_module_suffix", return_value=".so"):
+            result = dm.deploy(source, target, game_dir=game)
+
+        self.assertTrue(result["packaged"])
+        self.assertEqual((pkg / "plugin_dummy.so").read_text(), "linux plugin")
+        self.assertEqual((pkg / "plugin_dummy.so.pkg").read_text(), "linux plugin")
+        self.assertEqual((pkg / "plugin_dummy.dll").read_text(), "plugin")
+        self.assertEqual((pkg / "plugin_dummy.dll.pkg").read_text(), "plugin")
+        self.assertEqual(
+            result["pruned"], ["plugins/plugin_dummy/ghost.so.pkg"]
+        )
+        self.assertFalse((pkg / "ghost.so.pkg").exists())
+
+    def test_published_dll_twin_updated_even_for_linux_suffix(self) -> None:
+        # On Linux the published .dll.pkg twin is still written from the .dll
+        # source and must not be pruned once the tree is packaged.
+        source, target, game = self._setup()
+        (source / "plugins" / "plugin_dummy" / "plugin_dummy.so").write_text("linux plugin")
+        pkg = target / "plugins" / "plugin_dummy"
+        pkg.mkdir(parents=True)
+        (pkg / "plugin_dummy.so.pkg").write_text("linux plugin")
+        (pkg / "plugin_dummy.dll.pkg").write_text("stale published twin")
+        (pkg / "unshipped.dll.pkg").write_text("stale ghost")
+
+        with unittest.mock.patch.object(dm, "platform_module_suffix", return_value=".so"):
+            result = dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual((pkg / "plugin_dummy.dll.pkg").read_text(), "plugin")
+        self.assertEqual(
+            result["pruned"], ["plugins/plugin_dummy/unshipped.dll.pkg"]
+        )
+        self.assertFalse((pkg / "unshipped.dll.pkg").exists())
+
     def test_unpackaged_deploy_prunes_stale_pkg_twins(self) -> None:
         source, target, game = self._setup()
         foreign = ".dll" if dm.platform_module_suffix() != ".dll" else ".so"
@@ -594,6 +643,53 @@ class LinkSafetyTest(unittest.TestCase):
 
         self.assertEqual((outside / "plugin_dummy.dll").read_text(), "outside plugin")
         self.assertFalse((target / "modinfo.lua").exists())
+
+
+class CliTargetLinkTest(unittest.TestCase):
+    def _setup(self) -> tuple[Path, Path, Path]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        source = make_tree(root / "Mod")
+        outside = root / "outside"
+        (outside / "plugins").mkdir(parents=True)
+        (outside / "modinfo.lua").write_text("keep")
+        (outside / "plugins" / "keep.txt").write_text("keep")
+        return source, outside, root / "linked_target"
+
+    def test_cli_target_junction_is_rejected_and_outside_untouched(self) -> None:
+        source, outside, linked_target = self._setup()
+        self.assertTrue(make_dir_link(linked_target, outside))
+        self.addCleanup(remove_dir_link, linked_target)
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = dm.main(
+                ["--source", str(source), "--target", str(linked_target), "--no-shell"]
+            )
+
+        self.assertEqual(code, 1)
+        self.assertEqual(snapshot(outside), {"modinfo.lua": "keep", "plugins/keep.txt": "keep"})
+
+    def test_resolve_target_keeps_linked_workshop_item(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            steamapps = root / "steamapps"
+            game = steamapps / "common" / "Don't Starve Together"
+            (game / "bin64").mkdir(parents=True)
+            outside = root / "outside_workshop"
+            outside.mkdir()
+            item = steamapps / "workshop" / "content" / dm.APP_ID / dm.WORKSHOP_ITEM
+            self.assertTrue(make_dir_link(item, outside))
+            self.addCleanup(remove_dir_link, item)
+
+            target, reason = dm.resolve_target(None, game, "DontStarveLuaJit2")
+            self.assertEqual(target, item)
+            self.assertEqual(reason, "workshop item")
+            with self.assertRaises(RuntimeError):
+                dm.deploy(make_tree(root / "Mod"), target, shell=False)
+            self.assertEqual(list(outside.iterdir()), [])
 
 
 class SkipRuleTest(unittest.TestCase):

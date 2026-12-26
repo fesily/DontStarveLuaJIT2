@@ -11,9 +11,9 @@
 #  endif
 #  include <Windows.h>
 #else
+#  include <cerrno>
 #  include <dlfcn.h>
 #  include <fcntl.h>
-#  include <limits.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #  if defined(__linux__)
@@ -30,6 +30,11 @@ std::string win32_error_text(unsigned long code) {
     return ec.message();
 }
 
+struct LoadedBackendHandle {
+    void* backend = nullptr;
+    void* jolt = nullptr;
+};
+
 #if defined(_WIN32)
 struct LibraryGuard {
     HMODULE handle = nullptr;
@@ -38,6 +43,10 @@ struct LibraryGuard {
     LibraryGuard& operator=(const LibraryGuard&) = delete;
     ~LibraryGuard() {
         if (handle) FreeLibrary(handle);
+    }
+    void Reset(HMODULE value) {
+        if (handle) FreeLibrary(handle);
+        handle = value;
     }
     HMODULE Release() {
         HMODULE value = handle;
@@ -53,6 +62,10 @@ struct LibraryGuard {
     LibraryGuard& operator=(const LibraryGuard&) = delete;
     ~LibraryGuard() {
         if (handle) dlclose(handle);
+    }
+    void Reset(void* value) {
+        if (handle) dlclose(handle);
+        handle = value;
     }
     void* Release() {
         void* value = handle;
@@ -238,6 +251,8 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
     }
     const std::filesystem::path plugin_dir =
             path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
+    // POSIX co-located Jolt dependency (gained on Linux only; null elsewhere).
+    LibraryGuard jolt_guard(nullptr);
 
 #if defined(_WIN32)
     // Pin the plugin directory and the verified module files open across
@@ -344,29 +359,68 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
     const std::string backend_name = path.filename().native();
     UniqueFd backend_fd{::openat(dir_fd.fd, backend_name.c_str(),
                                  O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
-    struct stat backend_st{};
-    if (backend_fd.fd < 0 || ::fstat(backend_fd.fd, &backend_st) != 0 ||
-        !S_ISREG(backend_st.st_mode)) {
-        error = "cannot open backend file: " + ds::util::path_to_utf8(path);
+    if (backend_fd.fd < 0) {
+        const int open_errno = errno;
+        error = (open_errno == ELOOP ? "refusing symbolic link backend: "
+                                     : "cannot open backend file: ") +
+                ds::util::path_to_utf8(path);
         return false;
     }
-    void* raw_handle = dlopen(path.native().c_str(), RTLD_NOW | RTLD_LOCAL);
+    struct stat backend_st{};
+    if (::fstat(backend_fd.fd, &backend_st) != 0) {
+        error = "cannot inspect backend file: " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    if (!S_ISREG(backend_st.st_mode)) {
+        error = "refusing non-regular backend file: " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    // Pin the co-located Jolt dependency (when shipped) through the same
+    // directory descriptor before any dlopen: a symlinked or non-regular
+    // libJolt is rejected outright and never resolved by pathname.
+    UniqueFd jolt_fd{::openat(dir_fd.fd, kJoltFileName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    if (jolt_fd.fd < 0) {
+        const int open_errno = errno;
+        if (open_errno != ENOENT) {
+            error = (open_errno == ELOOP
+                             ? "refusing symbolic link or non-regular libJolt: "
+                             : "cannot open co-located dependency: ") +
+                    ds::util::path_to_utf8(plugin_dir / std::filesystem::path(kJoltFileName));
+            return false;
+        }
+    } else {
+        struct stat jolt_st{};
+        if (::fstat(jolt_fd.fd, &jolt_st) != 0 || !S_ISREG(jolt_st.st_mode)) {
+            error = "refusing non-regular co-located dependency: " +
+                    ds::util::path_to_utf8(plugin_dir / std::filesystem::path(kJoltFileName));
+            return false;
+        }
+    }
+#  if defined(__linux__)
+    // Load both images through the kernel-pinned descriptors: no pathname
+    // lookup happens between the openat verification and dlopen.
+    if (jolt_fd.fd >= 0) {
+        const std::string jolt_proc = "/proc/self/fd/" + std::to_string(jolt_fd.fd);
+        void* jolt_raw = dlopen(jolt_proc.c_str(), RTLD_NOW | RTLD_GLOBAL);
+        if (!jolt_raw) {
+            const char* last = dlerror();
+            error = last ? last : "dlopen failed for co-located libJolt";
+            return false;
+        }
+        jolt_guard.Reset(jolt_raw);
+    }
+    const std::string backend_proc = "/proc/self/fd/" + std::to_string(backend_fd.fd);
+    void* raw_handle = dlopen(backend_proc.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!raw_handle) {
         const char* last = dlerror();
         error = last ? last : "dlopen failed";
         return false;
     }
     LibraryGuard guard(raw_handle);
-#  if defined(__linux__)
     struct link_map* loaded_map = nullptr;
     if (dlinfo(guard.handle, RTLD_DI_LINKMAP, &loaded_map) != 0 || loaded_map == nullptr ||
         loaded_map->l_name == nullptr || loaded_map->l_name[0] == '\0') {
         error = "cannot resolve loaded backend path for " + ds::util::path_to_utf8(path);
-        return false;
-    }
-    char origin[PATH_MAX] = {};
-    if (dlinfo(guard.handle, RTLD_DI_ORIGIN, origin) != 0 || origin[0] == '\0') {
-        error = "cannot resolve loaded backend directory for " + ds::util::path_to_utf8(path);
         return false;
     }
     struct stat loaded_st{};
@@ -375,12 +429,14 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         error = "loaded backend identity mismatch for " + ds::util::path_to_utf8(path);
         return false;
     }
-    struct stat origin_st{};
-    if (::stat(origin, &origin_st) != 0 || origin_st.st_dev != dir_st.st_dev ||
-        origin_st.st_ino != dir_st.st_ino) {
-        error = "loaded backend directory mismatch for " + ds::util::path_to_utf8(path);
+#  else
+    void* raw_handle = dlopen(path.native().c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!raw_handle) {
+        const char* last = dlerror();
+        error = last ? last : "dlopen failed";
         return false;
     }
+    LibraryGuard guard(raw_handle);
 #  endif
     auto get_api = reinterpret_cast<const DJApi* (*)(uint32_t)>(
             dlsym(guard.handle, "dj_get_api"));
@@ -398,8 +454,26 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         return false;
     }
     if (api_out) *api_out = api;
-    if (handle_out) *handle_out = guard.Release();
+    if (handle_out) {
+        auto* loaded = new LoadedBackendHandle{};
+        loaded->backend = guard.Release();
+        loaded->jolt = jolt_guard.Release();
+        *handle_out = loaded;
+    }
     return true;
+}
+
+void UnloadBackendHandle(void* handle) {
+    if (!handle) return;
+    auto* loaded = static_cast<LoadedBackendHandle*>(handle);
+#if defined(_WIN32)
+    if (loaded->backend) FreeLibrary(static_cast<HMODULE>(loaded->backend));
+    if (loaded->jolt) FreeLibrary(static_cast<HMODULE>(loaded->jolt));
+#else
+    if (loaded->backend) dlclose(loaded->backend);
+    if (loaded->jolt) dlclose(loaded->jolt);
+#endif
+    delete loaded;
 }
 
 bool LoadBackendFile(const char* utf8_path, const DJApi** api_out, void** handle_out,

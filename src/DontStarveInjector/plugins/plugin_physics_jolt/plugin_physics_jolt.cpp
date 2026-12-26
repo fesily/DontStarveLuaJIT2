@@ -12,17 +12,6 @@
 #include <filesystem>
 #include <string>
 
-#if defined(_WIN32)
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <Windows.h>
-#else
-#  include <dlfcn.h>
-#endif
 
 DS_NATIVE_MODULE_DESCRIPTOR_3("physics.jolt", "1.0.0",
                               "PhysicsJoltSdk", DS_PHYSICS_JOLT_SDK_DIGEST,
@@ -44,12 +33,7 @@ void host_log(void *, int level, const char *message) {
 }
 
 void unload_backend(void *handle) {
-    if (!handle) return;
-#if defined(_WIN32)
-    FreeLibrary(static_cast<HMODULE>(handle));
-#else
-    dlclose(handle);
-#endif
+    physics_jolt_plugin::UnloadBackendHandle(handle);
 }
 
 const DJApi *load_backend(std::string &error) {
@@ -100,7 +84,7 @@ NATIVE_MODULE_SHUTDOWN {
         }
     } else {
         // Reentrant shutdown from an active backend callback: its code is
-        // still on the call stack, so never FreeLibrary/dlclose it here.
+        // still on the call stack, so never unload the backend here.
         ds::native_host::log(4, "[physics_jolt] shutdown deferred while backend callback active; keeping backend loaded");
     }
     ds::native_host::clear_host();
