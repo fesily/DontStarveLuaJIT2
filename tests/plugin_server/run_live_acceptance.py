@@ -721,6 +721,9 @@ def run_scenario(
         if expected not in text:
             errors.append(f"missing diagnostic: {expected}")
         errors.extend(verify_jolt_enabled(text, require_all_modules=False))
+        errors.extend(verify_host_shutdown_lifecycle(
+            text, require_jolt_stderr=True,
+        ))
         errors.extend(verify_loaded_modules_absent(text, NETSTAT_LOADED_MODULES))
         errors.extend(verify_service_probe_skipped(text, "DS_LUAJIT_net_client_ping"))
         errors.extend(verify_common_runtime(
@@ -912,10 +915,13 @@ def run_live_09(
         if not maps_text:
             errors.append("proc maps not captured")
         errors.extend(jolt_helper.check_common(text, case))
+        expect_jolt_libs = case == "enabled"
+        errors.extend(verify_host_shutdown_lifecycle(
+            text, require_jolt_stderr=expect_jolt_libs,
+        ))
         errors.extend(verify_vm_replacement(text))
         errors.extend(verify_normal_mod_globals(text))
         errors.extend(verify_private_unsafedata(game_dir, dist))
-        expect_jolt_libs = case == "enabled"
         errors.extend(check_maps(
             maps_text, dist=dist, game_dir=game_dir,
             expect_jolt_file_libs=expect_jolt_libs,
