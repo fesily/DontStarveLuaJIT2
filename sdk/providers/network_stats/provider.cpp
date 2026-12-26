@@ -22,7 +22,6 @@ DS_PROVIDER_MODULE_2("sdk.network_stats", "1.0.0",
 namespace {
 
 constexpr std::uint32_t kPingClampMax = 99999;
-constexpr std::uint32_t kListingOffsetFallback = 0;
 
 bool validate_userid(const char *data, std::uint64_t len, char *out, unsigned int capacity) {
     if (!data || !out || capacity < 2 || len == 0 || len + 1 > capacity || len > 63) return false;
@@ -63,6 +62,26 @@ bool try_read_libcpp_string(const std::uint8_t *s, char *out, unsigned int capac
 }
 
 bool try_read_userid(const std::uint8_t *listing, char *out, unsigned int capacity) {
+#if defined(__linux__) && defined(__x86_64__)
+    // DST Linux uses the libstdc++ C++11 ABI: data pointer, length, then
+    // an inline 16-byte buffer or the heap allocation's capacity.
+    for (const auto off : {0, 8}) {
+        const auto *s = listing + off;
+        const char *data = nullptr;
+        std::uint64_t size = 0;
+        std::memcpy(&data, s, sizeof(data));
+        std::memcpy(&size, s + 8, sizeof(size));
+        if (data == reinterpret_cast<const char *>(s + 16)) {
+            if (size > 15) continue;
+        } else {
+            std::uint64_t cap = 0;
+            std::memcpy(&cap, s + 16, sizeof(cap));
+            if (cap < 16 || cap < size) continue;
+        }
+        if (validate_userid(data, size, out, capacity)) return true;
+    }
+    return false;
+#else
     struct Candidate { std::uint32_t off; bool msvc; };
     static constexpr Candidate kCandidates[] = {{0, true}, {0, false}, {8, true}, {8, false}};
     for (const auto &cand : kCandidates) {
@@ -71,6 +90,7 @@ bool try_read_userid(const std::uint8_t *listing, char *out, unsigned int capaci
             return true;
     }
     return false;
+#endif
 }
 
 class NetworkStatsImpl final : public NetworkStatsSdk::INetworkStats {
