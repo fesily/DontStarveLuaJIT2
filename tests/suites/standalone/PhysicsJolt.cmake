@@ -40,8 +40,17 @@ target_include_directories(test_physics_jolt_bridge PRIVATE
     "${FRIDA_GUM_INCLUDE_DIR}")
 target_compile_definitions(test_physics_jolt_bridge PRIVATE
     NATIVE_SDK_BUILDING_PHYSICSJOLTSDK=1
+    DS_TEST_REAL_DJ_BACKEND="$<TARGET_FILE:dj_backend>"
     DS_TEST_BAD_BACKEND_NO_SYMBOL="$<TARGET_FILE:test_jolt_backend_no_symbol>"
     DS_TEST_BAD_BACKEND_BAD_ABI="$<TARGET_FILE:test_jolt_backend_bad_abi>")
+if(TARGET Jolt)
+    get_target_property(_ds_jolt_bridge_type Jolt TYPE)
+    if(_ds_jolt_bridge_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
+        target_compile_definitions(test_physics_jolt_bridge PRIVATE
+            DS_TEST_REAL_JOLT="$<TARGET_FILE:Jolt>")
+    endif()
+    unset(_ds_jolt_bridge_type)
+endif()
 target_link_libraries(test_physics_jolt_bridge PRIVATE
     dj_backend Frida::Gum ${CMAKE_DL_LIBS})
 add_dependencies(test_physics_jolt_bridge

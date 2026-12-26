@@ -71,8 +71,9 @@ published into the flag.
 
 The pattern lives with the other fixed engine signatures — the `core.vm.execution_error`
 entry in `sdk/dst/DstSdk.win.bro` / `DstSdk.linux.bro` (owner `core.vm`, bound through the
-New Native SDK provider `sdk_core_vm`, resolved through the
-signature providers) — so the resolver never touches the signature table.  The wiring
+New Native SDK provider `sdk_core_vm`, declared by `plugin_core_vm/plugin.json`
+`native.providers` and deployed beside it in `plugins/plugin_core_vm/sdk_core_vm.dll`,
+resolved through the signature providers) — so the resolver never touches the signature table.  The wiring
 runs in `GameLuaContextImpl::HotfixApis`, called once per VM switch right after
 `LoadLuaModule` / `LoadMyLuaApi` / `ReplaceApis`:
 

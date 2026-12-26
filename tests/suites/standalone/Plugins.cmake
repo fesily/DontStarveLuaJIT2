@@ -117,12 +117,50 @@ set(DS_CONFIG_SCHEMA_TARGETS
 
 add_executable(test_plugin_host_graph
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_plugin_host_graph.cpp
-    ${PLUGIN_HOST_SOURCES})
+    ${PLUGIN_HOST_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp)
 target_include_directories(test_plugin_host_graph PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector)
 target_compile_features(test_plugin_host_graph PRIVATE cxx_std_23)
 target_compile_definitions(test_plugin_host_graph PRIVATE DS_PLUGIN_HOST_STATIC)
 ds_add_test(offline_plugins plugin_host_graph COMMAND test_plugin_host_graph)
+
+# Provider discovery is declared by plugin.json native.providers and resolved
+# from the owning plugin's package directory. Runs on Windows and Linux with a
+# mock NativeSdkStarter (no native SDK runtime linked).
+if(DS_NATIVE_SDK_HOST_ENABLED AND TARGET ds_native_sdk_product)
+    add_executable(test_plugin_host_providers
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_plugin_host_providers.cpp
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp)
+    target_include_directories(test_plugin_host_providers PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector
+        ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core
+        ${PROJECT_SOURCE_DIR}/3rd/lua51original/src
+        ${CMAKE_BINARY_DIR}/3rd/lua51original
+        ${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include
+        ${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime
+        ${CMAKE_SOURCE_DIR}/3rd/native-sdk/framework/include)
+    target_compile_features(test_plugin_host_providers PRIVATE cxx_std_23)
+    target_compile_definitions(test_plugin_host_providers PRIVATE
+        DS_PLUGIN_HOST_STATIC
+        DS_NATIVE_SDK_HOST_ENABLED=1)
+    target_link_libraries(test_plugin_host_providers PRIVATE
+        ds_test_doctest nlohmann_json::nlohmann_json native_sdk_framework)
+    if (TARGET native_sdk_runtime)
+        target_link_libraries(test_plugin_host_providers PRIVATE native_sdk_runtime)
+    endif()
+    if (TARGET liblua_static)
+        target_link_libraries(test_plugin_host_providers PRIVATE liblua_static)
+        add_dependencies(test_plugin_host_providers liblua_static)
+    else()
+        message(FATAL_ERROR "liblua_static required for test_plugin_host_providers")
+    endif()
+    ds_add_test(offline_plugins plugin_host_providers COMMAND test_plugin_host_providers)
+endif()
 
 add_executable(test_config_schema
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_config_schema.cpp
@@ -340,6 +378,7 @@ add_executable(test_signature_provider_registration
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/ConfigSchema.cpp)
 target_include_directories(test_signature_provider_registration PRIVATE
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector)
@@ -363,6 +402,7 @@ add_executable(test_external_plugin_modinfo
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/test_external_plugin_modinfo.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPackages.cpp
+    ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp
     ${CMAKE_SOURCE_DIR}/src/DontStarveInjector/config/ConfigSchema.cpp)
 target_include_directories(test_external_plugin_modinfo PRIVATE
@@ -371,6 +411,7 @@ target_include_directories(test_external_plugin_modinfo PRIVATE
     ${CMAKE_BINARY_DIR}/3rd/lua51original)
 target_compile_features(test_external_plugin_modinfo PRIVATE cxx_std_23)
 target_compile_definitions(test_external_plugin_modinfo PRIVATE DS_PLUGIN_HOST_STATIC)
+target_link_libraries(test_external_plugin_modinfo PRIVATE nlohmann_json::nlohmann_json)
 if (MSVC)
     # The test writes a UTF-8 modinfo.lua from a non-ASCII literal (zh = "客户端延迟").
     # Without /utf-8 MSVC stores the literal as cp936, whose trail bytes include

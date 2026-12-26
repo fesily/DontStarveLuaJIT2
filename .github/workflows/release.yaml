@@ -546,6 +546,9 @@ jobs:
           mkdir -p symbols dist
           shopt -s nullglob
           {
+            # Everything outside deps/ - Injector, plugins/plugin_* entries,
+            # co-located sdk_*.dll providers and plugin-private deps such as
+            # plugins/plugin_physics_jolt/dj_backend.dll (and Jolt.dll).
             find Mod -type f -name '*.dll' -not -path 'Mod/deps/*'
             # deps/ is third-party vcpkg; only the stock lua51 VM family gets symbols
             # here (its PDB is committed next to the dll).

@@ -2,6 +2,7 @@
   "id": "network.rpc",
   "native": {
     "entry": "plugin_network_rpc",
+    "providers": ["sdk_network_rpc"],
     "enabled_by": "NetworkOpt",
     "provides": [
       { "id": "network.rpc.set_next_info", "expose_to_lua": true },

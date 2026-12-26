@@ -17,4 +17,12 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
 bool LoadBackendFile(const char* utf8_path, const DJApi** api_out, void** handle_out,
                      std::string& error);
 
+/* Load the private Jolt backend co-located beside the plugin module
+ * (plugins/plugin_physics_jolt/). Never searches deps/ or PATH. On Windows,
+ * dj_backend.dll and (when present) Jolt.dll are materialized from their
+ * ".pkg" twins with symlink/reparse-point rejection before LoadLibrary. */
+bool LoadBackendBesidePluginModule(const std::filesystem::path& plugin_module_path,
+                                   const DJApi** api_out, void** handle_out,
+                                   std::string& error);
+
 } // namespace physics_jolt_plugin

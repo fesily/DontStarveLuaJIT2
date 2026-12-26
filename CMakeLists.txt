@@ -490,9 +490,10 @@ find_package(nlohmann_json CONFIG REQUIRED)
 add_subdirectory("src/FunctionRelocation")
 
 # Linux x86_64 and Windows x64 MSVC Jolt 5.7 adapter (Bullet 2.82
-# compatibility bridge). Built as deps/libdj_backend.so or deps/dj_backend.dll;
-# loaded at runtime by plugin_physics_jolt, never linked by the Injector or any
-# other plugin.
+# compatibility bridge). Built as libdj_backend.so / dj_backend.dll and
+# co-located with plugin_physics_jolt in plugins/plugin_physics_jolt/; loaded
+# at runtime from there by plugin_physics_jolt, never linked by the Injector
+# or any other plugin.
 if((UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         OR (WIN32 AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
     if(NOT DS_JOLT_SOURCE_DIR)
@@ -501,26 +502,9 @@ if((UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)
     endif()
     add_subdirectory("3rd/jolt_adapter" "${CMAKE_BINARY_DIR}/3rd/jolt_adapter")
     if(NOT WIN32)
-        set_target_properties(dj_backend PROPERTIES INSTALL_RPATH "$ORIGIN")
-    endif()
-    install(TARGETS dj_backend
-        LIBRARY DESTINATION deps
-        RUNTIME DESTINATION deps
-        COMPONENT plugins)
-    if(TARGET Jolt)
-        # Install a separate Jolt runtime only when a shared/module Jolt
-        # target is configured; a static Jolt is linked into dj_backend.
-        get_target_property(_ds_jolt_type Jolt TYPE)
-        if(_ds_jolt_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
-            if(NOT WIN32)
-                set_target_properties(Jolt PROPERTIES INSTALL_RPATH "$ORIGIN")
-            endif()
-            install(TARGETS Jolt
-                LIBRARY DESTINATION deps
-                RUNTIME DESTINATION deps
-                COMPONENT plugins)
-        endif()
-        unset(_ds_jolt_type)
+        set_target_properties(dj_backend PROPERTIES
+            INSTALL_RPATH "$ORIGIN"
+            BUILD_RPATH "$ORIGIN")
     endif()
 endif()
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
@@ -626,22 +610,116 @@ add_subdirectory("src/SignatureProvider")
 
 add_subdirectory("src/DontStarveInjector")
 
-# Independent SDK provider modules are discovered from <mod root>/sdk by the
-# NativeModuleHost runtime; stage them beside the built Injector/plugins tree.
-foreach(_ds_provider_tgt IN LISTS DS_SDK_PROVIDER_TARGETS)
-    if(TARGET ${_ds_provider_tgt})
+# Independent SDK provider modules are co-located beside their owning business
+# plugin in plugins/<plugin_name>/ (declared through plugin.json
+# native.providers). A provider whose owning plugin is not built on this
+# platform stays buildable on demand for offline tests but never enters ALL or
+# the installed package; there is no Mod/sdk directory.
+set(_ds_sdk_provider_owners
+    sdk_core_vm           plugin_core_vm
+    sdk_fps_render         plugin_fps_render
+    sdk_network_rpc        plugin_network_rpc
+    sdk_network_sim        plugin_network_sim
+    sdk_network_stats      plugin_network_stats
+    sdk_network_tick       plugin_network_tick
+    sdk_sim_lagcomp        plugin_sim_lagcomp
+    sdk_physics_jolt       plugin_physics_jolt)
+list(LENGTH _ds_sdk_provider_owners _ds_provider_owner_count)
+math(EXPR _ds_provider_pair_last "${_ds_provider_owner_count} - 2")
+foreach(_ds_pair_index RANGE 0 ${_ds_provider_pair_last} 2)
+    math(EXPR _ds_pair_next "${_ds_pair_index} + 1")
+    list(GET _ds_sdk_provider_owners ${_ds_pair_index} _ds_provider_tgt)
+    list(GET _ds_sdk_provider_owners ${_ds_pair_next} _ds_owner_plugin)
+    if(NOT TARGET ${_ds_provider_tgt})
+        continue()
+    endif()
+    if(TARGET ${_ds_owner_plugin})
+        set(_ds_provider_out_dir "$<TARGET_FILE_DIR:Injector>/plugins/${_ds_owner_plugin}")
         set_target_properties(${_ds_provider_tgt} PROPERTIES
-            LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/sdk"
-            RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:Injector>/sdk"
-            INSTALL_RPATH "$ORIGIN/..:$ORIGIN/../deps"
-            BUILD_RPATH "$ORIGIN/..:$ORIGIN/../deps")
+            RUNTIME_OUTPUT_DIRECTORY "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_DEBUG "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_provider_out_dir}"
+            INSTALL_RPATH "$ORIGIN/../..:$ORIGIN/../../deps:$ORIGIN"
+            BUILD_RPATH "$ORIGIN/../..:$ORIGIN/../../deps:$ORIGIN")
+        add_dependencies(${_ds_owner_plugin} ${_ds_provider_tgt})
         install(TARGETS ${_ds_provider_tgt}
-            LIBRARY DESTINATION sdk
-            RUNTIME DESTINATION sdk
+            LIBRARY DESTINATION plugins/${_ds_owner_plugin}
+            RUNTIME DESTINATION plugins/${_ds_owner_plugin}
             COMPONENT plugins)
+    else()
+        set_target_properties(${_ds_provider_tgt} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
 endforeach()
+unset(_ds_provider_pair_last)
+unset(_ds_pair_index)
+unset(_ds_pair_next)
 unset(_ds_provider_tgt)
+unset(_ds_owner_plugin)
+unset(_ds_provider_out_dir)
+unset(_ds_sdk_provider_owners)
+unset(_ds_provider_owner_count)
+
+# dj_backend and shared Jolt are private to plugin_physics_jolt: co-located
+# in plugins/plugin_physics_jolt/ (never deps/). A static Jolt is linked into
+# dj_backend and produces no separate runtime.
+if(TARGET plugin_physics_jolt AND TARGET dj_backend)
+    set(_ds_jolt_plugin_out_dir "$<TARGET_FILE_DIR:Injector>/plugins/plugin_physics_jolt")
+    set_target_properties(dj_backend PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}")
+    add_dependencies(plugin_physics_jolt dj_backend)
+    install(TARGETS dj_backend
+        LIBRARY DESTINATION plugins/plugin_physics_jolt
+        RUNTIME DESTINATION plugins/plugin_physics_jolt
+        COMPONENT plugins)
+    if(TARGET Jolt)
+        get_target_property(_ds_jolt_type Jolt TYPE)
+        if(_ds_jolt_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
+            set_target_properties(Jolt PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}")
+            if(NOT WIN32)
+                set_target_properties(Jolt PROPERTIES
+                    INSTALL_RPATH "$ORIGIN"
+                    BUILD_RPATH "$ORIGIN")
+            endif()
+            install(TARGETS Jolt
+                LIBRARY DESTINATION plugins/plugin_physics_jolt
+                RUNTIME DESTINATION plugins/plugin_physics_jolt
+                COMPONENT plugins)
+        endif()
+        unset(_ds_jolt_type)
+    endif()
+    unset(_ds_jolt_plugin_out_dir)
+endif()
 
 # core.vm assets:
 #   Mod/deps/              → lua51* VMs + third-party shared runtimes

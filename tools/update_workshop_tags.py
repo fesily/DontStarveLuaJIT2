@@ -111,7 +111,7 @@ EXCLUDE_NAME_PATTERNS = ("*.pdb", "*.lib", "*.exp", "*.ilk", "*.so", "*.so.*", "
                          # dev-only copy of the LuaJIT DLL used to dodge file locks
                          # (GAME_LUA_MODULE_NAME=lua51DS_fresh.dll, docs/engine-execerror-slots.md)
                          "*_fresh.dll")
-EXCLUDE_PATH_PREFIXES = ("bin64/osx", "bin64/linux", "plugins/update_pending")
+EXCLUDE_PATH_PREFIXES = ("bin64/osx", "bin64/linux", "plugins/update_pending", "sdk")
 
 # Source-side leftovers of the packaged layout: never upload a materialize temp, and never
 # re-package a ".pkg" that sits next to its canonical file (that pair is a staging leftover;

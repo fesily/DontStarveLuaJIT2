@@ -288,6 +288,91 @@ class ShellRuntimeTest(unittest.TestCase):
         self.assertNotIn("Winmm.pdb", result["runtime"])
 
 
+class LegacyLayoutPruneTest(unittest.TestCase):
+    def _setup(self) -> tuple[Path, Path, Path]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        source = make_tree(root / "Mod")
+        game = root / "steamapps" / "common" / "Don't Starve Together"
+        (game / "bin64").mkdir(parents=True)
+        return source, root / "target", game
+
+    def test_legacy_sdk_deps_and_plugin_dir_stale_files_are_pruned(self) -> None:
+        source, target, game = self._setup()
+        legacy_sdk = target / "sdk"
+        legacy_sdk.mkdir(parents=True)
+        (legacy_sdk / "sdk_old.dll").write_text("old provider")
+        deps = target / "deps"
+        deps.mkdir(parents=True)
+        for name in (
+            "dj_backend.dll",
+            "dj_backend.dll.pkg",
+            "libdj_backend.so",
+            "Jolt.dll",
+            "Jolt.dll.pkg",
+            "libJolt.so",
+        ):
+            (deps / name).write_text("legacy")
+        (deps / "keep.txt").write_text("unrelated")
+        pkg = target / "plugins" / "plugin_dummy"
+        pkg.mkdir(parents=True)
+        for name in ("sdk_old.dll", "sdk_old.dll.pkg", "dj_backend.dll", "Jolt.dll"):
+            (pkg / name).write_text("stale")
+        (pkg / "plugin_dummy.dll").write_text("old entry")
+
+        result = dm.deploy(source, target, game_dir=game)
+        pruned = set(result["pruned"])
+        expected = {
+            "sdk",
+            "deps/dj_backend.dll",
+            "deps/dj_backend.dll.pkg",
+            "deps/libdj_backend.so",
+            "deps/Jolt.dll",
+            "deps/Jolt.dll.pkg",
+            "deps/libJolt.so",
+            "plugins/plugin_dummy/sdk_old.dll",
+            "plugins/plugin_dummy/sdk_old.dll.pkg",
+            "plugins/plugin_dummy/dj_backend.dll",
+            "plugins/plugin_dummy/Jolt.dll",
+        }
+        self.assertTrue(expected.issubset(pruned), sorted(pruned))
+        self.assertFalse(legacy_sdk.exists())
+        for name in expected:
+            if name == "sdk":
+                continue
+            self.assertFalse((target / name).exists(), name)
+        self.assertEqual((deps / "keep.txt").read_text(), "unrelated")
+        self.assertEqual((pkg / "plugin_dummy.dll").read_text(), "plugin")
+
+    def test_private_dep_shipped_by_source_is_kept(self) -> None:
+        source, target, game = self._setup()
+        (source / "deps").mkdir(parents=True, exist_ok=True)
+        (source / "deps" / "Jolt.dll").write_text("new jolt")
+        (target / "deps").mkdir(parents=True)
+        (target / "deps" / "Jolt.dll").write_text("old jolt")
+        (target / "deps" / "Jolt.dll.pkg").write_text("old twin")
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertNotIn("deps/Jolt.dll", result["pruned"])
+        self.assertNotIn("deps/Jolt.dll.pkg", result["pruned"])
+        self.assertEqual((target / "deps" / "Jolt.dll").read_text(), "new jolt")
+
+    def test_packaged_plugin_twin_is_not_pruned_as_stale(self) -> None:
+        source, target, game = self._setup()
+        pkg = target / "plugins" / "plugin_dummy"
+        pkg.mkdir(parents=True)
+        (pkg / "plugin_dummy.dll.pkg").write_text("old twin")
+        (pkg / "sdk_removed.dll").write_text("stale provider")
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertTrue(result["packaged"])
+        self.assertEqual(result["pruned"], ["plugins/plugin_dummy/sdk_removed.dll"])
+        self.assertTrue((pkg / "plugin_dummy.dll").is_file())
+        self.assertEqual((pkg / "plugin_dummy.dll.pkg").read_text(), "plugin")
+        self.assertFalse((pkg / "sdk_removed.dll").exists())
+
+
 class SkipRuleTest(unittest.TestCase):
     def test_runtime_and_link_artifacts_skipped(self) -> None:
         for rel in (

@@ -1,10 +1,12 @@
 # DST Jolt 适配层（Linux Native SDK 端口）
 
 项目自己的 Bullet 2.82 → Jolt 5.7.0 桥接代码，不是 Jolt 源码副本。默认构建生成
-`libdj_backend.so`，不依赖 Bullet、游戏或测试目录；C ABI 位于
+`libdj_backend.so`（Windows 为 `dj_backend.dll`），不依赖 Bullet、游戏或测试目录；C ABI 位于
 [`include/backend_api.h`](include/backend_api.h)，宿主在
 [`integration/backend_api.cpp`](integration/backend_api.cpp)，Jolt 实现在
-[`src/jolt_backend.cpp`](src/jolt_backend.cpp)。
+[`src/jolt_backend.cpp`](src/jolt_backend.cpp)。构建产物与共享 Jolt（若配置为共享/模块库）
+随 `plugin_physics_jolt` 一起部署在 `plugins/plugin_physics_jolt/`，由插件只从自身目录加载
+（Windows 支持 `.pkg` 孪生安全物化），不进入 `deps/`。
 
 来源：`origin/bullet` `295d2abdad0ee1d2d491ade9ad38a284fdf3bda8` 的
 `3rd/jolt_adapter/`（选择可移植的 C ABI / Jolt 后端 / 补丁子集；Bullet 源覆盖宿主头

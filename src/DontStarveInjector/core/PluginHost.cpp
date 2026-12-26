@@ -6,6 +6,7 @@
 #  include "NativeModuleHost.hpp"
 #  include "PackagedModule.hpp"
 #  include "PluginPath.hpp"
+#  include "PluginServiceManifest.hpp"
 #  include "util/PathText.hpp"
 #  include <fstream>
 #  include <iterator>
@@ -39,6 +40,29 @@ bool matching_name(const ds::sig::EntryView &entry, const ds::sig::ProviderV1 &p
     }
     return false;
 }
+
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#if defined(_WIN32)
+constexpr const char *kProviderExtensions[] = {".dll"};
+#elif defined(__APPLE__)
+constexpr const char *kProviderExtensions[] = {".dylib", ".so"};
+#else
+constexpr const char *kProviderExtensions[] = {".so"};
+#endif
+
+// Absent entries come back from ExternalPackFs as not_found / component_missing /
+// root_open_failed; everything else is a security/containment rejection.
+bool provider_probe_missing(const std::string &reason) {
+    return reason == "not_found" || reason == "component_missing" ||
+           reason == "root_open_failed";
+}
+
+std::filesystem::path provider_file_key(const std::filesystem::path &path) {
+    std::error_code ec;
+    const auto resolved = std::filesystem::weakly_canonical(path, ec);
+    return ec ? path.lexically_normal() : resolved;
+}
+#endif
 
 } // namespace
 
@@ -198,6 +222,12 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
         std::set<std::string> roots;
         std::map<std::string, native_sdk::host::ModulePolicy> policies;
         std::vector<std::filesystem::path> files;
+        std::set<std::filesystem::path> seen_files;
+        const auto add_file = [&](const std::filesystem::path &path) {
+            if (seen_files.insert(provider_file_key(path)).second) {
+                files.push_back(path);
+            }
+        };
         for (auto &[id, entry] : entries_) {
             const auto &spec = entry.spec;
             if (!spec.info.native || spec.module.empty()) continue;
@@ -215,7 +245,7 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
                 module.replace_extension();
             }
             (void)ds::packaged::exists_or_materialize(module);
-            files.push_back(module);
+            add_file(module);
             roots.insert(id);
             native_sdk::host::ModulePolicy policy;
             policy.enabled = true;
@@ -223,19 +253,85 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
             policy.requires_services = manifest.requires_services;
             policy.sdk_exports_require_start = true;
             policies.emplace(id, std::move(policy));
-        }
-        // Independent SDK providers live in <mod root>/sdk next to the plugin
-        // tree; the same ModuleRuntime discovers and links them on demand.
-        for (const auto &dir : default_plugin_search_dirs()) {
-            const auto sdk_dir = mod_root_from_plugins_dir(dir) / "sdk";
-            std::error_code ec;
-            for (std::filesystem::directory_iterator it(sdk_dir, ec), end;
-                 !ec && it != end; it.increment(ec)) {
-                std::error_code file_ec;
-                if (!it->is_regular_file(file_ec)) continue;
-                const auto ext = ds::util::path_to_utf8(it->path().extension());
-                if (ext == ".so" || ext == ".dll" || ext == ".dylib")
-                    files.push_back(it->path());
+
+            // Providers are co-located beside their owning plugin (or in an
+            // external plugin's mod root). Nothing is scanned from a legacy
+            // Mod/sdk directory; every file must be declared and must resolve
+            // inside package_dir without following a symlink or reparse point.
+            const std::filesystem::path package_dir =
+                !spec.root.empty() ? spec.root : module.parent_path();
+            const std::string entry_stem = ds::util::path_to_utf8(module.stem());
+            for (const auto &provider_name : manifest.providers) {
+                const auto reject_provider = [&](const std::string &reason) {
+                    std::fprintf(stderr,
+                                 "[native-sdk] plugin %s: declared provider '%s' rejected (%s)\n",
+                                 id.c_str(), provider_name.c_str(), reason.c_str());
+                };
+                if (!provider_module_name_is_safe(provider_name)) {
+                    reject_provider("invalid_name");
+                    continue;
+                }
+                if (provider_name == entry_stem) {
+                    reject_provider("entry_module");
+                    continue;
+                }
+                bool collected = false;
+                bool rejected = false;
+                for (const char *ext : kProviderExtensions) {
+                    const std::string canonical_name = provider_name + ext;
+                    const std::string twin_name =
+                        canonical_name + ds::packaged::kPackageSuffix;
+                    std::string twin_reason;
+                    if (external_pack_file_is_regular(package_dir, twin_name, &twin_reason,
+                                                      &spec.root_id)) {
+                        std::string canonical_reason;
+                        const bool canonical_regular = external_pack_file_is_regular(
+                            package_dir, canonical_name, &canonical_reason, &spec.root_id);
+                        if (!canonical_regular &&
+                            !provider_probe_missing(canonical_reason)) {
+                            reject_provider(canonical_reason);
+                            rejected = true;
+                            break;
+                        }
+                        const auto canonical_path =
+                            package_dir / util::path_from_utf8(canonical_name);
+                        (void)ds::packaged::exists_or_materialize(canonical_path);
+                        std::string verify_reason;
+                        if (!external_pack_file_is_regular(package_dir, canonical_name,
+                                                           &verify_reason, &spec.root_id)) {
+                            reject_provider(verify_reason.empty() ? "materialize_failed"
+                                                                  : verify_reason);
+                            rejected = true;
+                            break;
+                        }
+                        add_file(canonical_path);
+                        collected = true;
+                        break;
+                    }
+                    if (!provider_probe_missing(twin_reason)) {
+                        reject_provider(twin_reason);
+                        rejected = true;
+                        break;
+                    }
+                    std::string canonical_reason;
+                    if (external_pack_file_is_regular(package_dir, canonical_name,
+                                                      &canonical_reason, &spec.root_id)) {
+                        add_file(package_dir / util::path_from_utf8(canonical_name));
+                        collected = true;
+                        break;
+                    }
+                    if (!provider_probe_missing(canonical_reason)) {
+                        reject_provider(canonical_reason);
+                        rejected = true;
+                        break;
+                    }
+                }
+                if (!collected && !rejected) {
+                    std::fprintf(stderr,
+                                 "[native-sdk] plugin %s: declared provider '%s' missing in %s\n",
+                                 id.c_str(), provider_name.c_str(),
+                                 ds::util::path_to_utf8(package_dir).c_str());
+                }
             }
         }
         set_native_sdk_policies(std::move(policies));

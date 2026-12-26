@@ -39,12 +39,6 @@ physics_jolt_plugin::Engine &engine_instance() {
 }
 void *g_backend_handle = nullptr;
 
-#if defined(_WIN32)
-constexpr const char *kBackendFileName = "dj_backend.dll";
-#else
-constexpr const char *kBackendFileName = "libdj_backend.so";
-#endif
-
 void host_log(void *, int level, const char *message) {
     ds::native_host::log(level, message);
 }
@@ -81,33 +75,16 @@ void unload_backend(void *handle) {
 }
 
 const DJApi *load_backend(std::string &error) {
-    std::string tried;
+    // Private dependency: always beside plugin_physics_jolt.{dll,so}, never in
+    // deps/ and never resolved through PATH or the loader search path.
     const DJApi *api = nullptr;
     void *handle = nullptr;
-    std::string first_error;
-    const std::filesystem::path plugin_path = plugin_module_dir();
-    if (!plugin_path.empty()) {
-        // <mod>/plugins/plugin_physics_jolt/plugin_physics_jolt.{dll,so}
-        // -> <mod>/deps/dj_backend.dll (or libdj_backend.so)
-        const std::filesystem::path mod_root =
-                plugin_path.parent_path().parent_path().parent_path();
-        const std::filesystem::path candidate =
-                mod_root / "deps" / std::filesystem::path(kBackendFileName);
-        tried = ds::util::path_to_utf8(candidate);
-        if (physics_jolt_plugin::LoadBackendFile(candidate, &api, &handle, error)) {
-            g_backend_handle = handle;
-            return api;
-        }
-        first_error = error;
+    if (!physics_jolt_plugin::LoadBackendBesidePluginModule(plugin_module_dir(), &api,
+                                                            &handle, error)) {
+        return nullptr;
     }
-    if (physics_jolt_plugin::LoadBackendFile(kBackendFileName, &api, &handle, error)) {
-        g_backend_handle = handle;
-        return api;
-    }
-    if (!tried.empty()) {
-        error = "cannot load " + tried + " (" + first_error + "); fallback: " + error;
-    }
-    return nullptr;
+    g_backend_handle = handle;
+    return api;
 }
 
 } // namespace

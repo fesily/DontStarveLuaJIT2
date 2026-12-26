@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -2414,6 +2415,125 @@ void test_failure_boundaries() {
     }
 }
 
+void close_backend_handle(void *handle) {
+    if (!handle) return;
+#if defined(_WIN32)
+    FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    dlclose(handle);
+#endif
+}
+
+bool copy_test_file(const std::filesystem::path &from, const std::filesystem::path &to) {
+    std::error_code ec;
+    std::filesystem::create_directories(to.parent_path(), ec);
+    std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        std::fprintf(stderr, "copy %s -> %s failed: %s\n", from.string().c_str(),
+                     to.string().c_str(), ec.message().c_str());
+        return false;
+    }
+    return true;
+}
+
+// plugin_physics_jolt resolves dj_backend only from its own plugin directory
+// (never deps/ or PATH), fails cleanly when missing, and materializes the
+// Windows ".pkg" twin pair (dj_backend.dll + Jolt.dll) safely.
+void test_plugin_directory_backend_resolution() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::temp_directory_path() / "ds_physics_jolt_resolution";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+#if defined(_WIN32)
+    constexpr const char *module_name = "plugin_physics_jolt.dll";
+#else
+    constexpr const char *module_name = "plugin_physics_jolt.so";
+#endif
+    const fs::path backend_src{DS_TEST_REAL_DJ_BACKEND};
+#if defined(DS_TEST_REAL_JOLT)
+    const fs::path jolt_src{DS_TEST_REAL_JOLT};
+#endif
+
+    // Co-located backend loads from the plugin directory.
+    const fs::path pkg_a = base / "colocated" / "plugins" / "plugin_physics_jolt";
+    CHECK(copy_test_file(backend_src, pkg_a / backend_src.filename()));
+#if defined(DS_TEST_REAL_JOLT)
+    CHECK(copy_test_file(jolt_src, pkg_a / jolt_src.filename()));
+#endif
+    {
+        const DJApi *api = nullptr;
+        void *handle = nullptr;
+        std::string error;
+        CHECK(physics_jolt_plugin::LoadBackendBesidePluginModule(pkg_a / module_name, &api,
+                                                                 &handle, error));
+        if (!api || !handle) {
+            std::fprintf(stderr, "co-located backend failed: %s\n", error.c_str());
+        }
+        CHECK(api != nullptr);
+        CHECK(handle != nullptr);
+        close_backend_handle(handle);
+    }
+
+    // Missing backend fails cleanly with null outputs and a diagnostic.
+    {
+        const fs::path pkg_missing = base / "missing" / "plugins" / "plugin_physics_jolt";
+        const DJApi *api = reinterpret_cast<const DJApi *>(0x1);
+        void *handle = reinterpret_cast<void *>(0x1);
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendBesidePluginModule(
+            pkg_missing / module_name, &api, &handle, error));
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(!error.empty());
+    }
+
+    // A legacy deps/ backend is never found when the plugin directory is empty.
+    {
+        const fs::path root = base / "deps-fallback";
+        const fs::path pkg = root / "plugins" / "plugin_physics_jolt";
+        const fs::path deps = root / "deps";
+        fs::create_directories(pkg, ec);
+        fs::create_directories(deps, ec);
+        CHECK(copy_test_file(backend_src, deps / backend_src.filename()));
+#if defined(DS_TEST_REAL_JOLT)
+        CHECK(copy_test_file(jolt_src, deps / jolt_src.filename()));
+#endif
+        const DJApi *api = nullptr;
+        void *handle = nullptr;
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendBesidePluginModule(pkg / module_name, &api,
+                                                                  &handle, error));
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(!error.empty());
+    }
+
+#if defined(_WIN32)
+    // Windows packaged layout: canonical files are materialized from ".pkg"
+    // twins before LoadLibrary, then loaded from the plugin directory.
+    {
+        const fs::path pkg = base / "packaged" / "plugins" / "plugin_physics_jolt";
+        fs::create_directories(pkg, ec);
+        CHECK(copy_test_file(backend_src, pkg / (backend_src.filename().string() + ".pkg")));
+#if defined(DS_TEST_REAL_JOLT)
+        CHECK(copy_test_file(jolt_src, pkg / (jolt_src.filename().string() + ".pkg")));
+#endif
+        CHECK(!fs::exists(pkg / backend_src.filename()));
+        const DJApi *api = nullptr;
+        void *handle = nullptr;
+        std::string error;
+        CHECK(physics_jolt_plugin::LoadBackendBesidePluginModule(pkg / module_name, &api,
+                                                                 &handle, error));
+        CHECK(api != nullptr);
+        CHECK(handle != nullptr);
+        CHECK(fs::exists(pkg / backend_src.filename()));
+        close_backend_handle(handle);
+    }
+#endif
+
+    fs::remove_all(base, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2431,6 +2551,7 @@ int main() {
     test_boats_terrain_and_semantics();
     test_fallback_cleanup_and_reuse();
     test_failure_boundaries();
+    test_plugin_directory_backend_resolution();
     if (g_failures == 0) {
         std::printf("physics_jolt bridge + engine tests passed\n");
         return 0;

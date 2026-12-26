@@ -12,6 +12,8 @@
 
 内置 Native 包部署到 Injector 旁的 `plugins/plugin_<stem>/`，外部 Native 包直接部署到已启用的 DST Mod 根目录。两者均包含 `plugin.json`、`modinfo.lua`、当前平台的动态库和声明的可选 Lua 入口。`native.entry` 使用动态库文件名的 stem。Native 启动前读取客户端当前账户的 modindex 或专服的 modoverrides.lua，外部插件配置与安装器配置隔离。双入口包的 `native.enabled_by` 指向 `modinfo.lua` 中一个布尔选项。Lua 入口读取业务选项，自行决定何时使用功能。
 
+独立 SDK 提供方模块在 `plugin.json` 的 `native.providers` 中声明，并和所属业务插件部署在同一包目录内（内置插件为 `plugins/plugin_<stem>/`，例如 `plugins/plugin_core_vm/sdk_core_vm.dll`；外部插件为 Mod 根目录）。提供方名是不带扩展名的单一路径组件，不允许路径分隔符、`..`、扩展名或等于 `native.entry`，同一数组不得重复。宿主只解析已启用插件声明的提供方，严格校验文件位于包目录内且不是符号链接/重解析点，Windows 下支持从 `.pkg` 孪生文件安全物化。旧版 `Mod/sdk` 目录不再存在，也不会被扫描或作为回退。`dj_backend`/`Jolt` 等插件私有依赖同样放在 `plugins/plugin_physics_jolt/`；`deps/` 只放共享依赖（`lua51*`、frida-gum、第三方共享运行库、Windows 契约桩等）。
+
 构建产物和手工部署是包的交付途径。安装包和 Steam Workshop 仍可使用 `.pkg` 形式分发 Windows 动态库。旧的插件安装、更新目录、版本固定及降级功能已经删除。
 
 ## Native 服务与签名

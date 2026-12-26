@@ -341,6 +341,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp"
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp"
+        "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp")
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_include_directories(${target} PRIVATE
@@ -352,6 +354,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         "${DS_TEST_AUX_OUT}"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
         "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core"
+        "${PROJECT_SOURCE_DIR}/3rd/lua51original/src"
+        "${CMAKE_BINARY_DIR}/3rd/lua51original"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime"
         "${CMAKE_SOURCE_DIR}/3rd/native-sdk/framework/include"
@@ -362,7 +366,8 @@ function(ds_native_sdk_test_target target generated_dst_dir)
         NATIVE_SDK_BUILDING_INJECTORHOST=1)
     target_link_libraries(${target} PRIVATE
         native_sdk_framework native_sdk_runtime native_sdk_elf native_sdk_gum_imports
-        Frida::Gum ${CMAKE_DL_LIBS})
+        Frida::Gum liblua_static nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    add_dependencies(${target} liblua_static)
     add_dependencies(${target}
         DstSDK ds_injector_host_contract ds_native_sdk_test_contracts
         ds_native_sdk_game_fixture ds_native_sdk_base_consumer ds_native_sdk_base_consumer_alt
@@ -389,6 +394,8 @@ add_executable(test_native_sdk_provider
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginHost.cpp"
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginServices.cpp"
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/GameInjectorLuaRegistry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/ExternalPackFs.cpp"
+    "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginModinfo.cpp"
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core/PluginPath.cpp")
 target_compile_features(test_native_sdk_provider PRIVATE cxx_std_23)
 target_compile_definitions(test_native_sdk_provider PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1
@@ -398,8 +405,12 @@ target_include_directories(test_native_sdk_provider PRIVATE
     "${DS_INJECTOR_HOST_OUTPUT}"
     "${CMAKE_SOURCE_DIR}/sdk"
     ${DS_SDK_PROVIDER_CONTRACT_DIRS}
+    "${DS_TEST_EXT_OUT}"
+    "${DS_TEST_AUX_OUT}"
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector"
     "${CMAKE_SOURCE_DIR}/src/DontStarveInjector/core"
+    "${PROJECT_SOURCE_DIR}/3rd/lua51original/src"
+    "${CMAKE_BINARY_DIR}/3rd/lua51original"
     "${CMAKE_SOURCE_DIR}/3rd/native-sdk/common/include"
     "${CMAKE_SOURCE_DIR}/3rd/native-sdk/runtime"
     "${CMAKE_SOURCE_DIR}/3rd/native-sdk/framework/include"
@@ -408,10 +419,13 @@ target_include_directories(test_native_sdk_provider PRIVATE
     "${PROJECT_SOURCE_DIR}/3rd/frida-gum/linux64/include")
 target_link_libraries(test_native_sdk_provider PRIVATE
     native_sdk_framework native_sdk_runtime native_sdk_elf native_sdk_gum_imports
-    Frida::Gum ${CMAKE_DL_LIBS})
+    Frida::Gum liblua_static nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+add_dependencies(test_native_sdk_provider liblua_static)
 add_dependencies(test_native_sdk_provider
     DstSDK ds_injector_host_contract ds_sdk_provider_contracts
+    ds_native_sdk_test_contracts
     ds_native_sdk_sim_consumer ds_sdk_contract_SimLagCompSdk
+    ds_native_sdk_ext_provider ds_native_sdk_ext_consumer ds_native_sdk_ext_aux_consumer
     ds_native_sdk_game_fixture sdk_sim_lagcomp plugin_dummy)
 
 set(_ds_native_sdk_test_args
@@ -459,7 +473,10 @@ ds_add_test(offline_plugins native_sdk_production_provider
         "$<TARGET_FILE:ds_native_sdk_game_fixture>"
         "$<TARGET_FILE:sdk_sim_lagcomp>"
         "$<TARGET_FILE:ds_native_sdk_sim_consumer>"
-        "$<TARGET_FILE:plugin_dummy>")
+        "$<TARGET_FILE:plugin_dummy>"
+        "$<TARGET_FILE:ds_native_sdk_ext_provider>"
+        "$<TARGET_FILE:ds_native_sdk_ext_consumer>"
+        "$<TARGET_FILE:ds_native_sdk_ext_aux_consumer>")
 set_tests_properties(native_sdk_production_provider PROPERTIES LABELS "plugin")
 
 # Compile-only contract verification for Windows-only plugin sources on Linux:

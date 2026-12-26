@@ -9,6 +9,7 @@
 #    define NOMINMAX
 #  endif
 #  include <Windows.h>
+#  include "core/PackagedModule.hpp"
 #else
 #  include <dlfcn.h>
 #endif
@@ -54,7 +55,90 @@ struct LibraryGuard {
 };
 #endif
 
+#if defined(_WIN32)
+constexpr const char *kBackendFileName = "dj_backend.dll";
+#else
+constexpr const char *kBackendFileName = "libdj_backend.so";
+#endif
+
+#if defined(_WIN32)
+bool path_is_reparse_point(const std::filesystem::path& path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+// Materialize a plugin-private module (dj_backend.dll, Jolt.dll) from its
+// ".dll.pkg" twin before LoadLibrary. Any symlink/reparse point on the plugin
+// directory, canonical file or twin is rejected: materialization never writes
+// through a link.
+bool prepare_private_module(const std::filesystem::path& plugin_dir,
+                            const std::filesystem::path& name, bool required,
+                            std::string& error) {
+    const auto canonical = plugin_dir / name;
+    const auto twin = ds::packaged::packaged_path(canonical);
+    if (path_is_reparse_point(plugin_dir)) {
+        error = "plugin directory is a symbolic link or reparse point: " +
+                ds::util::path_to_utf8(plugin_dir);
+        return false;
+    }
+    if (path_is_reparse_point(canonical)) {
+        error = "refusing symbolic link/reparse point backend: " +
+                ds::util::path_to_utf8(canonical);
+        return false;
+    }
+    if (path_is_reparse_point(twin)) {
+        error = "refusing symbolic link/reparse point package twin: " +
+                ds::util::path_to_utf8(twin);
+        return false;
+    }
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(twin, ec)) {
+        (void)ds::packaged::exists_or_materialize(canonical);
+        std::error_code check_ec;
+        if (!std::filesystem::is_regular_file(canonical, check_ec) ||
+            path_is_reparse_point(canonical)) {
+            error = "cannot materialize " + ds::util::path_to_utf8(canonical) +
+                    " from its .pkg twin";
+            return false;
+        }
+        return true;
+    }
+    if (std::filesystem::is_regular_file(canonical, ec)) {
+        return true;
+    }
+    if (required) {
+        error = "missing " + ds::util::path_to_utf8(canonical);
+        return false;
+    }
+    return true;
+}
+#endif
+
 } // namespace
+
+bool LoadBackendBesidePluginModule(const std::filesystem::path& plugin_module_path,
+                                   const DJApi** api_out, void** handle_out,
+                                   std::string& error) {
+    if (api_out) *api_out = nullptr;
+    if (handle_out) *handle_out = nullptr;
+    if (plugin_module_path.empty()) {
+        error = "cannot determine plugin directory";
+        return false;
+    }
+    const std::filesystem::path plugin_dir = plugin_module_path.parent_path();
+    const std::filesystem::path candidate = plugin_dir / std::filesystem::path(kBackendFileName);
+#if defined(_WIN32)
+    if (!prepare_private_module(plugin_dir, std::filesystem::path(kBackendFileName), true,
+                                error)) {
+        return false;
+    }
+    if (!prepare_private_module(plugin_dir, std::filesystem::path("Jolt.dll"), false, error)) {
+        return false;
+    }
+#endif
+    return LoadBackendFile(candidate, api_out, handle_out, error);
+}
 
 bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
                      void** handle_out, std::string& error) {

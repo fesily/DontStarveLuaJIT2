@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Real DST dedicated-server E2E for the Linux Jolt physics plugin.
 
-Needs an installed prefix with libInjector.so, plugins/, sdk/ and deps/
-(libdj_backend.so + libJolt.so), e.g.:
+Needs an installed prefix with libInjector.so, plugins/ and deps/; the Jolt
+backend, shared Jolt and sdk_physics_jolt provider are co-located in
+plugins/plugin_physics_jolt/, e.g.:
 
   cmake --install builds/ninja-multi-vcpkg --config RelWithDebInfo \
       --prefix /tmp/dst-jolt-linux-install
@@ -167,10 +168,10 @@ def run_scenario(install: Path, scenario: str) -> int:
     if not (install / "libInjector.so").is_file():
         print(f"[jolt-e2e] FAIL: install prefix lacks libInjector.so: {install}", file=sys.stderr)
         return 1
-    backend = install / "deps" / "libdj_backend.so"
-    libjolt = install / "deps" / "libJolt.so"
-    provider = install / "sdk" / "sdk_physics_jolt.so"
     plugin_dir = install / "plugins" / "plugin_physics_jolt"
+    backend = plugin_dir / "libdj_backend.so"
+    libjolt = plugin_dir / "libJolt.so"
+    provider = plugin_dir / "sdk_physics_jolt.so"
     hidden_paths: list[tuple[Path, Path]] = []
 
     def hide(path: Path, label: str) -> bool:

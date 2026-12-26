@@ -190,6 +190,14 @@ def _copy_if_changed(src: Path, dst: Path) -> bool:
 # must not resurrect a previous build's copy of it.
 PLUGIN_DIR_REMOVABLE_SUFFIXES = {".lua", ".pkg"}
 
+# Old layouts: providers lived in <mod>/sdk and the Jolt backend lived in
+# deps/. Co-located providers/private deps are the only shipped layout now.
+LEGACY_PRIVATE_DEP_PREFIXES = ("dj_backend", "libdj_backend", "jolt", "libjolt")
+
+
+def _is_legacy_private_dep(name: str) -> bool:
+    return name.lower().startswith(LEGACY_PRIVATE_DEP_PREFIXES)
+
 
 def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
     """Entries under plugins/ the source no longer ships.
@@ -214,6 +222,78 @@ def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
             stale.append(entry)
         elif entry.is_file() and entry.suffix in PLUGIN_DIR_REMOVABLE_SUFFIXES:
             stale.append(entry)
+    return stale
+
+
+def _allowed_plugin_files(source_pkg: Path, module_suffix: str) -> set[Path]:
+    """Package-relative files a deploy may leave inside one plugins/<pkg> dir."""
+    allowed: set[Path] = set()
+    if not source_pkg.is_dir():
+        return allowed
+    for path in source_pkg.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(source_pkg)
+        allowed.add(rel)
+        name = rel.name
+        if _is_twin(name, module_suffix):
+            allowed.add(rel.with_name(name[: -len(".pkg")]))
+        elif name.endswith(module_suffix):
+            allowed.add(rel.with_name(name + ".pkg"))
+    return allowed
+
+
+def _stale_package_files(source: Path, target: Path, module_suffix: str) -> list[Path]:
+    """Files inside plugins/<pkg>/ that source no longer ships (removed provider,
+    removed private dependency, removed .pkg twin or materialized dll)."""
+    src_plugins = source / "plugins"
+    dst_plugins = target / "plugins"
+    if not src_plugins.is_dir() or not dst_plugins.is_dir():
+        return []
+    stale: list[Path] = []
+    for pkg in sorted(dst_plugins.iterdir()):
+        if not pkg.is_dir() or pkg.name.rfind("plugin_", 0) != 0:
+            continue
+        src_pkg = src_plugins / pkg.name
+        if not src_pkg.is_dir():
+            continue  # whole package directory is pruned by _stale_plugin_entries
+        allowed = _allowed_plugin_files(src_pkg, module_suffix)
+        for dirpath, dirnames, filenames in os.walk(pkg):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = Path(dirpath, name)
+                if path.relative_to(pkg) not in allowed:
+                    stale.append(path)
+    return stale
+
+
+def _source_ships_dep(source_deps: Path, name: str, module_suffix: str) -> bool:
+    if (source_deps / name).exists():
+        return True
+    if name.endswith(".pkg") and _is_twin(name, module_suffix):
+        return (source_deps / name[: -len(".pkg")]).exists()
+    if name.endswith(module_suffix):
+        return (source_deps / (name + ".pkg")).exists()
+    return False
+
+
+def _stale_legacy_layout(source: Path, target: Path, module_suffix: str) -> list[Path]:
+    """Legacy Mod/sdk, legacy deps/<private dep>, and stale plugin-dir files."""
+    stale: list[Path] = []
+    legacy_sdk = target / "sdk"
+    if legacy_sdk.is_dir() and not (source / "sdk").exists():
+        stale.append(legacy_sdk)
+    target_deps = target / "deps"
+    source_deps = source / "deps"
+    if target_deps.is_dir():
+        for entry in sorted(target_deps.iterdir()):
+            if (
+                entry.is_file()
+                and _is_legacy_private_dep(entry.name)
+                and not _source_ships_dep(source_deps, entry.name, module_suffix)
+            ):
+                stale.append(entry)
+    stale.extend(_stale_package_files(source, target, module_suffix))
     return stale
 
 
@@ -262,7 +342,13 @@ def deploy(
             errors.append("%s: %s" % (twin_rel.as_posix(), exc.strerror or exc))
 
     pruned: list[str] = []
-    for stale in _stale_plugin_entries(source, target):
+    stale_entries = _stale_plugin_entries(source, target)
+    stale_entries.extend(_stale_legacy_layout(source, target, module_suffix))
+    stale_entries = sorted(
+        {p.resolve(): p for p in stale_entries}.values(),
+        key=lambda p: p.relative_to(target).as_posix(),
+    )
+    for stale in stale_entries:
         rel = stale.relative_to(target).as_posix()
         pruned.append(rel)
         if dry_run:

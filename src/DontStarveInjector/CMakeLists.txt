@@ -615,6 +615,11 @@ if (WIN32)
         ".*[/\\\\\\\\]Winmm[.]dll$"
         ".*[/\\\\\\\\]plugin_[^/\\\\\\\\]*[.]dll$"
         ".*[/\\\\\\\\]lua51[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]sdk_[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Dd][Jj]_[Bb]ackend[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Ll]ib[Dd][Jj]_[Bb]ackend[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Jj]olt[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Ll]ib[Jj]olt[^/\\\\\\\\]*[.]dll$"
         ".*[/\\\\\\\\]steam_api64[.]dll$"
         ".*[/\\\\\\\\]steam_api[.]dll$"
         ".*[/\\\\\\\\]vulkan-1[.]dll$"
@@ -646,6 +651,11 @@ else()
         ".*/libInjector[.]so.*"
         ".*/plugin_.*[.]so.*"
         ".*/liblua51.*[.]so.*"
+        ".*/sdk_.*[.]so.*"
+        ".*/[Ll]ib[Dd][Jj]_[Bb]ackend.*[.]so.*"
+        ".*/dj_backend.*[.]so.*"
+        ".*/[Ll]ib[Jj]olt.*[.]so.*"
+        ".*/Jolt.*[.]so.*"
     )
 endif()
 # Embed list into install(CODE) as separate quoted items (no "\\;" join).
@@ -736,7 +746,7 @@ install(CODE "
     list(REMOVE_DUPLICATES _ds_resolved)
     foreach(_ds_dep IN LISTS _ds_resolved)
         get_filename_component(_ds_name \"\${_ds_dep}\" NAME)
-        if(_ds_name MATCHES \"^(Injector|libInjector|plugin_.*|lua51.*|Winmm)([.](dll|so|dylib)).*\")
+        if(_ds_name MATCHES \"^(Injector|libInjector|plugin_.*|lua51.*|Winmm|sdk_.*|dj_backend|libdj_backend|Jolt|libJolt)([.](dll|so|dylib)).*\")
             continue()
         endif()
         file(INSTALL \"\${_ds_dep}\" DESTINATION \"\${_ds_out}\" FOLLOW_SYMLINK_CHAIN)
@@ -803,7 +813,7 @@ endforeach()
 list(REMOVE_DUPLICATES _resolved)
 foreach(_dep IN LISTS _resolved)
   get_filename_component(_name "${_dep}" NAME)
-  if(_name MATCHES "^(Injector|Winmm|plugin_.*|lua51.*)\\.dll$")
+  if(_name MATCHES "^(Injector|Winmm|plugin_.*|lua51.*|sdk_.*|dj_backend|libdj_backend|Jolt|libJolt)\\.dll$")
     continue()
   endif()
   execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_dep}" "${DS_OUT}/${_name}")

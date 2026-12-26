@@ -161,6 +161,48 @@ TEST_CASE("test_packaged_module/tree_is_packaged_and_prune") {
     REQUIRE_FALSE(fs::exists(dropped));
 }
 
+TEST_CASE("test_packaged_module/prune_stale_packaged_modules_in_plugin_packages") {
+    const auto plugins = temp_dir("ds_pkg_packages");
+    TempDirGuard guard{plugins};
+    const auto entry = [] (const fs::path &pkg, const char *stem) {
+        return pkg / platform_module_name(stem);
+    };
+    // Packaged tree marker: a shipped twin for the live entry.
+    write_file(ds::packaged::packaged_path(entry(plugins / "plugin_live", "plugin_live")),
+               "ENTRY");
+    write_file(entry(plugins / "plugin_live", "plugin_live"), "ENTRY");
+    // Co-located provider with its twin survives.
+    write_file(ds::packaged::packaged_path(entry(plugins / "plugin_live", "sdk_live")), "PROV");
+    write_file(entry(plugins / "plugin_live", "sdk_live"), "PROV");
+    // Removed provider: materialized derivative left behind without a twin.
+    write_file(entry(plugins / "plugin_live", "sdk_removed"), "STALE");
+    // Private dependency with its twin survives.
+    write_file(ds::packaged::packaged_path(entry(plugins / "plugin_jolt", "dj_backend")),
+               "BACKEND");
+    write_file(entry(plugins / "plugin_jolt", "dj_backend"), "BACKEND");
+    // Removed private dependency: canonical without a twin.
+    write_file(entry(plugins / "plugin_jolt", "Jolt"), "STALE-JOLT");
+    // Non-module payload is never touched.
+    write_file(plugins / "plugin_live" / "modinfo.lua", "x");
+
+    REQUIRE_EQ(ds::packaged::prune_stale_packaged_modules(plugins), 2u);
+    REQUIRE(fs::exists(entry(plugins / "plugin_live", "plugin_live")));
+    REQUIRE(fs::exists(entry(plugins / "plugin_live", "sdk_live")));
+    REQUIRE(fs::exists(entry(plugins / "plugin_jolt", "dj_backend")));
+    REQUIRE(fs::exists(plugins / "plugin_live" / "modinfo.lua"));
+    REQUIRE_FALSE(fs::exists(entry(plugins / "plugin_live", "sdk_removed")));
+    REQUIRE_FALSE(fs::exists(entry(plugins / "plugin_jolt", "Jolt")));
+
+    // A dev tree (no twins anywhere) is never pruned.
+    const auto dev = temp_dir("ds_pkg_packages_dev");
+    TempDirGuard dev_guard{dev};
+    write_file(entry(dev / "plugin_live", "plugin_live"), "DEV");
+    write_file(entry(dev / "plugin_live", "sdk_provider"), "DEV");
+    REQUIRE_EQ(ds::packaged::prune_stale_packaged_modules(dev), 0u);
+    REQUIRE(fs::exists(entry(dev / "plugin_live", "plugin_live")));
+    REQUIRE(fs::exists(entry(dev / "plugin_live", "sdk_provider")));
+}
+
 // A real, complete image (this test binary: PE on Windows, ELF elsewhere) so "torn
 // copy" checks exercise the platform's validator.
 static fs::path self_image() {

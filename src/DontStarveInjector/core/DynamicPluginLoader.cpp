@@ -201,37 +201,7 @@ std::string skip_reason(const std::filesystem::path &path, const char *reason) {
 // item no longer ships (their "<module>.pkg" is gone). Only inside a packaged tree: a
 // source tree has no ".pkg" twins, so a developer's build is never deleted.
 void prune_stale_packaged_modules(const std::filesystem::path &plugins_root) {
-    if (!ds::packaged::tree_is_packaged(plugins_root)) {
-        return;
-    }
-    std::error_code ec;
-#if defined(__APPLE__)
-    const char *module_exts[] = {plugin_module_extension(), ".so"};
-#else
-    const char *module_exts[] = {plugin_module_extension()};
-#endif
-    for (std::filesystem::directory_iterator it(plugins_root, ec), end; it != end;
-         it.increment(ec)) {
-        if (ec) {
-            break;
-        }
-        std::error_code dir_ec;
-        if (!it->is_directory(dir_ec)) {
-            continue;
-        }
-        if (util::path_to_utf8(it->path().filename()).rfind("plugin_", 0) != 0) {
-            continue;
-        }
-        for (const char *ext : module_exts) {
-            auto candidate = it->path();
-            candidate += ext;
-            std::error_code probe_ec;
-            if (!std::filesystem::is_regular_file(candidate, probe_ec)) {
-                continue;
-            }
-            (void)ds::packaged::prune_unpackaged_module(plugins_root, candidate);
-        }
-    }
+    (void)ds::packaged::prune_stale_packaged_modules(plugins_root);
 }
 
 

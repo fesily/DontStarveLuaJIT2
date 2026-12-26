@@ -1,6 +1,7 @@
 // Business fixture that includes only the generated SimLagCompSdk provider
-// header. The provider .so is discovered by PluginHost/NativeModuleHost from
-// the <mod>/sdk directory and linked on demand; this module never dlopens it.
+// header. The provider .so is co-located with the plugin package and declared
+// through plugin.json native.providers; PluginHost/NativeModuleHost links it
+// on demand and this module never dlopens it.
 #include "SimLagCompSdk.hpp"
 #include "DstSdk.hpp"
 #include "NativeModule.hpp"

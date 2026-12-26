@@ -2,6 +2,7 @@
   "id": "physics.jolt",
   "native": {
     "entry": "plugin_physics_jolt",
+    "providers": ["sdk_physics_jolt"],
     "enabled_by": "EnablePhysicsJolt"
   }
 }

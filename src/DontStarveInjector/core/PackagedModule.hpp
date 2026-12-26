@@ -488,4 +488,56 @@ inline bool prune_unpackaged_module(const std::filesystem::path &tree,
     return true;
 }
 
+// Drop every materialized canonical shared library inside
+// `<plugins_root>/plugin_*/` whose `.pkg` twin no longer exists. Covers plugin
+// entries, co-located SDK providers and plugin-private dependencies such as
+// dj_backend/Jolt. Only inside a packaged tree: a source tree has no ".pkg"
+// twins and a developer's build is never deleted.
+inline std::size_t prune_stale_packaged_modules(const std::filesystem::path &plugins_root) {
+    if (!tree_is_packaged(plugins_root)) {
+        return 0;
+    }
+    std::error_code ec;
+#if defined(_WIN32)
+    constexpr const char *module_exts[] = {".dll"};
+#elif defined(__APPLE__)
+    constexpr const char *module_exts[] = {".dylib", ".so"};
+#else
+    constexpr const char *module_exts[] = {".so"};
+#endif
+    std::size_t dropped = 0;
+    for (std::filesystem::directory_iterator it(plugins_root, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code dir_ec;
+        if (!it->is_directory(dir_ec)) {
+            continue;
+        }
+        const auto dir_name = util::path_to_utf8(it->path().filename());
+        if (dir_name.rfind("plugin_", 0) != 0) {
+            continue;
+        }
+        for (std::filesystem::directory_iterator child(it->path(), dir_ec), child_end;
+             !dir_ec && child != child_end; child.increment(dir_ec)) {
+            std::error_code probe_ec;
+            if (!child->is_regular_file(probe_ec)) {
+                continue;
+            }
+            const auto name = util::path_to_utf8(child->path().filename());
+            bool is_module = false;
+            for (const char *ext : module_exts) {
+                const std::string suffix{ext};
+                if (name.size() > suffix.size() &&
+                    name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                    is_module = true;
+                    break;
+                }
+            }
+            if (is_module && prune_unpackaged_module(plugins_root, child->path())) {
+                ++dropped;
+            }
+        }
+    }
+    return dropped;
+}
+
 } // namespace ds::packaged
