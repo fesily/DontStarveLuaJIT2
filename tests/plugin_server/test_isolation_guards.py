@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -32,6 +33,7 @@ import preflight_isolation_check as gate  # noqa: E402
 import protected_snapshot as snapshot_tool  # noqa: E402
 import run_live_acceptance  # noqa: E402
 import run_plugin_services_live as services  # noqa: E402
+import sim_pause_checks  # noqa: E402
 
 BUILD_CLIENT_EXE = "bin64/dontstarve_steam_x64"
 BUILD_SERVER_EXE = "bin64/dontstarve_dedicated_server_nullrenderer_x64"
@@ -506,6 +508,81 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
         isolation.require_private_game(new_sb / "game")
         isolation.require_private_state(new_sb / "state")
         isolation.require_private_evidence(new_sb / "evidence")
+
+
+class PauseDiagnosticsTagTest(unittest.TestCase):
+    class FakeLogs:
+        def __init__(self) -> None:
+            self.text = ""
+            self.polls = 0
+            self.pending: list[str] = []
+
+        def poll_files(self) -> None:
+            if self.pending:
+                self.polls += 1
+                if self.polls >= 2:
+                    self.text += self.pending.pop(0)
+
+        def joined(self) -> str:
+            return self.text
+
+    class FakeServer:
+        def __init__(self, outputs: list[str]) -> None:
+            self.logs = PauseDiagnosticsTagTest.FakeLogs()
+            self.outputs = list(outputs)
+            self.sent: list[str] = []
+            self.alive_flag = True
+
+        def alive(self) -> bool:
+            return self.alive_flag
+
+        def send_lua(self, code: str) -> None:
+            self.sent.append(code)
+            self.logs.text += 'RemoteCommandInput: "' + code.replace("\n", " ") + '"\n'
+            match = re.search(r'local tag="([^"]+)"', code)
+            tag = match.group(1) if match else "none"
+            fields = self.outputs.pop(0)
+            self.logs.pending.append(
+                f"[dst] [00:00:01]: [lg_probe] TOKEN LG_PAUSE_DIAG tag={tag} "
+                f"{fields}\t\n"
+            )
+            self.logs.polls = 0
+
+    def test_unique_tag_ignores_console_echo_and_previous_output(self) -> None:
+        full_false = (
+            "has_debug_pause=true debug_paused=false has_set_server_paused=true "
+            "has_is_server_paused=true has_get_server_paused=false server_paused=false "
+            "is_server=true is_client=false is_admin=false is_dedicated=true is_hosting=true"
+        )
+        full_true = full_false.replace("debug_paused=false", "debug_paused=true")
+        server = self.FakeServer([full_false, full_true])
+        first = sim_pause_checks.collect_pause_diagnostics(server, timeout=2.0)
+        second = sim_pause_checks.collect_pause_diagnostics(server, timeout=2.0)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        assert first is not None and second is not None
+        self.assertNotEqual(first["tag"], second["tag"])
+        self.assertEqual(first["debug_paused"], "false")
+        self.assertEqual(second["debug_paused"], "true")
+        self.assertTrue(second["tag"] in server.sent[1])
+        self.assertNotIn(f"tag={first['tag']} ", server.sent[0])
+
+    def test_resume_helper_sends_both_resume_paths(self) -> None:
+        calls: list[str] = []
+
+        class ResumeServer:
+            logs = PauseDiagnosticsTagTest.FakeLogs()
+
+            def alive(self) -> bool:
+                return True
+
+            def send_lua(self, code: str) -> None:
+                calls.append(code)
+
+        self.assertFalse(sim_pause_checks.resume_pause_safely(ResumeServer(), timeout=0.01))
+        self.assertTrue(calls)
+        self.assertIn("ToggleDebugPause", calls[0])
+        self.assertIn("SetServerPaused(false)", calls[0])
 
 
 class ProtectedSnapshotToolTest(unittest.TestCase):

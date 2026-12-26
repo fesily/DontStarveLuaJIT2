@@ -32,7 +32,10 @@ PAUSE_RE_TEMPLATE = (
 NET_PAUSE_RE_TEMPLATE = (
     r"\[lg_probe\] TOKEN LG_NET_PAUSE value={value} ok=(true|false)(?: err=([^\r\n]*))?"
 )
-DIAG_RE = r"\[lg_probe\] TOKEN LG_PAUSE_DIAG ([^\r\n]*)"
+DIAG_RE_TEMPLATE = (
+    r"(?m)^.*\[lg_probe\] TOKEN LG_PAUSE_DIAG tag={tag} "
+    r"((?:[a-z_]+=(?:true|false))(?:\s+[a-z_]+=(?:true|false))*)[\t ]*$"
+)
 
 _state_seq = 0
 
@@ -152,8 +155,10 @@ def set_net_server_paused(server, paused: bool, timeout: float = 10.0) -> tuple[
 
 def collect_pause_diagnostics(server, timeout: float = 10.0) -> dict | None:
     """Record real dedicated-server pause API capabilities (no pass verdict)."""
+    tag = _next_tag("diag")
     code = (
         'do local sim=rawget(_G,"TheSim"); local net=rawget(_G,"TheNet"); '
+        f'local tag="{tag}"; '
         'local function b(v) return v and "true" or "false" end; '
         'local function avail(obj, name) return obj ~= nil and type(obj[name]) == "function" end; '
         'local dbg_ok, dbg_val = pcall(function() return avail(sim,"IsDebugPaused") and sim:IsDebugPaused() end); '
@@ -171,18 +176,47 @@ def collect_pause_diagnostics(server, timeout: float = 10.0) -> dict | None:
         '"is_dedicated=" .. b(net ~= nil and net.IsDedicated ~= nil and net:IsDedicated()), '
         '"is_hosting=" .. b(net ~= nil and net.GetIsHosting ~= nil and net:GetIsHosting()) '
         '}; '
-        'print("[lg_probe] TOKEN LG_PAUSE_DIAG " .. table.concat(fields, " ")) end'
+        'print("[lg_probe] TOKEN LG_PAUSE_DIAG tag=" .. tag .. " " .. table.concat(fields, " ")) end'
     )
     server.send_lua(code)
-    match = _wait_regex(server, DIAG_RE, timeout)
+    match = _wait_regex(server, DIAG_RE_TEMPLATE.format(tag=re.escape(tag)), timeout)
     if match is None:
         return None
-    fields = {}
+    fields = {"tag": tag}
     for part in match.group(1).split():
         if "=" in part:
             key, value = part.split("=", 1)
             fields[key] = value
     return fields
+
+
+def resume_pause_safely(server, timeout: float = 3.0) -> bool:
+    """Best-effort resume before stop; never raises or masks the primary error."""
+    if not server.alive():
+        return False
+    try:
+        server.send_lua(
+            'do local sim=rawget(_G,"TheSim"); '
+            'if sim and type(sim.IsDebugPaused)=="function" '
+            'and type(sim.ToggleDebugPause)=="function" then '
+            'local ok, paused=pcall(function() return sim:IsDebugPaused() end); '
+            'if ok and paused then pcall(function() sim:ToggleDebugPause() end) end end; '
+            'local net=rawget(_G,"TheNet"); '
+            'if net and type(net.SetServerPaused)=="function" then '
+            'pcall(function() net:SetServerPaused(false) end) end end'
+        )
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = max(0.2, min(1.0, deadline - time.monotonic()))
+            state = query_state(server, "finally", remaining)
+            if state is not None and state["api_ok"] and not state["paused"]:
+                return True
+            if not server.alive():
+                return False
+            time.sleep(0.1)
+    except Exception:
+        return False
+    return False
 
 
 def verify_tick_pause_cycle(

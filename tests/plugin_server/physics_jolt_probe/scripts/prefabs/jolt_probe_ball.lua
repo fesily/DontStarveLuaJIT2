@@ -1,6 +1,8 @@
 -- Non-networked dynamic sphere entity used by the Jolt E2E probe.
-local GLOBAL = GLOBAL
-local COLLISION = GLOBAL.COLLISION
+local COLLISION = rawget(_G, "COLLISION")
+if COLLISION == nil and rawget(_G, "GLOBAL") ~= nil then
+    COLLISION = GLOBAL.COLLISION
+end
 
 local function fn()
     local inst = CreateEntity()

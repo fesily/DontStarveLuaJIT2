@@ -65,6 +65,7 @@ from live_support import (  # noqa: E402
 from sim_pause_checks import (  # noqa: E402
     collect_pause_diagnostics,
     query_state,
+    resume_pause_safely,
     set_net_server_paused,
     verify_tick_pause_cycle,
 )
@@ -636,6 +637,8 @@ def run_scenario(
                             "live_07_missing_libjolt_no_deps_fallback"):
                 server.wait_for("TOKEN SVC_POLL_WORLD", 30.0)
         finally:
+            if scenario == "live_10_sim_pause":
+                resume_pause_safely(server)
             exit_code = server.stop(timeout=30.0)
             server.logs.poll_files()
             safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
@@ -1103,6 +1106,7 @@ def run_pause_diagnostic(
             else:
                 errors.append("diagnostic world never became ready")
         finally:
+            resume_pause_safely(server)
             exit_code = server.stop(timeout=30.0)
             server.logs.poll_files()
             text = server.logs.joined()
