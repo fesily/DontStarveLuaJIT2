@@ -4,6 +4,8 @@
 ds_add_dynamic_plugin(plugin_render_angle
     plugin_render_angle.cpp
     GameOpenGl.cpp)
+ds_sdk_link_contracts(plugin_render_angle DstSDK InjectorHost)
+
 
 target_link_libraries(plugin_render_angle PRIVATE
     spdlog::spdlog)

@@ -37,7 +37,7 @@ local function EnableProfiler(mode)
         end
         old_profiler_pop(...)
     end
-    engine.ProfilerJit = {
+    rawset(engine, "ProfilerJit", {
         start = function(m)
             enabled_profiler = true
             profiler.start(m or mode, "unsafedata/profiler.txt")
@@ -46,7 +46,7 @@ local function EnableProfiler(mode)
             enabled_profiler = false
             profiler.stop()
         end,
-    }
+    })
 end
 
 local function EnableTracy()
@@ -75,15 +75,15 @@ local function ApplyGcPolicy()
         local old_OnSimPaused = rawget(engine, "OnSimPaused")
         local old_OnSimUnpaused = rawget(engine, "OnSimUnpaused")
         if old_OnSimPaused and old_OnSimUnpaused then
-            engine.OnSimPaused = function(...)
+            rawset(engine, "OnSimPaused", function(...)
                 injector.DS_LUAJIT_enable_framegc(false)
                 old_OnSimPaused(...)
-            end
+            end)
 
-            engine.OnSimUnpaused = function(...)
+            rawset(engine, "OnSimUnpaused", function(...)
                 injector.DS_LUAJIT_enable_framegc(true)
                 old_OnSimUnpaused(...)
-            end
+            end)
         end
     end
 end

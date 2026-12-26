@@ -8,24 +8,8 @@ set(DONTSTARVEINJECTOR_PLUGINS_DIR ${DONTSTARVEINJECTOR_ROOT}/plugins)
 set(DS_PROVIDER_SOURCES
         signature_providers.cpp
         ${DONTSTARVEINJECTOR_ROOT}/core/InjectorSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_debug_profiler/ProfilerSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_fps_render/FpsSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_rpc/NetworkRpcSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_sim/NetworkSimSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_stats/NetStatsSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_stats/ClientPingDecode.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_tick/NetworkTickSignatures.cpp
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_render_vbpool/VbpoolSignatures.cpp
 )
-set(DS_PROVIDER_INCLUDE_DIRS
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_debug_profiler
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_fps_render
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_rpc
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_sim
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_stats
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_network_tick
-        ${DONTSTARVEINJECTOR_PLUGINS_DIR}/plugin_render_vbpool
-)
+set(DS_PROVIDER_INCLUDE_DIRS)
 
 set(SOURCES
         main.cpp
@@ -135,6 +119,10 @@ if (TARGET stage_lua51_training)
     add_dependencies(signature_updater stage_lua51_training)
 endif()
 target_include_directories(signature_updater PRIVATE ${DONTSTARVEINJECTOR_ROOT}/plugins/plugin_core_vm/signature_load)
+if (TARGET ds_native_sdk_product)
+    target_link_libraries(signature_updater PRIVATE ds_native_sdk_product native_sdk_runtime)
+    add_dependencies(signature_updater DstSDK)
+endif()
 target_include_directories(signature_updater PRIVATE ${DS_PROVIDER_INCLUDE_DIRS})
 target_include_directories(signature_updater PUBLIC ${FUNCTION_RELOCATION_INCLUDE_DIR})
 
@@ -159,6 +147,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${PROJECT_SOURCE_DIR}/src ${DONTSTARVEINJECTOR_ROOT} ${DONTSTARVEINJECTOR_UTIL_DIR}
         ${DONTSTARVEINJECTOR_ROOT}/plugins/plugin_core_vm/signature_load
         ${DS_PROVIDER_INCLUDE_DIRS})
+    if (TARGET ds_native_sdk_product)
+        target_link_libraries(verify_linux_signatures PRIVATE ds_native_sdk_product native_sdk_runtime)
+        add_dependencies(verify_linux_signatures DstSDK)
+    endif()
     target_compile_definitions(verify_linux_signatures PRIVATE DS_PLUGIN_HOST_STATIC)
     target_link_libraries(verify_linux_signatures PRIVATE ds_signature ds_signature_provider
         function_relocation_static Frida::Gum)

@@ -10,6 +10,7 @@
 // and reading it back with lua_tocfunction(). Wrong guesses are rejected before any real closure
 // is touched.
 #include "game/CfunctionHook.hpp"
+#include "CoreVmSdk.hpp"
 
 #include <spdlog/spdlog.h>
 
@@ -34,10 +35,16 @@ constexpr std::array<lua_CFunction, CfunctionHook::kSlots> kThunks =
 static int probe_marker(lua_State *) { return 0; }
 static int probe_alternate(lua_State *) { return 0; }
 
-uintptr_t read_word(const void *base, size_t offset) {
-    uintptr_t word = 0;
-    std::memcpy(&word, static_cast<const char *>(base) + offset, sizeof(word));
-    return word;
+struct ClosureVerifyContext {
+    LuaApis *api = nullptr;
+    lua_State *L = nullptr;
+};
+
+int verify_closure_readback(void *opaque, const void *value) {
+    auto *context = static_cast<ClosureVerifyContext *>(opaque);
+    if (!context || !context->api || !context->api->_lua_tocfunction || !context->L) return 0;
+    return context->api->_lua_tocfunction(context->L, -1) ==
+           reinterpret_cast<lua_CFunction>(const_cast<void *>(value));
 }
 
 } // namespace
@@ -62,33 +69,19 @@ size_t CfunctionHook::calibrate_implementation_field(LuaApis &api, lua_State *L)
         api._lua_pop(L, 1);
         return 0;
     }
-    // The field is a plain pointer in the object's header area; scan the first words for the
-    // code address we just installed.
-    size_t offset = 0;
-    for (size_t word = 0; word < 8 && offset == 0; word++) {
-        const size_t candidate = word * sizeof(uintptr_t);
-        if (read_word(object, candidate) == reinterpret_cast<uintptr_t>(&probe_marker)) {
-            offset = candidate;
-        }
+    auto *sdk = CoreVmSdk::GetCoreVm();
+    if (!sdk) {
+        api._lua_pop(L, 1);
+        return 0;
     }
-    if (offset != 0) {
-        // Confirm the location: writing through it must be visible to lua_tocfunction().
-        auto *field = reinterpret_cast<lua_CFunction *>(static_cast<char *>(const_cast<void *>(object)) +
-                                                        offset);
-        *field = probe_alternate;
-        const bool visible = api._lua_tocfunction(L, -1) == &probe_alternate;
-        *field = probe_marker;
-        if (!visible) {
-            offset = 0;
-        }
-    }
+    ClosureVerifyContext verify{&api, L};
+    const size_t offset = static_cast<size_t>(sdk->ProbeClosureImplementationField(
+        object,
+        reinterpret_cast<const void *>(&probe_marker),
+        reinterpret_cast<const void *>(&probe_alternate),
+        &verify_closure_readback, &verify));
     api._lua_pop(L, 1);
     return offset;
-}
-
-void CfunctionHook::write_implementation(void *object, size_t offset, lua_CFunction fn) {
-    auto *field = reinterpret_cast<lua_CFunction *>(static_cast<char *>(object) + offset);
-    *field = fn;
 }
 
 bool CfunctionHook::hook(LuaApis &api, lua_State *L, int index, Policy policy, void *userdata) {
@@ -109,6 +102,8 @@ bool CfunctionHook::hook(LuaApis &api, lua_State *L, int index, Policy policy, v
         spdlog::error("[luajit] cannot locate the C closure implementation pointer of this VM");
         return false;
     }
+    auto *sdk = CoreVmSdk::GetCoreVm();
+    if (!sdk) return false;
     for (auto &slot: slots_) {
         if (slot.object != object) {
             continue;
@@ -116,7 +111,9 @@ bool CfunctionHook::hook(LuaApis &api, lua_State *L, int index, Policy policy, v
         // A slot whose closure no longer points at its thunk is stale: closures are freed with
         // their state and the next state's closure can land on the same address (measured), so
         // the object itself, not a remembered lua_State*, decides whether the hook is still live.
-        if (read_word(object, offset) == reinterpret_cast<uintptr_t>(kThunks[(size_t) (&slot - slots_.data())])) {
+        if (sdk->ReadClosureImplementationField(
+                object, static_cast<unsigned long long>(offset)) ==
+            reinterpret_cast<uintptr_t>(kThunks[(size_t) (&slot - slots_.data())])) {
             spdlog::warn("[luajit] C function at {} already has a hook", object);
             return false;
         }
@@ -128,7 +125,9 @@ bool CfunctionHook::hook(LuaApis &api, lua_State *L, int index, Policy policy, v
         }
         Slot &slot = slots_[(size_t) i];
         slot = Slot{L, object, &api, original, policy, userdata};
-        write_implementation(const_cast<void *>(object), offset, kThunks[(size_t) i]);
+        sdk->WriteClosureImplementationField(
+            const_cast<void *>(object), static_cast<unsigned long long>(offset),
+            reinterpret_cast<const void *>(kThunks[(size_t) i]));
         return true;
     }
     spdlog::error("[luajit] C function hook table exhausted ({} hooks)", kSlots);

@@ -20,13 +20,14 @@ TESTS_DIR = Path(__file__).resolve().parents[1]
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from harness import network  # noqa: E402
+from harness import cluster, network  # noqa: E402
 from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
 from harness.game_dir import SERVER_EXE_RELATIVE  # noqa: E402
 from harness.inject_env import _copy_if_different, stage_inject_shell  # noqa: E402
 from harness.logs import LogWatcher  # noqa: E402
 from harness.mods import injected_mod, write_test_params  # noqa: E402
 from harness.skip import SKIP_EXIT, map_exit  # noqa: E402
+from plugin_client import run_client_inject_smoke  # noqa: E402
 
 
 class SkipExitTest(unittest.TestCase):
@@ -158,6 +159,8 @@ class DedicatedExecutorTest(unittest.TestCase):
 
         def launch(command, **kwargs):
             self.assertEqual(Path(command[0]), self.exe)
+            if sys.platform.startswith("linux"):
+                self.assertEqual(kwargs["env"]["HOME"], str(executor.persist_root.resolve()))
             return popen([sys.executable, "-c", next(programs)], **kwargs)
 
         with mock.patch("harness.executor.stage_inject_shell", return_value=True) as stage, \
@@ -220,6 +223,7 @@ class ClientExecutorTest(unittest.TestCase):
                 self.assertEqual((game_dir, mods, extra_env), (game, "stress_test_bot", env))
                 self.assertFalse(configure_injector)
                 self.assertTrue(persist_root.is_dir())
+                self.assertFalse((persist_root / "DoNotStarveTogether" / "client.ini").exists())
                 self.assertTrue(appid.is_file())
                 launch_events.append(name)
                 roots.append(persist_root)
@@ -276,12 +280,20 @@ class ClientExecutorTest(unittest.TestCase):
             server = mock.Mock()
             persist_roots = []
 
+            client_persists = []
+
             def start(game_dir, cluster, persist):
                 self.assertEqual(game_dir, game)
                 self.assertEqual(cluster, "Loopback")
                 self.assertTrue((persist / "DoNotStarveTogether/Loopback/Master/server.ini").is_file())
                 persist_roots.append(persist)
                 return server
+
+            def fail_client(*args, **kwargs):
+                persist = kwargs["persist_root"]
+                self.assertTrue(persist.is_dir())
+                client_persists.append(persist)
+                raise OSError("spawn failed")
 
             def stop(**_):
                 self.assertTrue(persist_roots[0].is_dir())
@@ -293,7 +305,7 @@ class ClientExecutorTest(unittest.TestCase):
             with mock.patch.object(network, "stage_inject_shell", return_value=True), \
                     mock.patch.object(network, "free_udp_port", return_value=11000), \
                     mock.patch.object(network, "start_dedicated", side_effect=start), \
-                    mock.patch.object(network, "start_client", side_effect=OSError("spawn failed")):
+                    mock.patch.object(network, "start_client", side_effect=fail_client):
                 with self.assertRaisesRegex(OSError, "spawn failed"):
                     with network.client_executor(game, loopback=True) as executor:
                         _, port = executor.start_local_server("Loopback")
@@ -305,6 +317,192 @@ class ClientExecutorTest(unittest.TestCase):
             self.assertFalse(bot.exists())
             self.assertFalse(appid.exists())
             self.assertFalse(persist_roots[0].exists())
+            self.assertEqual(len(client_persists), 1)
+            self.assertFalse(client_persists[0].exists())
+
+    def test_client_allocates_isolated_persist_root_and_cleans_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "bin64").mkdir()
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            (game / "bin64" / "steam_appid.txt").write_text("322330", encoding="ascii")
+            captured = {}
+            fake_proc = mock.Mock()
+
+            def launch(name, command, game_dir, extra_env, on_observe, stdin, *,
+                       configure_injector=True):
+                captured["command"] = command
+                persist = Path(command[command.index("-persistent_storage_root") + 1])
+                captured["persist"] = persist
+                self.assertTrue(persist.name.startswith("ds_client_"))
+                self.assertFalse((persist / "DoNotStarveTogether" / "client.ini").exists())
+                return fake_proc
+
+            with mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch", side_effect=launch), \
+                    ExitStack() as cleanup:
+                executor = network.ClientExecutor(game, cleanup)
+                self.assertIs(executor.client(""), fake_proc)
+                self.assertTrue(captured["persist"].is_dir())
+                command = captured["command"]
+                index = command.index("-persistent_storage_root")
+                self.assertEqual(command[index + 1], str(captured["persist"]))
+
+            fake_proc.stop.assert_called_once_with()
+            self.assertFalse(captured["persist"].exists())
+
+    def test_start_client_refuses_missing_persist_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            (game / "bin64").mkdir()
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            with mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch") as launch:
+                for value in (None, "", "   "):
+                    with self.subTest(value=value):
+                        with self.assertRaisesRegex(
+                            ValueError, "requires an explicit isolated persist_root",
+                        ):
+                            network.start_client(game, "", persist_root=value)
+                launch.assert_not_called()
+
+    def test_start_client_refuses_real_user_klei_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            home = tmp / "home"
+            klei_env = tmp / "env_klei"
+            forbidden_roots = (
+                home / "Documents" / "Klei",
+                home / ".klei",
+                home / "Library" / "Application Support" / "Klei",
+                klei_env,
+            )
+            with mock.patch.object(network.Path, "home", return_value=home), \
+                    mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_env)}), \
+                    mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch") as launch:
+                for root in forbidden_roots:
+                    for candidate in (root, root / "DoNotStarveTogether" / "nested"):
+                        with self.subTest(candidate=candidate):
+                            with self.assertRaisesRegex(
+                                ValueError, "refuses real user Klei persistence root",
+                            ):
+                                network.start_client(game, "", persist_root=candidate)
+                launch.assert_not_called()
+
+    def test_client_executor_leaves_real_klei_mod_index_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            klei_root = tmp / "klei"
+            save_dir = klei_root / "123456" / "client_save"
+            save_dir.mkdir(parents=True)
+            index_files = {}
+            for name in ("boot_modindex", "modindex"):
+                path = save_dir / name
+                path.write_bytes(b"cached-index")
+                os.utime(path, (1_600_000_000, 1_600_000_000))
+                index_files[name] = path
+
+            with mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_root)}), \
+                    mock.patch.object(network, "stage_inject_shell", return_value=True):
+                self.assertIn(save_dir, cluster._client_save_dirs())
+                before = {
+                    path: (path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in index_files.values()
+                }
+                with network.client_executor(game, loopback=False) as executor:
+                    self.assertIsNotNone(executor)
+                    self.assertEqual(list(save_dir.glob("*.harness-bak")), [])
+                    for path in index_files.values():
+                        self.assertEqual(path.read_bytes(), b"cached-index")
+                        self.assertEqual(path.stat().st_mtime_ns, before[path][1])
+                    self.assertEqual(list(save_dir.glob("*.harness-bak")), [])
+
+            for path in index_files.values():
+                self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before[path])
+            self.assertEqual(list(save_dir.glob("*.harness-bak")), [])
+
+    def test_start_client_refuses_mixed_case_klei_aliases_on_case_insensitive_platforms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            home = tmp / "home"
+            home.mkdir()
+            klei_env = tmp / "env_klei"
+            cases = (
+                (home / "Documents" / "Klei", home / "DOCUMENTS" / "KLEI" / "DoNotStarveTogether" / "nested"),
+                (home / ".klei", home / ".KLEI" / "DoNotStarveTogether" / "nested"),
+                (home / "Library" / "Application Support" / "Klei",
+                 home / "LIBRARY" / "APPLICATION SUPPORT" / "KLEI" / "nested"),
+                (klei_env, tmp / "ENV_KLEI" / "nested"),
+            )
+            with mock.patch.object(network.Path, "home", return_value=home), \
+                    mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_env)}), \
+                    mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch") as launch:
+                for root, candidate in cases:
+                    for value in (root.parent / root.name.upper(), candidate):
+                        with self.subTest(candidate=value):
+                            with self.assertRaisesRegex(
+                                ValueError, "refuses real user Klei persistence root",
+                            ):
+                                network.start_client(game, "", persist_root=value)
+                launch.assert_not_called()
+
+    def test_start_client_refuses_directory_link_into_real_klei_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            klei_root = tmp / "klei"
+            save_dir = klei_root / "DoNotStarveTogether" / "123456" / "client_save"
+            save_dir.mkdir(parents=True)
+            index_file = save_dir / "boot_modindex"
+            index_file.write_bytes(b"cached-index")
+            outside = tmp / "outside"
+            outside.mkdir()
+            link = outside / "klei_link"
+            try:
+                os.symlink(klei_root, link, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                result = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link), str(klei_root)],
+                    capture_output=True, text=True,
+                )
+                if result.returncode != 0 or not link.exists():
+                    self.skipTest(f"cannot create directory link: {result.stderr.strip()}")
+            try:
+                with mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_root)}), \
+                        mock.patch.object(network, "find_client_exe", return_value=exe), \
+                        mock.patch.object(network, "_launch") as launch:
+                    with self.assertRaisesRegex(
+                        ValueError, "refuses real user Klei persistence root",
+                    ):
+                        network.start_client(game, "", persist_root=link / "nested")
+                    launch.assert_not_called()
+                self.assertEqual(index_file.read_bytes(), b"cached-index")
+            finally:
+                try:
+                    link.unlink()
+                except OSError:
+                    try:
+                        os.rmdir(link)
+                    except OSError:
+                        pass
 
 
 class ShellRefreshTest(unittest.TestCase):
@@ -467,6 +665,32 @@ class LogWatcherTest(unittest.TestCase):
                     proc.stdout.close()
                 proc.kill()
                 proc.wait(timeout=10)
+
+
+class ClientInjectSmokeTest(unittest.TestCase):
+    def test_loopback_skips_mods_enabled_warning(self) -> None:
+        fake_proc = mock.Mock()
+        fake_proc.elapsed_until.return_value = 1.0
+        fake_executor = mock.Mock()
+        fake_executor.start_local_server.return_value = (fake_proc, 11000)
+        fake_executor.client.return_value = fake_proc
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = fake_executor
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(run_client_inject_smoke.network, "client_executor",
+                                  return_value=manager), \
+                mock.patch.object(run_client_inject_smoke.network, "wait_dedicated_ready",
+                                  return_value=True), \
+                mock.patch.object(run_client_inject_smoke, "wait_for_injection",
+                                  return_value=False):
+            self.assertEqual(
+                run_client_inject_smoke.run_smoke(Path(tmp), "p1b", "Loopback", None, None),
+                1,
+            )
+        mods = fake_executor.client.call_args.args[0]
+        extra_env = fake_executor.client.call_args.args[1]
+        self.assertEqual(mods, "plugin_lc_probe;stress_test_bot")
+        self.assertEqual(extra_env["STRESS_SKIP_MOD_WARNING"], "1")
 
 
 if __name__ == "__main__":

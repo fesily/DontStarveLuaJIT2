@@ -52,13 +52,81 @@ static std::string read_file(const fs::path &p) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// Platform-valid module payload: a minimal ELF64 header on POSIX (the completeness
+// check needs a full header) and a non-PE payload on Windows (accepted as-is).
+// Distinct tags produce distinct sizes so a replaced build differs on both platforms.
+static std::string module_payload(const char *tag) {
+#if defined(_WIN32)
+    return std::string{"PAYLOAD-"} + tag;
+#else
+    std::string bytes(64, '\0');
+    bytes[0] = '\x7f';
+    bytes[1] = 'E';
+    bytes[2] = 'L';
+    bytes[3] = 'F';
+    bytes[4] = 2; // ELFCLASS64
+    bytes[5] = 1; // ELFDATA2LSB
+    bytes[6] = 1; // EV_CURRENT
+    bytes += tag;
+    return bytes;
+#endif
+}
+
+// Directory link (junction on Windows: needs no privilege; symlink on POSIX).
+static bool make_dir_link(const fs::path &link, const fs::path &target) {
+#if defined(_WIN32)
+    std::wstring command = L"cmd.exe /c mklink /J \"" + link.wstring() + L"\" \"" +
+                           target.wstring() + L"\"";
+    STARTUPINFOW info{};
+    info.cb = sizeof(info);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &info, &process)) {
+        return false;
+    }
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code == 0 && GetFileAttributesW(link.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+    std::error_code ec;
+    fs::create_directory_symlink(target, link, ec);
+    return !ec;
+#endif
+}
+
+static bool make_file_link(const fs::path &link, const fs::path &target) {
+#if defined(_WIN32)
+    std::error_code ec;
+    fs::create_symlink(target, link, ec);
+    if (!ec) {
+        return true;
+    }
+    // Without symlink privilege a junction is still a reparse point; use it as a
+    // directory link when the test only needs a rejected reparse-point path.
+    return make_dir_link(link, target);
+#else
+    std::error_code ec;
+    fs::create_symlink(target, link, ec);
+    return !ec;
+#endif
+}
+
+static void remove_link(const fs::path &link) {
+    std::error_code ec;
+    fs::remove(link, ec);
+}
+
 TEST_CASE("test_packaged_module/no_twin_is_a_noop") {
     const auto dir = temp_dir("ds_pkg_notwin");
     TempDirGuard guard{dir};
     const auto canonical = dir / "Injector.dll";
-    write_file(canonical, "BUILD");
+    const auto old = module_payload("BUILD");
+    write_file(canonical, old);
     REQUIRE_FALSE(ds::packaged::materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "BUILD");
+    REQUIRE_EQ(read_file(canonical), old);
     REQUIRE_FALSE(ds::packaged::exists_or_materialize(dir / "Missing.dll"));
 }
 
@@ -66,11 +134,12 @@ TEST_CASE("test_packaged_module/materializes_from_twin") {
     const auto dir = temp_dir("ds_pkg_fresh");
     TempDirGuard guard{dir};
     const auto canonical = dir / "Injector.dll";
-    write_file(ds::packaged::packaged_path(canonical), "ITEM");
+    const auto item = module_payload("ITEM");
+    write_file(ds::packaged::packaged_path(canonical), item);
     REQUIRE(ds::packaged::exists_or_materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "ITEM");
+    REQUIRE_EQ(read_file(canonical), item);
     // The twin stays: it is the durable published copy.
-    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), "ITEM");
+    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), item);
     // No staging leftovers.
     REQUIRE_FALSE(fs::exists(ds::packaged::materialize_temp_path(canonical)));
 }
@@ -79,10 +148,11 @@ TEST_CASE("test_packaged_module/replaces_stale_canonical") {
     const auto dir = temp_dir("ds_pkg_stale");
     TempDirGuard guard{dir};
     const auto canonical = dir / "lua51DS.dll";
-    write_file(canonical, "OLD-VM");
-    write_file(ds::packaged::packaged_path(canonical), "NEW-VM-BUILD");
+    const auto fresh = module_payload("NEW-VM-BUILD");
+    write_file(canonical, module_payload("OLD-VM"));
+    write_file(ds::packaged::packaged_path(canonical), fresh);
     REQUIRE(ds::packaged::materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "NEW-VM-BUILD");
+    REQUIRE_EQ(read_file(canonical), fresh);
 }
 
 // A replaced twin must refresh the derivative the previous build left behind: the resolve
@@ -92,11 +162,12 @@ TEST_CASE("test_packaged_module/exists_or_materialize_refreshes_stale_canonical"
     const auto dir = temp_dir("ds_pkg_stale_entry");
     TempDirGuard guard{dir};
     const auto canonical = dir / "Injector.dll";
-    write_file(canonical, "OLD-BUILD");
-    write_file(ds::packaged::packaged_path(canonical), "NEW-BUILD-REPLACED");
+    const auto replaced = module_payload("NEW-BUILD-REPLACED");
+    write_file(canonical, module_payload("OLD-BUILD"));
+    write_file(ds::packaged::packaged_path(canonical), replaced);
     REQUIRE(ds::packaged::exists_or_materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "NEW-BUILD-REPLACED");
-    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), "NEW-BUILD-REPLACED");
+    REQUIRE_EQ(read_file(canonical), replaced);
+    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), replaced);
     // Same build again: still present, still no rewrite.
     const auto before = fs::last_write_time(canonical);
     REQUIRE(ds::packaged::exists_or_materialize(canonical));
@@ -107,8 +178,9 @@ TEST_CASE("test_packaged_module/identical_twin_does_not_rewrite") {
     const auto dir = temp_dir("ds_pkg_same");
     TempDirGuard guard{dir};
     const auto canonical = dir / "plugin_dummy.dll";
-    write_file(canonical, "SAME");
-    write_file(ds::packaged::packaged_path(canonical), "SAME");
+    const auto same = module_payload("SAME");
+    write_file(canonical, same);
+    write_file(ds::packaged::packaged_path(canonical), same);
     const auto before = fs::last_write_time(canonical);
     REQUIRE_FALSE(ds::packaged::materialize(canonical));
     REQUIRE_EQ(fs::last_write_time(canonical), before);
@@ -117,12 +189,14 @@ TEST_CASE("test_packaged_module/identical_twin_does_not_rewrite") {
 TEST_CASE("test_packaged_module/materialize_directory") {
     const auto dir = temp_dir("ds_pkg_deps");
     TempDirGuard guard{dir};
-    write_file(ds::packaged::packaged_path(dir / "lua51DS.dll"), "VM");
-    write_file(ds::packaged::packaged_path(dir / "zlib1.dll"), "ZLIB");
+    const auto vm = module_payload("VM");
+    const auto zlib = module_payload("ZLIB-PAYLOAD");
+    write_file(ds::packaged::packaged_path(dir / "lua51DS.dll"), vm);
+    write_file(ds::packaged::packaged_path(dir / "zlib1.dll"), zlib);
     write_file(dir / "notes.txt", "keep");
     REQUIRE_EQ(ds::packaged::materialize_directory(dir), 2);
-    REQUIRE_EQ(read_file(dir / "lua51DS.dll"), "VM");
-    REQUIRE_EQ(read_file(dir / "zlib1.dll"), "ZLIB");
+    REQUIRE_EQ(read_file(dir / "lua51DS.dll"), vm);
+    REQUIRE_EQ(read_file(dir / "zlib1.dll"), zlib);
     REQUIRE_EQ(read_file(dir / "notes.txt"), "keep");
     REQUIRE_EQ(ds::packaged::materialize_directory(dir / "no_such_dir"), 0);
 }
@@ -159,6 +233,137 @@ TEST_CASE("test_packaged_module/tree_is_packaged_and_prune") {
     REQUIRE(fs::exists(live));
     REQUIRE(ds::packaged::prune_unpackaged_module(plugins, dropped)); // no twin -> dropped member
     REQUIRE_FALSE(fs::exists(dropped));
+}
+
+TEST_CASE("test_packaged_module/prune_stale_packaged_modules_in_plugin_packages") {
+    const auto plugins = temp_dir("ds_pkg_packages");
+    TempDirGuard guard{plugins};
+    const auto entry = [] (const fs::path &pkg, const char *stem) {
+        return pkg / platform_module_name(stem);
+    };
+    // Packaged tree marker: a shipped twin for the live entry.
+    write_file(ds::packaged::packaged_path(entry(plugins / "plugin_live", "plugin_live")),
+               "ENTRY");
+    write_file(entry(plugins / "plugin_live", "plugin_live"), "ENTRY");
+    // Co-located provider with its twin survives.
+    write_file(ds::packaged::packaged_path(entry(plugins / "plugin_live", "sdk_live")), "PROV");
+    write_file(entry(plugins / "plugin_live", "sdk_live"), "PROV");
+    // Removed provider: materialized derivative left behind without a twin.
+    write_file(entry(plugins / "plugin_live", "sdk_removed"), "STALE");
+    // Private dependency with its twin survives.
+    write_file(ds::packaged::packaged_path(entry(plugins / "plugin_jolt", "dj_backend")),
+               "BACKEND");
+    write_file(entry(plugins / "plugin_jolt", "dj_backend"), "BACKEND");
+    // Removed private dependency: canonical without a twin.
+    write_file(entry(plugins / "plugin_jolt", "Jolt"), "STALE-JOLT");
+    // Non-module payload is never touched.
+    write_file(plugins / "plugin_live" / "modinfo.lua", "x");
+
+    REQUIRE_EQ(ds::packaged::prune_stale_packaged_modules(plugins), 2u);
+    REQUIRE(fs::exists(entry(plugins / "plugin_live", "plugin_live")));
+    REQUIRE(fs::exists(entry(plugins / "plugin_live", "sdk_live")));
+    REQUIRE(fs::exists(entry(plugins / "plugin_jolt", "dj_backend")));
+    REQUIRE(fs::exists(plugins / "plugin_live" / "modinfo.lua"));
+    REQUIRE_FALSE(fs::exists(entry(plugins / "plugin_live", "sdk_removed")));
+    REQUIRE_FALSE(fs::exists(entry(plugins / "plugin_jolt", "Jolt")));
+
+    // A dev tree (no twins anywhere) is never pruned.
+    const auto dev = temp_dir("ds_pkg_packages_dev");
+    TempDirGuard dev_guard{dev};
+    write_file(entry(dev / "plugin_live", "plugin_live"), "DEV");
+    write_file(entry(dev / "plugin_live", "sdk_provider"), "DEV");
+    REQUIRE_EQ(ds::packaged::prune_stale_packaged_modules(dev), 0u);
+    REQUIRE(fs::exists(entry(dev / "plugin_live", "plugin_live")));
+    REQUIRE(fs::exists(entry(dev / "plugin_live", "sdk_provider")));
+}
+
+TEST_CASE("test_packaged_module/linked_package_dir_is_never_pruned_through") {
+    const auto base = temp_dir("ds_pkg_link");
+    TempDirGuard guard{base};
+    const auto plugins = base / "plugins";
+    const auto outside = base / "outside";
+    write_file(outside / platform_module_name("plugin_outside"), "OUTSIDE-KEEP");
+    write_file(ds::packaged::packaged_path(plugins / "plugin_live" /
+                                           platform_module_name("plugin_live")),
+               "TWIN");
+    REQUIRE(make_dir_link(plugins / "plugin_link", outside));
+    REQUIRE(fs::is_directory(plugins / "plugin_link")); // junction/symlink resolved
+    // A linked package directory is not part of the packaged tree and is never
+    // traversed: the unrelated module outside plugins/ stays untouched.
+    REQUIRE_EQ(ds::packaged::prune_stale_packaged_modules(plugins), 0u);
+    REQUIRE(fs::exists(outside / platform_module_name("plugin_outside")));
+    REQUIRE_FALSE(ds::packaged::prune_unpackaged_module(
+            plugins, plugins / "plugin_link" / platform_module_name("plugin_outside")));
+    REQUIRE(fs::exists(outside / platform_module_name("plugin_outside")));
+    remove_link(plugins / "plugin_link");
+}
+
+TEST_CASE("test_packaged_module/tree_is_packaged_does_not_follow_links") {
+    const auto base = temp_dir("ds_pkg_tree_link");
+    TempDirGuard guard{base};
+    const auto plugins = base / "plugins";
+    const auto outside = base / "outside";
+    write_file(ds::packaged::packaged_path(outside / platform_module_name("plugin_twin")), "T");
+    fs::create_directories(plugins);
+    REQUIRE(make_dir_link(plugins / "plugin_link", outside));
+    REQUIRE_FALSE(ds::packaged::tree_is_packaged(plugins));
+    remove_link(plugins / "plugin_link");
+}
+
+TEST_CASE("test_packaged_module/materialize_in_root_pins_directory") {
+    const auto base = temp_dir("ds_pkg_in_root");
+    TempDirGuard guard{base};
+    const auto real = base / "real";
+    const auto canonical = real / "sdk_a.dll";
+    const auto twin = module_payload("TWIN");
+    write_file(ds::packaged::packaged_path(canonical), twin);
+    const auto identity = ds::packaged::pack_root_identity(real);
+    REQUIRE(identity.valid);
+    REQUIRE(ds::packaged::materialize_in_root(real, "sdk_a.dll", &identity));
+    REQUIRE_EQ(read_file(canonical), twin);
+    // No staging leftovers.
+    for (const auto &entry : fs::directory_iterator(real)) {
+        REQUIRE(entry.path().filename().string().find(ds::packaged::kMaterializeTempSuffix) ==
+                std::string::npos);
+    }
+    // Wrong expected root identity is refused (path swap between admission and copy).
+    const auto other = base / "other";
+    write_file(ds::packaged::packaged_path(other / "sdk_b.dll"), module_payload("OTHER"));
+    REQUIRE_FALSE(ds::packaged::materialize_in_root(other, "sdk_b.dll", &identity));
+    REQUIRE_FALSE(fs::exists(other / "sdk_b.dll"));
+    // Multi-component / traversal names are refused.
+    REQUIRE_FALSE(ds::packaged::materialize_in_root(real, "a/b.dll", &identity));
+    REQUIRE_FALSE(ds::packaged::materialize_in_root(real, "..", &identity));
+    REQUIRE_FALSE(ds::packaged::materialize_in_root(real, "", &identity));
+}
+
+TEST_CASE("test_packaged_module/materialize_in_root_rejects_links") {
+    const auto base = temp_dir("ds_pkg_in_root_link");
+    TempDirGuard guard{base};
+    const auto real = base / "real";
+    const auto outside = base / "outside";
+    write_file(ds::packaged::packaged_path(real / "sdk_ok.dll"), module_payload("OK"));
+    write_file(outside / "sdk_ok.dll", module_payload("OUTSIDE"));
+    fs::create_directories(real);
+    REQUIRE(make_dir_link(base / "real_link", real));
+    const auto identity = ds::packaged::pack_root_identity(real);
+    REQUIRE(identity.valid);
+    // A linked root is never opened, even with the real directory's identity.
+    REQUIRE_FALSE(ds::packaged::materialize_in_root(base / "real_link", "sdk_ok.dll",
+                                                    &identity));
+    REQUIRE_FALSE(fs::exists(real / "sdk_ok.dll"));
+    remove_link(base / "real_link");
+    // A linked twin is rejected.
+    const auto linked_dir = base / "linked";
+    fs::create_directories(linked_dir);
+    // A file symlink (when permitted) or a junction: both are reparse points.
+    REQUIRE(make_file_link(ds::packaged::packaged_path(linked_dir / "sdk_x.dll"), outside));
+    const auto linked_identity = ds::packaged::pack_root_identity(linked_dir);
+    REQUIRE(linked_identity.valid);
+    REQUIRE_FALSE(ds::packaged::materialize_in_root(linked_dir, "sdk_x.dll",
+                                                    &linked_identity));
+    REQUIRE_FALSE(fs::exists(linked_dir / "sdk_x.dll"));
+    remove_link(ds::packaged::packaged_path(linked_dir / "sdk_x.dll"));
 }
 
 // A real, complete image (this test binary: PE on Windows, ELF elsewhere) so "torn

@@ -30,8 +30,19 @@ ds_add_test(offline_tooling harness_unit
     COMMAND ${CMAKE_COMMAND} -E env
         REPO_ROOT=${CMAKE_SOURCE_DIR}
         PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}
+        KLEI_ROOT=${CMAKE_CURRENT_BINARY_DIR}/klei-isolated
         ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/harness/test_harness_unit.py)
 set_tests_properties(harness_unit PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    LABELS harness)
+
+# plugin_server isolation guards: offline refusal/positive gate counterexamples.
+ds_add_test(offline_tooling plugin_server_isolation_guards
+    COMMAND ${CMAKE_COMMAND} -E env
+        REPO_ROOT=${CMAKE_SOURCE_DIR}
+        PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}
+        ${PYTHON_EXECUTABLE_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/plugin_server/test_isolation_guards.py)
+set_tests_properties(plugin_server_isolation_guards PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     LABELS harness)
 

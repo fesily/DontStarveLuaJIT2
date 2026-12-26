@@ -2,6 +2,15 @@
 
 #include "PluginServiceGraph.hpp"
 #include "PluginServices.hpp"
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#  include "NativeModuleHost.hpp"
+#  include "PackagedModule.hpp"
+#  include "PluginPath.hpp"
+#  include "PluginServiceManifest.hpp"
+#  include "util/PathText.hpp"
+#  include <fstream>
+#  include <iterator>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -31,6 +40,29 @@ bool matching_name(const ds::sig::EntryView &entry, const ds::sig::ProviderV1 &p
     }
     return false;
 }
+
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#if defined(_WIN32)
+constexpr const char *kProviderExtensions[] = {".dll"};
+#elif defined(__APPLE__)
+constexpr const char *kProviderExtensions[] = {".dylib", ".so"};
+#else
+constexpr const char *kProviderExtensions[] = {".so"};
+#endif
+
+// Absent entries come back from ExternalPackFs as not_found / component_missing /
+// root_open_failed; everything else is a security/containment rejection.
+bool provider_probe_missing(const std::string &reason) {
+    return reason == "not_found" || reason == "component_missing" ||
+           reason == "root_open_failed";
+}
+
+std::filesystem::path provider_file_key(const std::filesystem::path &path) {
+    std::error_code ec;
+    const auto resolved = std::filesystem::weakly_canonical(path, ec);
+    return ec ? path.lexically_normal() : resolved;
+}
+#endif
 
 } // namespace
 
@@ -130,7 +162,229 @@ void PluginHost::set_provider_sink(std::function<void(const ds::sig::ProviderV1 
     provider_sink_ = std::move(sink);
 }
 
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+bool PluginHost::publish_native_module_service(const std::string &module_id, const char *name,
+                                               const GiType *types, size_t count, void *fn,
+                                               ds_plugin_invoke_fn invoke) {
+    if (!name || !types || count < 1 || count > kGiMaxTypes || !fn) return false;
+    const auto it = entries_.find(module_id);
+    if (it == entries_.end() || !it->second.spec.info.native) return false;
+    const auto &manifest = *it->second.spec.info.native;
+    if (std::ranges::find(manifest.provides_services, name) == manifest.provides_services.end())
+        return false;
+    const bool expose = std::ranges::find(manifest.provides_lua_services, name) !=
+                        manifest.provides_lua_services.end();
+    if (expose && types[0] != GiType::LuaCFunction && !invoke) return false;
+    std::vector<NativeModuleServicePublication> publications{
+        {name, types, count, fn, invoke}};
+    std::vector<std::string> lua_exports;
+    if (expose) lua_exports.emplace_back(name);
+    return ds::plugin::commit_native_module_publications(publications, lua_exports);
+}
+
+bool PluginHost::publish_native_module_services(
+    const std::string &module_id,
+    const std::vector<NativeModuleServicePublication> &publications) {
+    const auto it = entries_.find(module_id);
+    if (it == entries_.end() || !it->second.spec.info.native) return false;
+    const auto &manifest = *it->second.spec.info.native;
+    std::set<std::string> declared(manifest.provides_services.begin(),
+                                   manifest.provides_services.end());
+    std::set<std::string> seen;
+    std::vector<std::string> lua_exports;
+    for (const auto &pub : publications) {
+        if (!pub.name || !pub.name[0] || !pub.types || pub.count < 1 ||
+            pub.count > kGiMaxTypes || !pub.fn) return false;
+        if (!seen.emplace(pub.name).second) return false;
+        if (!declared.contains(pub.name)) return false;
+        const bool expose = std::ranges::find(manifest.provides_lua_services, pub.name) !=
+                            manifest.provides_lua_services.end();
+        if (expose && pub.types[0] != GiType::LuaCFunction && !pub.invoke) return false;
+        if (expose) lua_exports.emplace_back(pub.name);
+    }
+    if (seen != declared) return false;
+    return ds::plugin::commit_native_module_publications(publications, lua_exports);
+}
+
+std::map<std::string, const ConfigView *> PluginHost::native_sdk_module_configs() const {
+    std::map<std::string, const ConfigView *> result;
+    for (const auto &[id, entry] : entries_) {
+        if (entry.spec.info.native) result.emplace(id, &entry.spec.config);
+    }
+    return result;
+}
+#endif
+
 LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load) {
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    if (native_sdk_starter_ && native_sdk_host_) {
+        auto &result = activation_.emplace();
+        std::set<std::string> roots;
+        std::map<std::string, native_sdk::host::ModulePolicy> policies;
+        std::vector<std::filesystem::path> files;
+        std::set<std::filesystem::path> seen_files;
+        const auto add_file = [&](const std::filesystem::path &path) {
+            if (seen_files.insert(provider_file_key(path)).second) {
+                files.push_back(path);
+            }
+        };
+        for (auto &[id, entry] : entries_) {
+            const auto &spec = entry.spec;
+            if (!spec.info.native || spec.module.empty()) continue;
+            const auto &manifest = *spec.info.native;
+            if (manifest.enabled_by) {
+                const auto option = spec.config.find(*manifest.enabled_by);
+                if (option == spec.config.end() || option->second.type != ConfigValueType::Bool ||
+                    !option->second.b) {
+                    entry.status = PluginStatus::Disabled;
+                    continue;
+                }
+            }
+            std::filesystem::path module = spec.module;
+            if (module.extension() == ".pkg") {
+                module.replace_extension();
+            }
+            (void)ds::packaged::exists_or_materialize(module);
+            add_file(module);
+            roots.insert(id);
+            native_sdk::host::ModulePolicy policy;
+            policy.enabled = true;
+            policy.provides_services = manifest.provides_services;
+            policy.requires_services = manifest.requires_services;
+            policy.sdk_exports_require_start = true;
+            policies.emplace(id, std::move(policy));
+
+            // Providers are co-located beside their owning plugin (or in an
+            // external plugin's mod root). Nothing is scanned from a legacy
+            // Mod/sdk directory; every file must be declared and must resolve
+            // inside package_dir without following a symlink or reparse point.
+            const std::filesystem::path package_dir =
+                !spec.root.empty() ? spec.root : module.parent_path();
+            const std::string entry_stem = ds::util::path_to_utf8(module.stem());
+            for (const auto &provider_name : manifest.providers) {
+                const auto reject_provider = [&](const std::string &reason) {
+                    std::fprintf(stderr,
+                                 "[native-sdk] plugin %s: declared provider '%s' rejected (%s)\n",
+                                 id.c_str(), provider_name.c_str(), reason.c_str());
+                };
+                if (!provider_module_name_is_safe(provider_name)) {
+                    reject_provider("invalid_name");
+                    continue;
+                }
+                if (provider_name == entry_stem) {
+                    reject_provider("entry_module");
+                    continue;
+                }
+                bool collected = false;
+                bool rejected = false;
+                for (const char *ext : kProviderExtensions) {
+                    const std::string canonical_name = provider_name + ext;
+                    const std::string twin_name =
+                        canonical_name + ds::packaged::kPackageSuffix;
+                    std::string twin_reason;
+                    if (external_pack_file_is_regular(package_dir, twin_name, &twin_reason,
+                                                      &spec.root_id)) {
+                        std::string canonical_reason;
+                        const bool canonical_regular = external_pack_file_is_regular(
+                            package_dir, canonical_name, &canonical_reason, &spec.root_id);
+                        if (!canonical_regular &&
+                            !provider_probe_missing(canonical_reason)) {
+                            reject_provider(canonical_reason);
+                            rejected = true;
+                            break;
+                        }
+                        const auto canonical_path =
+                            package_dir / util::path_from_utf8(canonical_name);
+                        if (!ds::packaged::materialize_in_root(
+                                    package_dir, util::path_from_utf8(canonical_name),
+                                    &spec.root_id)) {
+                            reject_provider("materialize_failed");
+                            rejected = true;
+                            break;
+                        }
+                        std::string verify_reason;
+                        if (!external_pack_file_is_regular(package_dir, canonical_name,
+                                                           &verify_reason, &spec.root_id)) {
+                            reject_provider(verify_reason.empty() ? "materialize_failed"
+                                                                  : verify_reason);
+                            rejected = true;
+                            break;
+                        }
+                        add_file(canonical_path);
+                        collected = true;
+                        break;
+                    }
+                    if (!provider_probe_missing(twin_reason)) {
+                        reject_provider(twin_reason);
+                        rejected = true;
+                        break;
+                    }
+                    std::string canonical_reason;
+                    if (external_pack_file_is_regular(package_dir, canonical_name,
+                                                      &canonical_reason, &spec.root_id)) {
+                        add_file(package_dir / util::path_from_utf8(canonical_name));
+                        collected = true;
+                        break;
+                    }
+                    if (!provider_probe_missing(canonical_reason)) {
+                        reject_provider(canonical_reason);
+                        rejected = true;
+                        break;
+                    }
+                }
+                if (!collected && !rejected) {
+                    std::fprintf(stderr,
+                                 "[native-sdk] plugin %s: declared provider '%s' missing in %s\n",
+                                 id.c_str(), provider_name.c_str(),
+                                 ds::util::path_to_utf8(package_dir).c_str());
+                }
+            }
+        }
+        set_native_sdk_policies(std::move(policies));
+        std::set<std::string> available{"ds_lua_puc51_dump"};
+        set_native_sdk_available_services(std::move(available));
+        std::string detail;
+        const bool started = native_sdk_starter_(is_client, files, roots, detail);
+        if (!started) {
+            std::fprintf(stderr, "[native-sdk] startup failed: %s (files=%zu roots=%zu)\n",
+                         detail.c_str(), files.size(), roots.size());
+            for (const auto &f : files)
+                std::fprintf(stderr, "[native-sdk] candidate: %s\n",
+                             ds::util::path_to_utf8(f).c_str());
+            if (const auto *rt = native_sdk_host_->runtime()) {
+                for (const auto &[p, why] : rt->rejected())
+                    std::fprintf(stderr, "[native-sdk] rejected %s: %s\n",
+                                 ds::util::path_to_utf8(p).c_str(), why.c_str());
+                for (const auto &[id, why] : rt->excluded())
+                    std::fprintf(stderr, "[native-sdk] excluded %s: %s\n", id.c_str(), why.detail.c_str());
+                for (const auto &[id, why] : rt->failures())
+                    std::fprintf(stderr, "[native-sdk] failure %s: %s\n", id.c_str(), why.detail.c_str());
+            }
+            std::fflush(stderr);
+        }
+        for (const auto &id : roots) {
+            auto &entry = entries_.at(id);
+            const bool failed = native_sdk_host_->module_failed(id);
+            if (failed) {
+                entry.status = PluginStatus::Failed;
+                result.ok = false;
+            } else {
+                entry.status = PluginStatus::Loaded;
+            }
+        }
+        // Report the runtime's real mapped modules (dependency order, no
+        // synthetic query targets such as injector.host).
+        if (native_sdk_host_ && native_sdk_host_->runtime()) {
+            result.loaded_order = native_sdk_host_->loaded_order();
+        } else if (native_sdk_host_) {
+            for (const auto &id : roots) {
+                if (!native_sdk_host_->module_failed(id)) result.loaded_order.push_back(id);
+            }
+        }
+        if (!started) result.ok = false;
+        return result;
+    }
+#endif
     if (activation_) {
         return *activation_;
     }
@@ -213,6 +467,11 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
 std::optional<PluginPackageSpec> PluginHost::package(std::string_view id) const {
     const auto it = entries_.find(id);
     return it == entries_.end() ? std::nullopt : std::optional{it->second.spec};
+}
+
+ const ConfigView *PluginHost::package_config(std::string_view id) const {
+    const auto it = entries_.find(id);
+    return it == entries_.end() ? nullptr : &it->second.spec.config;
 }
 
 std::vector<std::string> PluginHost::package_ids() const {

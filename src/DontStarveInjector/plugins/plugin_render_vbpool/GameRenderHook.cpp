@@ -3,8 +3,7 @@
 #include "BufferNamePool.hpp"
 
 #include "config/InjectorHostConfig.hpp"
-#include "VbpoolSignatures.hpp"
-#include "core/SignatureResolveApi.hpp"
+#include "DstSdk.hpp"
 #include <frida-gum.h>
 #include "util/frida_gum_interceptor.hpp"
 #include <spdlog/spdlog.h>
@@ -13,64 +12,33 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <egl/egl.h>
-#include <GLES2/gl2.h>
-
 #ifdef _WIN32
 #include "util/engine_gles.hpp"
 #include <Windows.h>
+#include <egl/egl.h>
+#include <GLES2/gl2.h>
+#else
+using GLenum = unsigned int;
+using GLuint = unsigned int;
+using GLsizei = int;
+using GLsizeiptr = long;
 #endif
 
-// Engine type reconstructions from Ghidra decompilation of dontstarve_steam macOS binary.
-// Binary: dontstarve_steam_12527201, x86_64, source: renderlib/OpenGL/HWBuffer.cpp
-
-enum class eUsageType : uint32_t {
-    STATIC_DRAW  = 9,    // GL_STATIC_DRAW  0x88E4
-    STREAM_DRAW  = 10,   // GL_STREAM_DRAW  0x88E0
-    STATIC_COPY  = 0xC,  // GL_STATIC_COPY  0x88E8
-    STATIC_READ  = 0x11, // GL_STATIC_READ  0x88E5
-    STREAM_READ  = 0x12, // GL_STREAM_READ  0x88E1
-    STREAM_COPY  = 0x14, // GL_STREAM_COPY  0x88E9
-    DYNAMIC_READ = 0x21, // GL_DYNAMIC_READ 0x88E6
-    DYNAMIC_DRAW = 0x22, // GL_DYNAMIC_DRAW 0x88E2
-    DYNAMIC_COPY = 0x24, // GL_DYNAMIC_COPY 0x88EA
-};
-
-// HWBuffer binary layout — validated against Windows x64 binary via Ghidra.
-// macOS x64 (semantic baseline): same offsets confirmed.
-// Windows x64 (landing target): stride@+0x08, count@+0x0C, glBufferID@+0x10, usageType@+0x14
-struct HWBuffer {
-    void*       vtable;      // +0x00
-    uint32_t    stride;      // +0x08
-    uint32_t    count;       // +0x0C
-    uint32_t    glBufferID;  // +0x10
-    eUsageType  usageType;   // +0x14
-};
-static_assert(offsetof(HWBuffer, stride)     == 0x08);
-static_assert(offsetof(HWBuffer, count)      == 0x0C);
-static_assert(offsetof(HWBuffer, glBufferID) == 0x10);
-static_assert(offsetof(HWBuffer, usageType)  == 0x14);
+// HWBuffer layout and vtable type are owned by the generated DstSDK contract.
+using HWBuffer = dst::HWBuffer;
+using eUsageType = dst::eUsageType;
 
 // Batcher::Flush(this)
 using BatcherFlush_t = void (*)(void* batcher);
 
-// Resolved once per install and kept for the revert paths. The definitions (and
-// their uniqueness rules) live in VbpoolSignatures.cpp.
+// Anchors resolved from the generated DstSDK contract and kept for revert paths.
 static uintptr_t g_hwbuffer_init = 0;
 static uintptr_t g_hwbuffer_dtor = 0;
 static uintptr_t g_batcher_flush = 0;
-
-// One entry through the shared registry; 0 means "not resolved here".
-static uintptr_t resolve_entry_address(const char *name) {
-    ds::sig::ResolveReport report{};
-    if (!ds::sig::host_resolve_hook(name, &report)) {
-        return 0;
-    }
-    return static_cast<uintptr_t>(report.target_va);
-}
 
 // GL constants (ANGLE/GLES2 compatible)
 static constexpr uint32_t GL_ARRAY_BUFFER_TARGET         = 0x8892u; // GL_ARRAY_BUFFER
@@ -99,6 +67,8 @@ inline bool g_enableBufferPool = false;
 
 // Pool instance — pools raw GL buffer names (GLuint) by (target, usageType, capacityBucket)
 inline BufferNamePool g_bufferNamePool;
+inline std::atomic<uint64_t> g_hookInitCalls{0};
+inline std::atomic<uint64_t> g_hookDtorCalls{0};
 
 #ifdef _WIN32
 void SetRenderHookGlFunctionsWithNew() {
@@ -141,11 +111,13 @@ static void doGlDeleteBuffers(uint32_t count, const uint32_t* names) {
     if (g_glDeleteBuffers)
         g_glDeleteBuffers(static_cast<GLsizei>(count), names);
 #else
-    glDeleteBuffers(static_cast<GLsizei>(count), names);
+    (void)count;
+    (void)names;
 #endif
 }
 
 inline void hooked_HWBufferInit(void* hwBuffer, const void* data) {
+    g_hookInitCalls.fetch_add(1, std::memory_order_relaxed);
     if (!g_enableBufferPool) {
         original_HWBufferInit(hwBuffer, data);
         return;
@@ -164,11 +136,8 @@ inline void hooked_HWBufferInit(void* hwBuffer, const void* data) {
         return;
     }
 
-    // vtable slot [2] = TargetType(): VertexBuffer→0x8892, IndexBuffer→0x8893
-    // MSVC x64 ABI: slot[0]=deleting dtor, slot[1]=Init, slot[2]=TargetType
-    // (macOS x86 Itanium ABI has 4 slots: non-deleting dtor, deleting dtor, Init, TargetType)
-    using TargetType_t = uint32_t (*)(void*);
-    const uint32_t target = reinterpret_cast<TargetType_t*>(buf->vtable)[2](hwBuffer);
+    const auto *vtable = reinterpret_cast<const dst::HWBufferVTable *>(buf->vtablePtr);
+    const uint32_t target = vtable && vtable->TargetType ? vtable->TargetType(buf) : 0;
 
     if (target != GL_ARRAY_BUFFER_TARGET && target != GL_ELEMENT_ARRAY_BUFFER_TARGET) {
         original_HWBufferInit(hwBuffer, data);
@@ -201,6 +170,7 @@ inline void hooked_HWBufferInit(void* hwBuffer, const void* data) {
 }
 
 inline void hooked_HWBufferDtor(void* hwBuffer) {
+    g_hookDtorCalls.fetch_add(1, std::memory_order_relaxed);
     auto* buf = reinterpret_cast<HWBuffer*>(hwBuffer);
     const uint32_t name = buf->glBufferID;
 
@@ -255,9 +225,13 @@ static bool installPoolHooks() {
 #else
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
 
-    g_hwbuffer_init = resolve_entry_address("render.vbpool.hwbuffer_init");
-    g_hwbuffer_dtor = resolve_entry_address("render.vbpool.hwbuffer_dtor");
-    g_batcher_flush = resolve_entry_address("render.vbpool.batcher_flush");
+    g_hwbuffer_init = reinterpret_cast<uintptr_t>(&dst::HWBuffer::Init);
+#ifdef _WIN32
+    g_hwbuffer_dtor = reinterpret_cast<uintptr_t>(dst::address_of(dst::symbols::HwBufferDestroy));
+#else
+    g_hwbuffer_dtor = 0;
+#endif
+    g_batcher_flush = reinterpret_cast<uintptr_t>(&dst::Batcher::Flush);
     if (!g_hwbuffer_init || !g_hwbuffer_dtor || !g_batcher_flush) {
         return false;
     }
@@ -332,6 +306,12 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vbpool_enabled(bool enable) {
         }
     } else if (!enable && g_hooksInstalled) {
         g_enableBufferPool = false;
+        const auto &stats = g_bufferNamePool.stats();
+        spdlog::info("[RenderHook] pool stats init_calls={} dtor_calls={} hits={} misses={} evictions={} reused_bytes={} pooled={} pool_bytes={}",
+                     g_hookInitCalls.load(std::memory_order_relaxed),
+                     g_hookDtorCalls.load(std::memory_order_relaxed),
+                     stats.hits, stats.misses, stats.evictions, stats.reusedBytes,
+                     g_bufferNamePool.totalPooled(), g_bufferNamePool.totalBytes());
         g_bufferNamePool.drainAll(doGlDeleteBuffers);
         uninstallPoolHooks();
         if (original_BatcherFlush) {

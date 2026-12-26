@@ -5,9 +5,17 @@
 #include "PluginModinfo.hpp"
 #include "SignatureProvider.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#  include "ModuleDiscovery.hpp"
+#endif
 
 #if defined(DS_PLUGIN_HOST_STATIC)
 #  define DS_PLUGIN_HOST_API
@@ -16,6 +24,8 @@
 #endif
 
 namespace ds::plugin {
+
+class NativeModuleHost;
 
 struct PluginPackageSpec {
     PluginModinfo info;
@@ -54,6 +64,36 @@ public:
     DS_PLUGIN_HOST_API std::optional<PluginPackageSpec> package(std::string_view id) const;
     DS_PLUGIN_HOST_API std::vector<std::string> package_ids() const;
     DS_PLUGIN_HOST_API PluginStatus status(std::string_view id) const;
+    const ConfigView *package_config(std::string_view id) const;
+
+    using NativeSdkStarter = std::function<bool(
+        bool is_client, const std::vector<std::filesystem::path> &files,
+        const std::set<std::string> &roots, std::string &detail)>;
+    void set_native_sdk_starter(NativeSdkStarter starter) { native_sdk_starter_ = std::move(starter); }
+    const NativeSdkStarter &native_sdk_starter() const { return native_sdk_starter_; }
+    void set_native_sdk_host(NativeModuleHost *host) { native_sdk_host_ = host; }
+    NativeModuleHost *native_sdk_host() const { return native_sdk_host_; }
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    void set_native_sdk_policies(std::map<std::string, native_sdk::host::ModulePolicy> policies) {
+        native_sdk_policies_ = std::move(policies);
+    }
+    const std::map<std::string, native_sdk::host::ModulePolicy> &native_sdk_policies() const {
+        return native_sdk_policies_;
+    }
+    void set_native_sdk_available_services(std::set<std::string> services) {
+        native_sdk_available_services_ = std::move(services);
+    }
+    const std::set<std::string> &native_sdk_available_services() const {
+        return native_sdk_available_services_;
+    }
+    bool publish_native_module_service(const std::string &module_id, const char *name,
+                                       const GiType *types, size_t count, void *fn,
+                                       ds_plugin_invoke_fn invoke);
+    bool publish_native_module_services(
+        const std::string &module_id,
+        const std::vector<NativeModuleServicePublication> &publications);
+    std::map<std::string, const ConfigView *> native_sdk_module_configs() const;
+#endif
 
 private:
     struct Service {
@@ -81,6 +121,12 @@ private:
     std::vector<ds::sig::ProviderV1> providers_;
     std::function<void(const ds::sig::ProviderV1 *)> provider_sink_;
     std::optional<LoadResult> activation_;
+    NativeSdkStarter native_sdk_starter_;
+    NativeModuleHost *native_sdk_host_ = nullptr;
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    std::map<std::string, native_sdk::host::ModulePolicy> native_sdk_policies_;
+    std::set<std::string> native_sdk_available_services_;
+#endif
 };
 
 } // namespace ds::plugin

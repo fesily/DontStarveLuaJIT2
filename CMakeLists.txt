@@ -53,6 +53,14 @@ endif ()
 
 project(DontStarveLuaJIT VERSION 3.7.1)
 
+if(WIN32)
+    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        enable_language(ASM_MASM)
+    else()
+        enable_language(ASM)
+    endif()
+endif()
+
 # LuaJIT's LUA_REGISTRYINDEX2 is an alias for LUA_REGISTRYINDEX by default (the
 # VM header default is 0). The DS product enables the separate second registry;
 # pass -DLJ_DS_REGISTRY2=OFF for the alias-only build.
@@ -480,7 +488,119 @@ add_subdirectory("3rd/lua51original")
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_subdirectory("src/FunctionRelocation")
+
+# Linux x86_64 and Windows x64 MSVC Jolt 5.7 adapter (Bullet 2.82
+# compatibility bridge). Built as libdj_backend.so / dj_backend.dll and
+# co-located with plugin_physics_jolt in plugins/plugin_physics_jolt/; loaded
+# at runtime from there by plugin_physics_jolt, never linked by the Injector
+# or any other plugin.
+if((UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        OR (WIN32 AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+    if(NOT DS_JOLT_SOURCE_DIR)
+        set(DS_JOLT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/JoltPhysics"
+            CACHE PATH "Local JoltPhysics v5.7.0 checkout" FORCE)
+    endif()
+    add_subdirectory("3rd/jolt_adapter" "${CMAKE_BINARY_DIR}/3rd/jolt_adapter")
+    if(NOT WIN32)
+        set_target_properties(dj_backend PROPERTIES
+            INSTALL_RPATH "$ORIGIN"
+            BUILD_RPATH "$ORIGIN")
+    endif()
+endif()
 set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelocation)
+
+# Native SDK v6 host integration. Contracts, generated headers and the v6
+# loader route are enabled on every 64-bit target platform; only the resident
+# ELF backend (native_sdk_elf) is Linux-specific.
+set(DS_NATIVE_SDK_HOST_ENABLED OFF)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    function(ds_sdk_clang_root_valid root out)
+        set(_valid FALSE)
+        if(EXISTS "${root}/include/clang-c/Index.h")
+            find_program(_ds_clang_driver NAMES clang clang.exe PATHS "${root}/bin" NO_DEFAULT_PATH NO_CACHE)
+            find_library(_ds_clang_library NAMES clang libclang PATHS "${root}/lib" NO_DEFAULT_PATH NO_CACHE)
+            if(_ds_clang_driver AND _ds_clang_library)
+                set(_valid TRUE)
+            endif()
+            unset(_ds_clang_driver)
+            unset(_ds_clang_library)
+        endif()
+        set(${out} ${_valid} PARENT_SCOPE)
+    endfunction()
+
+    if(NOT DST_SDK_CLANG_ROOT AND NOT "$ENV{DST_SDK_CLANG_ROOT}" STREQUAL "")
+        set(DST_SDK_CLANG_ROOT "$ENV{DST_SDK_CLANG_ROOT}" CACHE PATH "LLVM root for Native SDK Clang analysis" FORCE)
+    endif()
+    if(NOT DST_SDK_CLANG_ROOT)
+        set(_ds_clang_candidates "")
+        if(WIN32)
+            if(DEFINED ENV{LLVM_ROOT} AND NOT "$ENV{LLVM_ROOT}" STREQUAL "")
+                list(APPEND _ds_clang_candidates "$ENV{LLVM_ROOT}")
+            endif()
+            if(DEFINED ENV{ProgramFiles})
+                list(APPEND _ds_clang_candidates "$ENV{ProgramFiles}/LLVM")
+            endif()
+            list(APPEND _ds_clang_candidates "C:/Program Files/LLVM")
+        elseif(APPLE)
+            list(APPEND _ds_clang_candidates
+                "/opt/homebrew/opt/llvm" "/usr/local/opt/llvm" "/usr/local" "/usr")
+        else()
+            file(GLOB _ds_llvm_roots LIST_DIRECTORIES true "/usr/lib/llvm-*")
+            list(SORT _ds_llvm_roots COMPARE NATURAL ORDER DESCENDING)
+            list(APPEND _ds_clang_candidates ${_ds_llvm_roots} "/usr/local" "/usr")
+            unset(_ds_llvm_roots)
+        endif()
+        foreach(_ds_candidate IN LISTS _ds_clang_candidates)
+            ds_sdk_clang_root_valid("${_ds_candidate}" _ds_valid)
+            if(_ds_valid)
+                set(DST_SDK_CLANG_ROOT "${_ds_candidate}" CACHE PATH "LLVM root for Native SDK Clang analysis" FORCE)
+                message(STATUS "Native SDK Clang root auto-detected: ${DST_SDK_CLANG_ROOT}")
+                break()
+            endif()
+        endforeach()
+        unset(_ds_candidate)
+        unset(_ds_valid)
+        unset(_ds_clang_candidates)
+    endif()
+    if(NOT DST_SDK_CLANG_ROOT)
+        message(FATAL_ERROR
+            "Native SDK contracts require DST_SDK_CLANG_ROOT (libclang + clang driver); "
+            "set -DDST_SDK_CLANG_ROOT=/path/to/llvm")
+    endif()
+    set(DST_SDK_BUILD_TOOLS ON CACHE BOOL "Build the Native SDK compiler" FORCE)
+    set(DST_SDK_GUM_IMPORTS ON CACHE BOOL "Build Native SDK Gum import inspection" FORCE)
+    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(DST_SDK_GUM_ELF ON CACHE BOOL "Build Native SDK ELF backend" FORCE)
+    endif()
+    # 3rd/native-sdk registers its own CTest suite when BUILD_TESTING is on;
+    # keep the SDK unit suite runnable standalone and out of the product
+    # test matrix.
+    set(_ds_build_testing_was "${BUILD_TESTING}")
+    set(_ds_native_build_shared_libs "${BUILD_SHARED_LIBS}")
+    set(BUILD_TESTING OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    add_subdirectory("3rd/native-sdk")
+    set(BUILD_SHARED_LIBS "${_ds_native_build_shared_libs}")
+    set(BUILD_TESTING "${_ds_build_testing_was}")
+    unset(_ds_native_build_shared_libs)
+    unset(_ds_build_testing_was)
+    # Keep SDK framework/runtime internals out of libInjector's dynamic symbol
+    # table; LookupService alone opts in with visibility("default").
+    foreach(_ds_sdk_tgt IN ITEMS native_sdk_framework native_sdk_runtime native_sdk_documents
+                                 native_sdk_gum_imports native_sdk_elf native_sdk_gum_image)
+        if(TARGET ${_ds_sdk_tgt})
+            set_target_properties(${_ds_sdk_tgt} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            if(NOT MSVC)
+                set_target_properties(${_ds_sdk_tgt} PROPERTIES
+                    CXX_VISIBILITY_PRESET hidden
+                    VISIBILITY_INLINES_HIDDEN ON)
+            endif()
+        endif()
+    endforeach()
+    unset(_ds_sdk_tgt)
+    add_subdirectory("sdk")
+    set(DS_NATIVE_SDK_HOST_ENABLED ON CACHE INTERNAL "Native SDK host integration enabled")
+endif()
 
 # Shared, global-state-free signature-provider machinery (generic scan/select/
 # verify, fixed cache reader/writer, stateless create/update/check runner).
@@ -489,6 +609,117 @@ set(FUNCTION_RELOCATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/FunctionRelo
 add_subdirectory("src/SignatureProvider")
 
 add_subdirectory("src/DontStarveInjector")
+
+# Independent SDK provider modules are co-located beside their owning business
+# plugin in plugins/<plugin_name>/ (declared through plugin.json
+# native.providers). A provider whose owning plugin is not built on this
+# platform stays buildable on demand for offline tests but never enters ALL or
+# the installed package; there is no Mod/sdk directory.
+set(_ds_sdk_provider_owners
+    sdk_core_vm           plugin_core_vm
+    sdk_fps_render         plugin_fps_render
+    sdk_network_rpc        plugin_network_rpc
+    sdk_network_sim        plugin_network_sim
+    sdk_network_stats      plugin_network_stats
+    sdk_network_tick       plugin_network_tick
+    sdk_sim_lagcomp        plugin_sim_lagcomp
+    sdk_physics_jolt       plugin_physics_jolt)
+list(LENGTH _ds_sdk_provider_owners _ds_provider_owner_count)
+math(EXPR _ds_provider_pair_last "${_ds_provider_owner_count} - 2")
+foreach(_ds_pair_index RANGE 0 ${_ds_provider_pair_last} 2)
+    math(EXPR _ds_pair_next "${_ds_pair_index} + 1")
+    list(GET _ds_sdk_provider_owners ${_ds_pair_index} _ds_provider_tgt)
+    list(GET _ds_sdk_provider_owners ${_ds_pair_next} _ds_owner_plugin)
+    if(NOT TARGET ${_ds_provider_tgt})
+        continue()
+    endif()
+    if(TARGET ${_ds_owner_plugin})
+        set(_ds_provider_out_dir "$<TARGET_FILE_DIR:Injector>/plugins/${_ds_owner_plugin}")
+        set_target_properties(${_ds_provider_tgt} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_provider_out_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_DEBUG "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_provider_out_dir}"
+            LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_provider_out_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_provider_out_dir}"
+            INSTALL_RPATH "$ORIGIN/../..:$ORIGIN/../../deps:$ORIGIN"
+            BUILD_RPATH "$ORIGIN/../..:$ORIGIN/../../deps:$ORIGIN")
+        add_dependencies(${_ds_owner_plugin} ${_ds_provider_tgt})
+        install(TARGETS ${_ds_provider_tgt}
+            LIBRARY DESTINATION plugins/${_ds_owner_plugin}
+            RUNTIME DESTINATION plugins/${_ds_owner_plugin}
+            COMPONENT plugins)
+    else()
+        set_target_properties(${_ds_provider_tgt} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
+endforeach()
+unset(_ds_provider_pair_last)
+unset(_ds_pair_index)
+unset(_ds_pair_next)
+unset(_ds_provider_tgt)
+unset(_ds_owner_plugin)
+unset(_ds_provider_out_dir)
+unset(_ds_sdk_provider_owners)
+unset(_ds_provider_owner_count)
+
+# dj_backend and shared Jolt are private to plugin_physics_jolt: co-located
+# in plugins/plugin_physics_jolt/ (never deps/). A static Jolt is linked into
+# dj_backend and produces no separate runtime.
+if(TARGET plugin_physics_jolt AND TARGET dj_backend)
+    set(_ds_jolt_plugin_out_dir "$<TARGET_FILE_DIR:Injector>/plugins/plugin_physics_jolt")
+    set_target_properties(dj_backend PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+        LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}")
+    add_dependencies(plugin_physics_jolt dj_backend)
+    install(TARGETS dj_backend
+        LIBRARY DESTINATION plugins/plugin_physics_jolt
+        RUNTIME DESTINATION plugins/plugin_physics_jolt
+        COMPONENT plugins)
+    if(TARGET Jolt)
+        get_target_property(_ds_jolt_type Jolt TYPE)
+        if(_ds_jolt_type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY)$")
+            set_target_properties(Jolt PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+                RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_DEBUG "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${_ds_jolt_plugin_out_dir}"
+                LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${_ds_jolt_plugin_out_dir}")
+            if(NOT WIN32)
+                set_target_properties(Jolt PROPERTIES
+                    INSTALL_RPATH "$ORIGIN"
+                    BUILD_RPATH "$ORIGIN")
+            endif()
+            install(TARGETS Jolt
+                LIBRARY DESTINATION plugins/plugin_physics_jolt
+                RUNTIME DESTINATION plugins/plugin_physics_jolt
+                COMPONENT plugins)
+        endif()
+        unset(_ds_jolt_type)
+    endif()
+    unset(_ds_jolt_plugin_out_dir)
+endif()
 
 # core.vm assets:
 #   Mod/deps/              → lua51* VMs + third-party shared runtimes
@@ -630,7 +861,7 @@ endif ()
 #   real → package root libInjector.so|.dylib
 #   Linux stub → package lib64/libInjector.so  (game PRELOAD path)
 #   macOS stub → package shell/libInjector.dylib
-if (GAME_DIR)
+if (DS_DEPLOY_AFTER_INSTALL AND GAME_DIR)
     if (WIN32)
         # Explicit shell only — never mirror the whole package into game bin64.
         # Winmm target is defined under src/DontStarveInjector/loader (WIN32).

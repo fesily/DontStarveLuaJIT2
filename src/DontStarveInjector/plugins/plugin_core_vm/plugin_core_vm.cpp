@@ -2,7 +2,6 @@
 // Owns Signature + ReplaceLuaModule. L0 calls ds_core_vm_run_signature_and_replace
 // when the module is present; missing module is a soft skip (no legacy fallback).
 // Also owns VM option schema (LuaVmType / EnabledGenGC / DisableJITWhenServer).
-#include "core/PluginSdkBindings.hpp"
 #include "core/CoreVmBootstrap.hpp"
 #include "config/ConfigSource.hpp"
 #include "plugins/plugin_core_vm/VmOptionKeys.hpp"
@@ -13,7 +12,15 @@
 #include "injector/PluginStageDispatch.hpp"
 #include "LuaEvent.hpp"
 #include "DontStarveSignature.hpp"
-#include "CoreVmSignatures.hpp"
+#include "CoreVmRuntime.hpp"
+#include "CoreVmSdk.hpp"
+#include "CoreVmSdkQuery.hpp"
+#include "InjectorHostSupport.hpp"
+#include "NativeModule.hpp"
+#include "NativeModuleDescriptor.hpp"
+#include "DstSdkDigest.hpp"
+#include "CoreVmSdkDigest.hpp"
+#include "InjectorHostDigest.hpp"
 #include "ProcessMutex.hpp"
 #include "config/InjectorHostConfig.hpp"
 #include "util/platform.hpp"
@@ -21,8 +28,6 @@
 #include "ctx.hpp"
 #include "ModuleSections.hpp"
 #include "disasm.h"
-#include "core/SignatureResolveApi.hpp"
-#include "ProviderDesc.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -65,11 +70,10 @@ using namespace ds::plugin;
 // Only Windows and Linux define core.vm.build_type. macOS has no such accessor,
 // so there the flag stays injector-side (modconfiguration_*_dev / modindex_dev).
 #if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
-using GetBuildTypeFn = const char *(*)(void *self);
+using GetBuildTypeFn = const char *(*)();
 GetBuildTypeFn original_get_build_type = nullptr;
 
-const char *forced_get_build_type(void *self) {
-    (void) self;
+const char *forced_get_build_type() {
     return "dev";
 }
 #endif
@@ -86,17 +90,12 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
         return;
     }
 
-    // The definition (and its "release"-string filter) lives in
-    // CoreVmSignatures.cpp; this call is the same one every other consumer uses.
-    ds::sig::ResolveReport report{};
-    // A FilteredLowest entry legitimately has many raw candidates (the Linux
-    // literal-getter cluster is ~190); its verifier is the uniqueness evidence,
-    // so only a failed resolve rejects the patch.
-    if (!ds::sig::host_resolve("core.vm.build_type", &report) || report.target_va == 0) {
-        spdlog::error("failed to locate GetBuildType function by binary signature ({})", report.detail);
+    auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
+    const auto target = core_vm_sdk ? core_vm_sdk->BuildTypeAddress() : 0;
+    if (!target) {
+        spdlog::error("failed to locate GetBuildType function through CoreVmSdk");
         return;
     }
-    const auto target = report.target_va;
 
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
     auto replace_result = ds::gum::replace(
@@ -113,15 +112,6 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
     patched = true;
     spdlog::info("patched GetBuildType at {} to force dev build type", reinterpret_cast<void *>(target));
 #endif // windows || linux
-}
-
-int start_core_vm(const ds_plugin_start_context_v1 *, void *, const char **detail) {
-    if (!function_relocation::init_ctx()) {
-        *detail = "cannot initialize function relocation";
-        return DS_PLUGIN_FAILED;
-    }
-    std::fprintf(stderr, "[plugin_core_vm] core.vm EarlyNative load\n");
-    return DS_PLUGIN_STARTED;
 }
 
 // The caller reads the resulting VM type from the context, never from this return:
@@ -155,18 +145,16 @@ ds::core_vm::BootstrapVm run_signature_and_replace(const ds::core_vm::BootstrapA
     }
     const std::string mainPath{mainPathC};
 
-    // Anchor through the shared registry (definition in CoreVmSignatures.cpp);
-    // the Lua matcher/generator itself is unchanged and still owns everything
-    // below this point.
-    ds::sig::ResolveReport lua_anchor{};
-    if (!ds::sig::host_resolve("core.vm.lua_module", &lua_anchor) || lua_anchor.target_va == 0) {
-        spdlog::error("can't find luamodule base address ({})", lua_anchor.detail);
+    // Fixed Lua-module anchor comes from the CoreVmSdk provider (DstSDK .bro).
+    auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
+    const uintptr_t lua_anchor = core_vm_sdk ? core_vm_sdk->LuaModuleAddress() : 0;
+    if (!lua_anchor) {
+        spdlog::error("can't find luamodule base address through CoreVmSdk");
         return ds::core_vm::BootstrapVm::Unavailable;
     }
     ProcessMutex mtx("DontStarveInjectorSignature");
     std::lock_guard guard{mtx};
-    const uintptr_t lua_base =
-        args.lua_module_base != 0 ? args.lua_module_base : static_cast<uintptr_t>(lua_anchor.target_va);
+    const uintptr_t lua_base = args.lua_module_base != 0 ? args.lua_module_base : lua_anchor;
     ds::core_vm::set_lua_module_base(lua_base);
     auto res = SignatureUpdater::create_or_update(args.is_client, lua_base);
     if (!res) {
@@ -204,16 +192,31 @@ ds::core_vm::BootstrapVm run_signature_and_replace(const ds::core_vm::BootstrapA
 
 } // namespace
 
-extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
-    using namespace ds::plugin::sdk;
-    constexpr auto context_types = signature<decltype(&ds_core_vm_get_game_lua_context)>();
-    return sdk &&
-           sdk->set_start(sdk->context, &start_core_vm, nullptr) &&
-           sdk->provide(sdk->context, "ds_core_vm_get_game_lua_context", context_types.data(),
-                        context_types.size(), reinterpret_cast<void *>(&ds_core_vm_get_game_lua_context),
-                        nullptr) &&
-           provide(*sdk, "ds_register_lua_event_listener", &ds_register_lua_event_listener) &&
-           add_signatures(*sdk, ds::core_vm::signature_provider());
+namespace ds::core_vm {
+intptr_t read_game_version_from_memory() {
+    auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
+    return core_vm_sdk ? static_cast<intptr_t>(core_vm_sdk->ReadGameVersionFromMemory()) : -1;
+}
+} // namespace ds::core_vm
+
+DS_NATIVE_MODULE_DESCRIPTOR_3("core.vm", "1.0.0",
+                              "CoreVmSdk", DS_CORE_VM_SDK_DIGEST,
+                              "DstSDK", DST_SDK_CONTRACT_DIGEST,
+                              "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
+
+NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
+    if (!function_relocation::init_ctx()) return false;
+    std::fprintf(stderr, "[plugin_core_vm] core.vm EarlyNative load\n");
+    auto *core_vm_sdk = CoreVmSdk::GetCoreVm();
+    if (!core_vm_sdk) return false;
+    using ds::native_host::provide;
+    return provide("ds_core_vm_get_game_lua_context", &ds_core_vm_get_game_lua_context) &&
+           provide("ds_register_lua_event_listener", &ds_register_lua_event_listener);
+}
+
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
 }
 
 extern "C" DS_PLUGIN_EXPORT ds::core_vm::BootstrapVm

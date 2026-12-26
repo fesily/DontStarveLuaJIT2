@@ -17,11 +17,11 @@
 #include "platform.hpp"
 #include "frida_gum_interceptor.hpp"
 #include "SignatureJson.hpp"
-#include "CoreVmSignatures.hpp"
 #include "DontStarveSignature.hpp"
 #include "SignatureCache.hpp"
 #include "SignatureRunner.hpp"
 #include "signature_providers.hpp"
+#include "dst_anchor.hpp"
 #include "ctx.hpp"
 #include "FunctionRanges.hpp"
 #include "ModuleSections.hpp"
@@ -178,21 +178,13 @@ std::string lua_db_path(bool is_client) {
 // The Lua module anchor, resolved through the same core.vm definition the runtime
 // and the plugin use. `use_cache=false` for create/update (must re-scan).
 uintptr_t resolve_lua_anchor(const ds::sig::ContextView &view, bool use_cache, std::string &detail) {
-    ds::sig::ProviderV1 table{};
-    if (!ds::sig::make_provider(&ds::core_vm::signature_provider(), &table)) {
-        detail = "core.vm provider descriptor is malformed";
+    (void)use_cache;
+    function_relocation::ModuleSections module{};
+    if (!function_relocation::get_module_sections(view.module_path, module)) {
+        detail = "cannot inspect target module sections";
         return 0;
     }
-    ds::sig::ContextView ctx = view;
-    if (!use_cache) {
-        ctx.cache_path = nullptr;
-    }
-    ds::sig::ResolveReport report{};
-    if (!table.resolve(table.self, "core.vm.lua_module", &ctx, &report) || report.target_va == 0) {
-        detail = report.detail;
-        return 0;
-    }
-    return static_cast<uintptr_t>(report.target_va);
+    return ds::tool::resolve_dst_lua_module(module, view.module_base, view.module_size, detail);
 }
 
 void print_entry(const ds::sig::EntryOutcome &entry, const char *mode) {

@@ -45,31 +45,48 @@ AddSimPostInit(function()
     end)
 end)
 
--- HUD overlay: shows live NetSim stats on the player HUD (client only)
+-- HUD overlay: shows live NetSim stats on the player HUD (client only).
+-- parent under self.root: PlayerHud:CreateOverlays() kills all over_root
+-- children and would otherwise leave this text stale.
 local Text = require "widgets/text"
-AddClassPostConstruct("screens/playerhud", function(self)
-    local text = self.over_root:AddChild(Text(BODYTEXTFONT, 18))
-    text:SetColour(1, 0.843, 0, 0.8)  -- #FFD700 at 80% opacity
-    text:SetPosition(0, -300)
+local function ensure_hud_text(self)
+    local old = self.net_sim_display
+    if old and old.inst and old.inst:IsValid() then
+        return old
+    end
+    local text = self.root:AddChild(Text(BODYTEXTFONT, 22))
+    text:SetColour(1, 0.843, 0, 1)
+    text:SetHAnchor(ANCHOR_MIDDLE)
+    text:SetVAnchor(ANCHOR_TOP)
+    text:SetPosition(0, -95)
     text:Hide()
     self.net_sim_display = text
+    return text
+end
 
-    self.inst:DoPeriodicTask(0.5, function()
+AddClassPostConstruct("screens/playerhud", function(self)
+    local text = ensure_hud_text(self)
+    self.inst.net_sim_task = text.inst:DoPeriodicTask(0.5, function()
+        if not self.inst:IsValid() then
+            return
+        end
+        if not text.inst or not text.inst:IsValid() then
+            text = ensure_hud_text(self)
+        end
         local stats = NetSim.GetStats()
         if not stats then
             text:Hide()
             return
         end
-        local stats_ref = ffi_get_stats ~= nil and stats[0] or stats
-        if stats_ref.enabled then
+        if stats.enabled then
             text:SetString(string.format(
                 "NetSim: delay=%dms jitter=%dms loss=%d%% | queued=%d sent=%d dropped=%d",
-                tonumber(stats_ref.delay_ms) or 0,
-                tonumber(stats_ref.jitter_ms) or 0,
-                math.floor((tonumber(stats_ref.loss_pct) or 0) + 0.5),
-                tonumber(stats_ref.queue_depth) or 0,
-                tonumber(stats_ref.packets_released) or 0,
-                tonumber(stats_ref.packets_dropped) or 0
+                tonumber(stats.delay_ms) or 0,
+                tonumber(stats.jitter_ms) or 0,
+                math.floor((tonumber(stats.loss_pct) or 0) + 0.5),
+                tonumber(stats.queue_depth) or 0,
+                tonumber(stats.packets_released) or 0,
+                tonumber(stats.packets_dropped) or 0
             ))
             text:Show()
         else

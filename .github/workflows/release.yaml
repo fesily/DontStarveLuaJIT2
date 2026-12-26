@@ -145,6 +145,81 @@ jobs:
           if [ "${{ matrix.target }}" = "windows" ]; then
             mkdir -p "${{ github.workspace }}/.angle-bincache"
           fi
+      - name: Setup LLVM / libclang (Native SDK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="${DST_SDK_CLANG_ROOT:-}"
+          if [ "${{ matrix.target }}" = "linux" ]; then
+            find_linux_clang_root() {
+              local d
+              for d in $(printf '%s\n' /usr/lib/llvm-* | sort -Vr) /usr/local /usr; do
+                [ -d "$d" ] || continue
+                [ -f "$d/include/clang-c/Index.h" ] || continue
+                [ -x "$d/bin/clang" ] || continue
+                compgen -G "$d/lib/libclang.so*" >/dev/null || continue
+                printf '%s\n' "$d"
+                return 0
+              done
+              return 1
+            }
+            if [ -z "$root" ]; then
+              root=$(find_linux_clang_root || true)
+            fi
+            if [ -z "$root" ]; then
+              echo "Installing clang and libclang-dev for Native SDK contracts..."
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends clang libclang-dev
+              root=$(find_linux_clang_root || true)
+            fi
+            if [ -z "$root" ] || [ ! -f "$root/include/clang-c/Index.h" ] || [ ! -x "$root/bin/clang" ] || ! compgen -G "$root/lib/libclang.so*" >/dev/null; then
+              echo "::error title=Native SDK LLVM missing::no Linux LLVM root with include/clang-c/Index.h, lib/libclang.so*, and bin/clang"
+              exit 1
+            fi
+          elif [ "${{ matrix.target }}" = "windows" ]; then
+            find_windows_clang_root() {
+              local d u
+              for d in "${LLVM_ROOT:-}" "${ProgramFiles:-C:/Program Files}/LLVM" "C:/Program Files/LLVM" "C:/LLVM"; do
+                [ -n "$d" ] || continue
+                u=$(cygpath -u "$d" 2>/dev/null || printf '%s' "$d")
+                [ -f "$u/include/clang-c/Index.h" ] || continue
+                [ -f "$u/bin/clang.exe" ] || continue
+                if [ -f "$u/lib/libclang.lib" ] || [ -f "$u/lib/clang.lib" ]; then
+                  cygpath -m "$u"
+                  return 0
+                fi
+              done
+              return 1
+            }
+            if [ -z "$root" ]; then
+              root=$(find_windows_clang_root || true)
+            fi
+            if [ -z "$root" ]; then
+              echo "::error title=Native SDK LLVM missing::no Windows LLVM root found; install LLVM or set DST_SDK_CLANG_ROOT"
+              exit 1
+            fi
+            u=$(cygpath -u "$root" 2>/dev/null || printf '%s' "$root")
+            win_lib="$u/lib/libclang.lib"
+            if [ ! -f "$win_lib" ]; then
+              win_lib="$u/lib/clang.lib"
+            fi
+            if [ ! -f "$u/include/clang-c/Index.h" ] || [ ! -f "$u/bin/clang.exe" ] || [ ! -f "$win_lib" ]; then
+              echo "::error title=Native SDK LLVM incomplete::${root} lacks include/clang-c/Index.h, bin/clang.exe, or libclang.lib/clang.lib"
+              exit 1
+            fi
+            root=$(cygpath -m "$u")
+            echo "$(cygpath -w "$u/bin")" >> "$GITHUB_PATH"
+            echo "Native SDK LLVM bin on PATH: $(cygpath -w "$u/bin")"
+          fi
+          echo "DST_SDK_CLANG_ROOT=$root" >> "$GITHUB_ENV"
+          echo "Native SDK LLVM root: $root"
+          if [ "${{ matrix.target }}" = "linux" ]; then
+            "$root/bin/clang" -print-resource-dir
+            ls -l "$root/include/clang-c/Index.h" "$root"/lib/libclang.so*
+          else
+            "$u/bin/clang.exe" -print-resource-dir
+            ls -l "$u/include/clang-c/Index.h" "$win_lib"
+          fi
       - name: Compute vcpkg binary-cache key
         id: vcpkg-abi
         # vcpkg names its binary-cache entries by an ABI hash that includes the
@@ -471,6 +546,9 @@ jobs:
           mkdir -p symbols dist
           shopt -s nullglob
           {
+            # Everything outside deps/ - Injector, plugins/plugin_* entries,
+            # co-located sdk_*.dll providers and plugin-private deps such as
+            # plugins/plugin_physics_jolt/dj_backend.dll (and Jolt.dll).
             find Mod -type f -name '*.dll' -not -path 'Mod/deps/*'
             # deps/ is third-party vcpkg; only the stock lua51 VM family gets symbols
             # here (its PDB is committed next to the dll).
