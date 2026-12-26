@@ -11,12 +11,17 @@
 #  endif
 #  include <Windows.h>
 #else
+#  include <algorithm>
 #  include <cerrno>
+#  include <cstring>
 #  include <dlfcn.h>
 #  include <fcntl.h>
+#  include <string_view>
 #  include <sys/stat.h>
 #  include <unistd.h>
+#  include <vector>
 #  if defined(__linux__)
+#    include <elf.h>
 #    include <link.h>
 #  endif
 #endif
@@ -151,6 +156,90 @@ bool path_is_regular_nolink(const std::filesystem::path& path) {
     return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 #endif
 }
+
+#if defined(__linux__)
+bool pread_exact(int fd, void* buffer, size_t length, off_t offset) {
+    auto* bytes = static_cast<char*>(buffer);
+    size_t done = 0;
+    while (done < length) {
+        const ssize_t count =
+                ::pread(fd, bytes + done, length - done, offset + static_cast<off_t>(done));
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (count == 0) return false;
+        done += static_cast<size_t>(count);
+    }
+    return true;
+}
+
+// Report whether the ELF shared object behind `fd` carries a DT_NEEDED entry
+// equal to `soname`. Conservative: any malformed or unreadable dynamic section
+// returns true so a dependency can never be silently resolved from outside the
+// pinned plugin directory.
+bool elf_fd_needs_library(int fd, std::string_view soname) {
+    Elf64_Ehdr header{};
+    if (!pread_exact(fd, &header, sizeof(header), 0)) return true;
+    if (header.e_ident[EI_MAG0] != ELFMAG0 || header.e_ident[EI_MAG1] != ELFMAG1 ||
+        header.e_ident[EI_MAG2] != ELFMAG2 || header.e_ident[EI_MAG3] != ELFMAG3 ||
+        header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB) {
+        return true;
+    }
+    if (header.e_shoff == 0 || header.e_shnum == 0 ||
+        header.e_shentsize != sizeof(Elf64_Shdr) || header.e_shnum > 65535) {
+        return true;
+    }
+    const uint64_t table_size = static_cast<uint64_t>(header.e_shnum) * sizeof(Elf64_Shdr);
+    if (table_size > 16u * 1024u * 1024u) return true;
+    std::vector<Elf64_Shdr> sections(header.e_shnum);
+    if (!pread_exact(fd, sections.data(), static_cast<size_t>(table_size),
+                     static_cast<off_t>(header.e_shoff))) {
+        return true;
+    }
+    const Elf64_Shdr* dynamic_section = nullptr;
+    for (const auto& section : sections) {
+        if (section.sh_type == SHT_DYNAMIC) {
+            dynamic_section = &section;
+            break;
+        }
+    }
+    if (!dynamic_section) return true;
+    if (dynamic_section->sh_link >= sections.size() || dynamic_section->sh_size == 0 ||
+        dynamic_section->sh_size % sizeof(Elf64_Dyn) != 0 ||
+        dynamic_section->sh_size > 1024u * 1024u) {
+        return true;
+    }
+    const Elf64_Shdr& strtab = sections[dynamic_section->sh_link];
+    if (strtab.sh_type != SHT_STRTAB || strtab.sh_size == 0 ||
+        strtab.sh_size > 64u * 1024u * 1024u) {
+        return true;
+    }
+    std::vector<Elf64_Dyn> entries(dynamic_section->sh_size / sizeof(Elf64_Dyn));
+    if (!pread_exact(fd, entries.data(), dynamic_section->sh_size,
+                     static_cast<off_t>(dynamic_section->sh_offset))) {
+        return true;
+    }
+    for (const auto& entry : entries) {
+        if (entry.d_tag == DT_NULL) break;
+        if (entry.d_tag != DT_NEEDED) continue;
+        const uint64_t offset = entry.d_un.d_val;
+        if (offset >= strtab.sh_size) return true;
+        const size_t available = static_cast<size_t>(
+                std::min<uint64_t>(strtab.sh_size - offset, 4096));
+        std::vector<char> value(available);
+        if (!pread_exact(fd, value.data(), available,
+                         static_cast<off_t>(strtab.sh_offset + offset))) {
+            return true;
+        }
+        const size_t length = ::strnlen(value.data(), available);
+        if (length < available && std::string_view(value.data(), length) == soname) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
 
 #if defined(_WIN32)
 bool win_inspect_handle(HANDLE handle, bool want_directory, BY_HANDLE_FILE_INFORMATION& info) {
@@ -358,7 +447,7 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
     }
     const std::string backend_name = path.filename().native();
     UniqueFd backend_fd{::openat(dir_fd.fd, backend_name.c_str(),
-                                 O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+                                 O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     if (backend_fd.fd < 0) {
         const int open_errno = errno;
         error = (open_errno == ELOOP ? "refusing symbolic link backend: "
@@ -378,7 +467,8 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
     // Pin the co-located Jolt dependency (when shipped) through the same
     // directory descriptor before any dlopen: a symlinked or non-regular
     // libJolt is rejected outright and never resolved by pathname.
-    UniqueFd jolt_fd{::openat(dir_fd.fd, kJoltFileName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    UniqueFd jolt_fd{::openat(dir_fd.fd, kJoltFileName,
+                              O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     if (jolt_fd.fd < 0) {
         const int open_errno = errno;
         if (open_errno != ENOENT) {
@@ -388,6 +478,16 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
                     ds::util::path_to_utf8(plugin_dir / std::filesystem::path(kJoltFileName));
             return false;
         }
+#  if defined(__linux__)
+        // libdj_backend dynamically links libJolt: a missing sibling must fail
+        // closed before dlopen instead of letting LD_LIBRARY_PATH or a preloaded
+        // SONAME satisfy DT_NEEDED from outside the plugin directory.
+        if (elf_fd_needs_library(backend_fd.fd, kJoltFileName)) {
+            error = "missing sibling " + std::string(kJoltFileName) + " in " +
+                    ds::util::path_to_utf8(plugin_dir);
+            return false;
+        }
+#  endif
     } else {
         struct stat jolt_st{};
         if (::fstat(jolt_fd.fd, &jolt_st) != 0 || !S_ISREG(jolt_st.st_mode)) {

@@ -19,6 +19,7 @@
 #  include <Windows.h>
 #else
 #  include <dlfcn.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -159,6 +160,73 @@ int main() {
     }
 #else
     // Linux: plain .so layout beside the plugin module.
+#if defined(DS_TEST_REAL_JOLT)
+    // 1. Missing sibling libJolt.so fails closed even with a decoy on
+    //    LD_LIBRARY_PATH. Runs first, while no Jolt image is loaded.
+    {
+        const fs::path pkg = base / "linux-missing-jolt" / "plugins" / "plugin_physics_jolt";
+        fs::create_directories(pkg, ec);
+        CHECK(copy_test_file(backend_src, pkg / backend_src.filename()));
+        const fs::path decoy = base / "linux-decoy";
+        CHECK(copy_test_file(fs::path{DS_TEST_REAL_JOLT}, decoy / "libJolt.so"));
+
+        const char* old_ld_path = std::getenv("LD_LIBRARY_PATH");
+        const std::string saved_ld_path = old_ld_path ? old_ld_path : "";
+        CHECK(::setenv("LD_LIBRARY_PATH", decoy.string().c_str(), 1) == 0);
+
+        const DJApi* api = reinterpret_cast<const DJApi*>(0x1);
+        void* handle = reinterpret_cast<void*>(0x1);
+        std::string error;
+        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
+                pkg / "plugin_physics_jolt.so", &api, &handle, error);
+        CHECK(!loaded);
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(error.find("missing sibling libJolt.so") != std::string::npos);
+        CHECK(dlopen((decoy / "libJolt.so").string().c_str(), RTLD_NOW | RTLD_NOLOAD) ==
+              nullptr);
+
+        if (old_ld_path) {
+            ::setenv("LD_LIBRARY_PATH", saved_ld_path.c_str(), 1);
+        } else {
+            ::unsetenv("LD_LIBRARY_PATH");
+        }
+    }
+#endif
+
+    // 2. FIFOs at the backend or Jolt filename are rejected immediately
+    //    without blocking.
+    {
+        const fs::path pkg = base / "linux-fifo-backend" / "plugins" / "plugin_physics_jolt";
+        fs::create_directories(pkg, ec);
+        CHECK(::mkfifo((pkg / backend_src.filename()).c_str(), 0600) == 0);
+        const DJApi* api = nullptr;
+        void* handle = nullptr;
+        std::string error;
+        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
+                pkg / "plugin_physics_jolt.so", &api, &handle, error);
+        CHECK(!loaded);
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(!error.empty());
+    }
+    {
+        const fs::path pkg = base / "linux-fifo-jolt" / "plugins" / "plugin_physics_jolt";
+        fs::create_directories(pkg, ec);
+        CHECK(copy_test_file(backend_src, pkg / backend_src.filename()));
+        CHECK(::mkfifo((pkg / "libJolt.so").c_str(), 0600) == 0);
+        const DJApi* api = nullptr;
+        void* handle = nullptr;
+        std::string error;
+        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
+                pkg / "plugin_physics_jolt.so", &api, &handle, error);
+        CHECK(!loaded);
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(!error.empty());
+    }
+
+    // 3. Co-located libdj_backend.so + libJolt.so loads successfully.
     {
         const fs::path pkg = base / "linux" / "plugins" / "plugin_physics_jolt";
         fs::create_directories(pkg, ec);
