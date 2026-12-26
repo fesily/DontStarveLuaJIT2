@@ -124,7 +124,7 @@ def build_env(
     }
     if preload:
         env["LD_PRELOAD"] = str(dist / "bin64" / "linux" / "lib64" / "libInjector.so")
-        env["LD_LIBRARY_PATH"] = f"{dist / 'deps'}:{dist}"
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(map(str, (dist / "deps", dist)))
     if log_level:
         env["log_level"] = log_level
     if extra:

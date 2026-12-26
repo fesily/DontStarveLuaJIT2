@@ -1215,7 +1215,7 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
             if env.get(key) != expected:
                 errors.append(f"env {key}={env.get(key)!r}, expected {expected!r}")
         ld_raw = env.get("LD_LIBRARY_PATH", "")
-        ld_parts = ld_raw.split(":")
+        ld_parts = ld_raw.split(os.pathsep)
         if "" in ld_parts or len(ld_parts) != len(set(ld_parts)):
             errors.append(f"env LD_LIBRARY_PATH has empty/duplicate components: {ld_raw!r}")
         expected_ld = {str(staged / "deps"), str(staged)}

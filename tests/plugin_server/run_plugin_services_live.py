@@ -725,7 +725,7 @@ def copy_persist_tree_no_links(source_root: Path, dest_root: Path,
                 safe_copy_file(path, target, evidence, "evidence",
                                "preserved persist file")
                 raw = target.read_bytes()
-                manifest[str(rel)] = {
+                manifest[rel.as_posix()] = {
                     "size": len(raw),
                     "sha256": hashlib.sha256(raw).hexdigest(),
                 }

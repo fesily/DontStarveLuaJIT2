@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 import time
 from contextlib import ExitStack
@@ -19,11 +20,14 @@ if str(SELF) not in sys.path:
 
 from harness.cluster import enable_mod_in_shard  # noqa: E402
 from harness.executor import dedicated_executor, run_dedicated_case  # noqa: E402
+from harness.inject_env import _real_injector  # noqa: E402
 from harness.launch import DedicatedProc  # noqa: E402
 from harness.resources import temporary_path  # noqa: E402
+from isolation import manifest_sha256  # noqa: E402
 from sim_pause_checks import verify_tick_pause_cycle  # noqa: E402
 
 PROBE_FOLDER = "plugin_lg_probe"
+TOOLCHAIN = "workshop-3444078585"
 TOKEN_PREFIX = "[lg_probe] TOKEN "
 
 T_INJECT = float(os.environ.get("LG_T_INJECT", "60"))
@@ -39,6 +43,45 @@ INJECT_LOG_MARKERS = (
     ("LG_INJECT_OK", ("[core.vm]", "signature + ReplaceLuaModule OK")),
     ("LG_PLUGINS_OK", ("[native-sdk] loaded module:", "core.vm")),
 )
+
+
+def stage_toolchain(game_dir: Path, cleanup: ExitStack) -> dict[str, str]:
+    # The exact VM type marker comes from the toolchain's modmain.lua.
+    injector = _real_injector(game_dir)
+    if not injector:
+        raise FileNotFoundError("present requires a complete Injector mod package")
+    source = injector.resolve().parent
+    for name in ("modmain.lua", "modworldgenmain.lua", "modinfo.lua"):
+        if not (source / name).is_file():
+            raise FileNotFoundError(source / name)
+    if not (source / "plugins").is_dir():
+        raise FileNotFoundError(source / "plugins")
+    expected = manifest_sha256(source)
+    dest = game_dir / "mods" / TOOLCHAIN
+    dest.mkdir()
+    created = dest.stat()
+
+    def remove_staged() -> None:
+        if dest.is_symlink() or not os.path.samestat(created, dest.stat()):
+            raise RuntimeError(f"staged mod was replaced: {dest}")
+        shutil.rmtree(dest)
+
+    cleanup.callback(remove_staged)
+    shutil.copytree(source, dest, dirs_exist_ok=True)
+    if manifest_sha256(dest) != expected:
+        raise RuntimeError("staged toolchain differs from the source package")
+    env = {
+        "DS_LUAJIT_INJECTOR_DIR": str(dest),
+        "DS_LUAJIT_INJECTOR": str(dest / injector.name),
+        "DS_LUAJIT_PLUGIN_DIR": str(dest / "plugins"),
+    }
+    if sys.platform.startswith("linux"):
+        stub = dest / "bin64/linux/lib64/libInjector.so"
+        if not stub.is_file():
+            raise FileNotFoundError(stub)
+        env["LD_PRELOAD"] = str(stub)
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(map(str, (dest / "deps", dest)))
+    return env
 
 
 def stage_core_vm_absent(game_dir: Path, cleanup: ExitStack) -> None:
@@ -226,7 +269,10 @@ def main(argv: list[str]) -> int:
 
         force_mods = PROBE_FOLDER
         extra_env = {}
-        if args.scenario == "absent":
+        if args.scenario == "present":
+            extra_env = stage_toolchain(executor.game_dir, cleanup)
+            force_mods = f"{PROBE_FOLDER};{TOOLCHAIN}"
+        elif args.scenario == "absent":
             stage_core_vm_absent(executor.game_dir, cleanup)
             extra_env["DS_LUAJIT_FORCE_NO_CORE_VM"] = "1"
         elif args.scenario == "vm_disabled":
@@ -241,6 +287,16 @@ def main(argv: list[str]) -> int:
         ) as server:
             if not check_server(server, args.scenario):
                 return 1
+            if args.scenario == "present":
+                lines = server.logs.joined().splitlines()
+                for marker, key in (
+                    ("[ds-bootstrap] loaded Injector: ", "DS_LUAJIT_INJECTOR"),
+                    ("[ds-plugin] info: plugin root: ", "DS_LUAJIT_PLUGIN_DIR"),
+                ):
+                    paths = {Path(line.partition(marker)[2].strip()) for line in lines if marker in line}
+                    if paths != {Path(extra_env[key])}:
+                        print(f"[lg] unexpected {key} load paths: {paths}", file=sys.stderr)
+                        return 1
             stable_marker.parent.mkdir(parents=True, exist_ok=True)
             stable_marker.write_text("1", encoding="utf-8")
             print("[lg] LG_STABLE written")

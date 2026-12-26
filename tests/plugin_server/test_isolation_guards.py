@@ -19,8 +19,10 @@ import stat
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
 PLUGIN_SERVER = Path(__file__).resolve().parent
@@ -32,6 +34,7 @@ import isolation  # noqa: E402
 import preflight_isolation_check as gate  # noqa: E402
 import protected_snapshot as snapshot_tool  # noqa: E402
 import run_live_acceptance  # noqa: E402
+import run_dedicated_sim_pause as pause  # noqa: E402
 import run_physics_jolt as jolt_helper  # noqa: E402
 import run_plugin_services_live as services  # noqa: E402
 import sim_pause_checks  # noqa: E402
@@ -232,7 +235,7 @@ def make_plan(sandbox: dict, *, root: Path | None = None) -> dict:
         "DS_LUAJIT_INJECTOR_DIR": str(staged),
         "DS_LUAJIT_PLUGIN_DIR": str(staged / "plugins"),
         "LD_PRELOAD": str(staged / "bin64" / "linux" / "lib64" / "libInjector.so"),
-        "LD_LIBRARY_PATH": f"{staged / 'deps'}:{staged}",
+        "LD_LIBRARY_PATH": os.pathsep.join(map(str, (staged / "deps", staged))),
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
@@ -448,7 +451,8 @@ class GatePositiveAndBypassTest(IsolationGuardBase):
 
     def test_duplicate_ld_library_path_rejected(self) -> None:
         plan = make_plan(self.sb)
-        plan["env"]["LD_LIBRARY_PATH"] += ":" + plan["env"]["LD_LIBRARY_PATH"].split(":")[0]
+        paths = plan["env"]["LD_LIBRARY_PATH"]
+        plan["env"]["LD_LIBRARY_PATH"] = paths + os.pathsep + paths.split(os.pathsep)[0]
         errors = self.verify(plan)
         self.assertTrue(any("duplicate" in error for error in errors), errors)
 
@@ -658,7 +662,34 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
                     probe.close()
                     break
 
-    def test_userid_hash_lan_port_and_proc_udp_helpers(self) -> None:
+    def test_pause_requires_complete_mod_and_stages_one_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            game = Path(temp)
+            (game / "mods").mkdir()
+            source = game / "package"
+            (source / "plugins").mkdir(parents=True)
+            injector = source / "Injector.dll"
+            injector.touch()
+            stub = source / "bin64/linux/lib64/libInjector.so"
+            stub.parent.mkdir(parents=True)
+            stub.touch()
+            dest = game / "mods" / pause.TOOLCHAIN
+            with patch.object(pause, "_real_injector", return_value=injector), ExitStack() as cleanup:
+                with self.assertRaises(FileNotFoundError):
+                    pause.stage_toolchain(game, cleanup)
+                for name in ("modinfo.lua", "modmain.lua", "modworldgenmain.lua"):
+                    (source / name).touch()
+                env = pause.stage_toolchain(game, cleanup)
+                self.assertEqual(env["DS_LUAJIT_INJECTOR_DIR"], str(dest))
+                self.assertEqual(env["DS_LUAJIT_INJECTOR"], str(dest / injector.name))
+                self.assertEqual(env["DS_LUAJIT_PLUGIN_DIR"], str(dest / "plugins"))
+                self.assertFalse(injector.samefile(dest / injector.name))
+                with self.assertRaises(FileExistsError):
+                    pause.stage_toolchain(game, cleanup)
+            self.assertFalse(dest.exists())
+            self.assertTrue(injector.exists())
+
+    def test_userid_hash_and_lan_port(self) -> None:
         import hashlib
         self.assertEqual(
             services.userid_summary_hash("run123", "76561198000000000"),
@@ -669,13 +700,26 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
             10999,
         )
         self.assertIsNone(services.parse_actual_lan_port("no port line"))
+        chosen = services.free_lan_udp_port()
+        self.assertTrue(10998 <= chosen <= 11018)
+
+    def test_udp_requires_matching_port_and_inode(self) -> None:
+        table = "header\n1: 0100007F:2AF7 0 0 0 0 0 0 0 123\n"
+        with patch.object(services, "_process_socket_inodes", return_value={"123"}) as owned, \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(Path, "read_text", return_value=table):
+            self.assertTrue(services.process_has_udp_port(42, 10999, 0))
+            self.assertFalse(services.process_has_udp_port(42, 10998, 0))
+            owned.return_value = {"456"}
+            self.assertFalse(services.process_has_udp_port(42, 10999, 0))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc socket tables")
+    def test_live_proc_udp_socket(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind(("0.0.0.0", 0))
             port = sock.getsockname()[1]
             self.assertTrue(services.process_has_udp_port(os.getpid(), port, 1.0))
             self.assertFalse(services.process_has_udp_port(os.getpid(), 0, 0.1))
-        chosen = services.free_lan_udp_port()
-        self.assertTrue(10998 <= chosen <= 11018)
 
     def test_prepare_private_sandbox_minimal_fake_game(self) -> None:
         import prepare_private_sandbox as prep
