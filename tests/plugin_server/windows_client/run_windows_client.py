@@ -17,6 +17,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -39,9 +40,19 @@ from harness.mods import write_test_params  # noqa: E402
 GAME_VERSION = "768999"
 STEAM_APPID = "322330"
 CLIENT_EXE_NAME = "dontstarve_steam_x64.exe"
+CLIENT_EXE_NAMES = (
+    "dontstarve_steam_x64.exe",  # 64-bit client
+    "dontstarve_steam.exe",      # legacy 32-bit wrapper/client name
+    "dontstarve_steam_x86.exe",  # 32-bit client
+)
 WORKSHOP_FOLDER = "workshop-3444078585"
 FORCE_MODS = "plugin_lc_probe;stress_test_bot;workshop-3444078585"
 MAX_TIMEOUT_SECONDS = 1800.0
+CLOSE_GRACE_SECONDS = 60.0
+UNSAFEDATA_ROTATE_FILES = (
+    "ds_luajit_boot.log",       # InjectorBootstrap boot log
+    "ds_luajit_injector.path",  # InjectorBootstrap install marker
+)
 TOKEN_PREFIX = "[lc_probe] TOKEN "
 FATAL_PATTERNS = (
     "Access violation",
@@ -51,25 +62,44 @@ FATAL_PATTERNS = (
 )
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
+# InjectorHostConfig::getEnvOrCmdValue prefers the environment over command
+# line/game arguments, and the engine/Steam SDK also reads several process env
+# keys. Strip these case-insensitively before applying private values.
+CONFLICT_ENV_KEYS = frozenset(name.upper() for name in (
+    "persistent_storage_root", "conf_dir", "config_dir", "ugc_directory",
+    "force_enable_mods", "AppVersionDevPatch",
+    "cluster", "shard", "ownerdir",
+    "DontStarveInjectorDisable", "DisableGameScriptsZip",
+    "LuajitWaitDebuggerEnable", "DisableForceLoadLuaJITMod",
+    "GameInjectorNoDefaultBeforeCode", "disable_progress",
+    "enable_lua_debugger", "disable_lua_debugger_code_patch",
+    "lua_vm_type", "log_level",
+    "GAME_INJECTOR_FILE", "GAME_INJECTOR_ARGS", "GAME_LUA_MODULE_NAME",
+    "SteamAppId", "SteamGameId", "SteamOverlayGameId", "SteamClientLaunch",
+    "SteamAppUser", "SteamUserID", "SteamID",
+))
+CONFLICT_ENV_PREFIXES = ("DS_LUAJIT_", "STRESS_", "LC_HOST_")
+_VERSION_RE = re.compile(r"(?:Version:|Don't Starve Together:)\s*(\d{4,})\b")
+_BOT_DIRECT_RE = re.compile(r"\[StressBot\]\s*Connecting directly to\s+([0-9A-Fa-f:.]+):(\d+)\b")
+_ENGINE_DIRECT_RE = re.compile(r"DirectConnect (?:Ping|to)\s+([0-9A-Fa-f:.]+)\|(\d+)\b")
+_SPAWN_RE = re.compile(
+    r"\[StressBot\]\s*Sending spawn request:\s*character=([^,\s]+),\s*skin=([^,\s]+)\b"
+)
+
 USERID_LISTENER = r"""
--- [windows-private-client] local-only log evidence: real ThePlayer.userid.
-local function __wpc_emit_userid(tag)
+-- [windows-private-client] local-only evidence: only the local ThePlayer userid.
+local function __wpc_emit_theplayer_userid()
     local player = rawget(_G, "ThePlayer")
     if player == nil or player.userid == nil then
         return
     end
     print("[lc_probe] TOKEN LC_LOCAL_USERID " .. tostring(player.userid))
 end
-AddPlayerPostInit(function(player)
-    if player ~= nil and player.userid ~= nil then
-        print("[lc_probe] TOKEN LC_LOCAL_USERID " .. tostring(player.userid))
-    end
-end)
 AddSimPostInit(function()
     local TheWorld = rawget(_G, "TheWorld")
     if TheWorld and TheWorld.ListenForEvent then
         TheWorld:ListenForEvent("playeractivated", function()
-            __wpc_emit_userid("playeractivated")
+            __wpc_emit_theplayer_userid()
         end)
     end
 end)
@@ -152,9 +182,10 @@ def _assert_no_hardlink(path: Path, label: str) -> None:
 
 
 def _assert_private_path(path: Path | str, label: str, *, temp_root: Path | None = None) -> Path:
-    absolute = _abs(path)
-    if not absolute.is_absolute():
-        raise FixtureError(f"{label}: path must be absolute: {absolute}")
+    raw = Path(os.fspath(path))
+    if not raw.is_absolute():
+        raise FixtureError(f"{label}: path must be absolute: {raw}")
+    absolute = _abs(raw)
     root = _abs(temp_root or tempfile.gettempdir())
     if _norm(absolute) == _norm(root) or not _is_under(absolute, root):
         raise FixtureError(f"{label}: must live under private temp root {root}: {absolute}")
@@ -177,6 +208,8 @@ def _assert_private_path(path: Path | str, label: str, *, temp_root: Path | None
 def validate_private_roots(work_root: Path, game: Path, *, temp_root: Path | None = None) -> tuple[Path, Path]:
     work = _assert_private_path(work_root, "--work-root", temp_root=temp_root)
     game_abs = _assert_private_path(game, "--game", temp_root=temp_root)
+    if os.path.lexists(work) and not stat.S_ISDIR(os.lstat(work).st_mode):
+        raise FixtureError(f"--work-root must be a directory or absent: {work}")
     if _is_under(work, game_abs):
         raise FixtureError(f"--work-root must not be inside --game: {work} under {game_abs}")
     return work, game_abs
@@ -221,6 +254,18 @@ def _assert_private_file(path: Path, label: str, *, game: Path, required: bool =
         raise FixtureError(f"{label}: expected regular file: {absolute}")
     if st.st_nlink != 1:
         raise FixtureError(f"{label}: refuses hardlinked private file (nlink={st.st_nlink}): {absolute}")
+    return absolute
+
+
+def _assert_existing_private_dir(path: Path, *, container: Path, label: str) -> Path:
+    absolute = _abs(path)
+    if not _is_under(absolute, container):
+        raise FixtureError(f"{label}: must stay inside private tree {container}: {absolute}")
+    _assert_no_reparse_chain(absolute, label)
+    if not os.path.lexists(absolute):
+        raise FixtureError(f"{label}: missing required private directory: {absolute}")
+    if not stat.S_ISDIR(os.lstat(absolute).st_mode):
+        raise FixtureError(f"{label}: expected directory: {absolute}")
     return absolute
 
 
@@ -278,7 +323,12 @@ def _write_fresh_file(path: Path, data: bytes, *, label: str) -> Path:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(absolute, flags, 0o644)
     try:
-        os.write(fd, data)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(f"{label}: short write to {absolute}")
+            view = view[written:]
     finally:
         os.close(fd)
     _assert_no_reparse_chain(absolute, label)
@@ -305,6 +355,49 @@ def _fresh_dir(path: Path, *, container: Path, label: str) -> Path:
     return _ensure_private_dir(absolute, container=container, label=label)
 
 
+def _preflight_regular_target(path: Path, label: str) -> None:
+    if not os.path.lexists(path):
+        return
+    if _is_reparse(path):
+        raise FixtureError(f"{label}: refuses reparse point: {path}")
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise FixtureError(f"{label}: expected regular file or absence: {path}")
+    if st.st_nlink != 1:
+        raise FixtureError(f"{label}: refuses hardlinked file (nlink={st.st_nlink}): {path}")
+
+
+def preflight_game_targets(game: Path) -> None:
+    """Refuse unsafe existing targets before prepare writes anything."""
+    game = _abs(game)
+    mods = _assert_existing_private_dir(game / "mods", container=game, label="mods")
+    bin64 = _assert_existing_private_dir(game / "bin64", container=game, label="bin64")
+    for folder in ("plugin_lc_probe", "stress_test_bot"):
+        target = mods / folder
+        if os.path.lexists(target):
+            if _is_reparse(target):
+                raise FixtureError(f"{folder}: refuses reparse point: {target}")
+            _assert_tree_writable(target, folder)
+    _preflight_regular_target(mods / "modsettings.lua", "modsettings.lua")
+    data = game / "data"
+    if os.path.lexists(data):
+        if _is_reparse(data) or not stat.S_ISDIR(os.lstat(data).st_mode):
+            raise FixtureError(f"data: expected private directory: {data}")
+        unsafe = data / "unsafedata"
+        if os.path.lexists(unsafe):
+            if _is_reparse(unsafe):
+                raise FixtureError(f"unsafedata: refuses reparse point: {unsafe}")
+            if not stat.S_ISDIR(os.lstat(unsafe).st_mode):
+                raise FixtureError(f"unsafedata: expected private directory: {unsafe}")
+            _assert_tree_writable(unsafe, "unsafedata")
+            for known in UNSAFEDATA_ROTATE_FILES:
+                _preflight_regular_target(unsafe / known, f"unsafedata/{known}")
+    for name in ("steam_appid.txt", "DontStarveInjector_client.log", "FunctionRelocation.log"):
+        _preflight_regular_target(bin64 / name, name)
+    for stale in bin64.glob("*Injector*.log"):
+        _preflight_regular_target(stale, stale.name)
+
+
 def validate_private_game(game: Path) -> dict[str, Path]:
     game = _abs(game)
     _assert_no_reparse_chain(game, "--game")
@@ -314,11 +407,11 @@ def validate_private_game(game: Path) -> dict[str, Path]:
     version = version_path.read_text(encoding="utf-8", errors="replace").strip()
     if version != GAME_VERSION:
         raise FixtureError(f"game version mismatch: expected {GAME_VERSION}, got {version!r}")
-    bin64 = _ensure_private_dir(game / "bin64", container=game, label="bin64")
+    bin64 = _assert_existing_private_dir(game / "bin64", container=game, label="bin64")
     exe = _assert_private_file(bin64 / CLIENT_EXE_NAME, "client exe", game=game)
     for name in ("Winmm.dll", "steam_api64.dll"):
         _assert_private_file(bin64 / name, name, game=game)
-    mods = _ensure_private_dir(game / "mods", container=game, label="mods")
+    mods = _assert_existing_private_dir(game / "mods", container=game, label="mods")
     workshop = _assert_private_file(
         mods / WORKSHOP_FOLDER / "Injector.dll", "private Injector.dll", game=game
     ).parent
@@ -327,6 +420,13 @@ def validate_private_game(game: Path) -> dict[str, Path]:
     _assert_no_reparse_chain(plugins, "private plugins")
     if not plugins.is_dir():
         raise FixtureError(f"private plugins directory missing: {plugins}")
+    _assert_tree_writable(plugins, "private plugins")
+    deps = _abs(workshop / "deps")
+    if os.path.lexists(deps):
+        _assert_no_reparse_chain(deps, "private deps")
+        if not stat.S_ISDIR(os.lstat(deps).st_mode):
+            raise FixtureError(f"private deps is not a directory: {deps}")
+        _assert_tree_writable(deps, "private deps")
     if os.path.lexists(mods / "service_probe"):
         raise FixtureError("service_probe must not be installed in the private game")
     return {
@@ -388,13 +488,13 @@ def stage_fixture_mods(game: Path, params: dict[str, str]) -> dict[str, Path]:
         settings_lines.append(f'ForceEnableMod("{folder}")')
     _write_text(mods / "modsettings.lua", "\n".join(settings_lines) + "\n", label="modsettings.lua")
 
-    unsafe = game / "data" / "unsafedata"
     _ensure_private_dir(game / "data", container=game, label="data")
-    if os.path.lexists(unsafe):
-        if _is_reparse(unsafe):
-            raise FixtureError(f"refuses reparse unsafedata: {unsafe}")
-        _remove_tree_safe(unsafe, "unsafedata")
-    _ensure_private_dir(unsafe, container=game, label="unsafedata")
+    unsafe = _ensure_private_dir(game / "data" / "unsafedata", container=game, label="unsafedata")
+    for known in UNSAFEDATA_ROTATE_FILES:
+        target = unsafe / known
+        if os.path.lexists(target):
+            _preflight_regular_target(target, f"unsafedata/{known}")
+            target.unlink()
 
     bin64 = game / "bin64"
     for log_name in ("DontStarveInjector_client.log", "FunctionRelocation.log"):
@@ -413,12 +513,14 @@ def stage_fixture_mods(game: Path, params: dict[str, str]) -> dict[str, Path]:
     return {"probe": probe, "bot": bot, "modsettings": mods / "modsettings.lua", "unsafedata": unsafe}
 
 
-def build_client_command(game: Path, persist_root: Path) -> list[str]:
+def build_client_command(game: Path, persist_root: Path, ugc_root: Path) -> list[str]:
     exe = _abs(game / "bin64" / CLIENT_EXE_NAME)
     return [
         str(exe),
+        "-offline",
         "-persistent_storage_root", str(_abs(persist_root)),
         "-conf_dir", "DoNotStarveTogether",
+        "-ugc_directory", str(_abs(ugc_root)),
         "-windowed", "-width", "1280", "-height", "720",
     ]
 
@@ -427,12 +529,12 @@ def build_client_env(paths: dict[str, Path], base_env: dict[str, str] | None = N
     env = dict(os.environ if base_env is None else base_env)
     for key in list(env):
         upper = key.upper()
-        if upper.startswith(("DS_LUAJIT_", "STRESS_", "LC_HOST_")) or key == "force_enable_mods":
+        if upper in CONFLICT_ENV_KEYS or upper.startswith(CONFLICT_ENV_PREFIXES):
             env.pop(key, None)
     env.update({
         "DS_LUAJIT_INJECTOR": str(paths["injector"]),
         "DS_LUAJIT_PLUGIN_DIR": str(paths["plugins"]),
-        "DS_LUAJIT_LOG_LEVEL": "info",
+        "log_level": "info",
         "force_enable_mods": FORCE_MODS,
     })
     return env
@@ -446,19 +548,21 @@ def prepare_workspace(
     timeout = validate_timeout(timeout)
     work, game = validate_private_roots(work_root, game, temp_root=temp_root)
     paths = validate_private_game(game)
+    preflight_game_targets(game)
     _ensure_private_dir(work, container=work, label="work root")
     attempt = Path(tempfile.mkdtemp(prefix=time.strftime("run-%Y%m%d_%H%M%S_"), dir=work))
     _assert_no_reparse_chain(attempt, "attempt root")
     logs = _ensure_private_dir(attempt / "logs", container=attempt, label="logs")
     persist = _ensure_private_dir(attempt / "persist", container=attempt, label="persist")
+    ugc = _ensure_private_dir(attempt / "ugc", container=attempt, label="ugc")
     params = test_params(ip, port)
     appid = prepare_steam_appid(game)
     staged = stage_fixture_mods(game, params)
-    command = build_client_command(game, persist)
+    command = build_client_command(game, persist, ugc)
     env = build_client_env(paths)
     env_keys = {k: env[k] for k in (
         "DS_LUAJIT_INJECTOR", "DS_LUAJIT_PLUGIN_DIR",
-        "DS_LUAJIT_LOG_LEVEL", "force_enable_mods",
+        "log_level", "force_enable_mods",
     )}
     prepared = {
         "schema_version": 1,
@@ -470,6 +574,7 @@ def prepare_workspace(
         "attempt_root": str(attempt),
         "persistent_storage_root": str(persist),
         "conf_dir": "DoNotStarveTogether",
+        "ugc_directory": str(ugc),
         "cwd": str(paths["bin64"]),
         "client_exe": str(paths["exe"]),
         "steam_appid_file": str(appid),
@@ -492,10 +597,28 @@ def prepare_workspace(
         "raw_dir": str(attempt / "raw"),
         "timeout_seconds": timeout,
         "userid_local_only": None,
+        "userid_valid": False,
+        "version_observed": False,
+        "direct_connect_observed": False,
+        "wilson_observed": False,
+        "release_before_active": False,
         "player_active": False,
         "world_ready": False,
         "release_file": None,
         "release_seen": False,
+        "release_content": None,
+        "observed": {
+            "versions": [],
+            "bot_direct_connects": [],
+            "engine_direct_connects": [],
+            "spawn_requests": [],
+            "userid_values": [],
+            "tokens": [],
+            "player_active": False,
+            "world_ready": False,
+            "mod_loaded": False,
+            "release_seen": False,
+        },
         "process": None,
         "exit_code": None,
         "passed": False,
@@ -577,7 +700,8 @@ def _process_image_path(pid: int) -> str | None:
         k32.CloseHandle(handle)
 
 
-def enumerate_processes() -> list[dict]:
+def _snapshot_process_entries() -> list[dict]:
+    """Process name/PID snapshot only; never opens unrelated processes."""
     _require_windows()
     k32 = _kernel32()
     snapshot = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
@@ -590,18 +714,23 @@ def enumerate_processes() -> list[dict]:
         entry.dwSize = ctypes.sizeof(entry)
         ok = k32.Process32FirstW(snapshot, ctypes.byref(entry))
         while ok:
-            pid = int(entry.th32ProcessID)
-            name = entry.szExeFile
-            rows.append({"pid": pid, "name": name, "image_path": None if pid == 0 else _process_image_path(pid)})
+            rows.append({"pid": int(entry.th32ProcessID), "name": entry.szExeFile})
             ok = k32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         k32.CloseHandle(snapshot)
     return rows
 
 
+def processes_named_any(names: tuple[str, ...]) -> list[dict]:
+    targets = {name.casefold() for name in names}
+    matches = [p for p in _snapshot_process_entries() if p["name"].casefold() in targets]
+    for row in matches:
+        row["image_path"] = _process_image_path(row["pid"]) if row["pid"] else None
+    return matches
+
+
 def processes_named(name: str) -> list[dict]:
-    target = name.casefold()
-    return [p for p in enumerate_processes() if p["name"].casefold() == target]
+    return processes_named_any((name,))
 
 
 def _process_creation_time(pid: int) -> int | None:
@@ -706,7 +835,7 @@ def verify_process_record(
 
 
 def _assert_no_foreign_client(own_pid: int | None = None) -> None:
-    found = processes_named(CLIENT_EXE_NAME)
+    found = processes_named_any(CLIENT_EXE_NAMES)
     foreign = [p for p in found if p["pid"] != own_pid]
     if foreign:
         details = ", ".join(f"{p['pid']}:{p['image_path'] or p['name']}" for p in foreign)
@@ -714,7 +843,7 @@ def _assert_no_foreign_client(own_pid: int | None = None) -> None:
 
 
 def _steam_processes() -> list[dict]:
-    return [p for p in enumerate_processes() if p["name"].casefold() == "steam.exe"]
+    return processes_named("steam.exe")
 
 
 # --------------------------------------------------------------------- launch / observation
@@ -728,9 +857,16 @@ class _OwnedProcess:
         self.lines: list[str] = []
         self.tokens: dict[str, list[str]] = {}
         self.fatal = False
+        self.versions: set[str] = set()
+        self.bot_direct: set[tuple[str, int]] = set()
+        self.engine_direct: set[tuple[str, int]] = set()
+        self.spawn_requests: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._log_handle = None
+        self._scan_path: str | None = None
+        self._scan_pos = 0
+        self._scan_pending = ""
         self.creation_time: int | None = None
         self.verified = False
 
@@ -762,21 +898,65 @@ class _OwnedProcess:
             parts = payload.split(None, 1)
             if parts:
                 self.tokens.setdefault(parts[0], []).append(parts[1].strip() if len(parts) > 1 else "")
+        for match in _VERSION_RE.finditer(line):
+            self.versions.add(match.group(1))
+        for match in _BOT_DIRECT_RE.finditer(line):
+            self.bot_direct.add((match.group(1), int(match.group(2))))
+        for match in _ENGINE_DIRECT_RE.finditer(line):
+            self.engine_direct.add((match.group(1), int(match.group(2))))
+        for match in _SPAWN_RE.finditer(line):
+            self.spawn_requests.add((match.group(1), match.group(2)))
         if any(pattern.lower() in line.lower() for pattern in FATAL_PATTERNS):
             self.fatal = True
 
     def scan_log_file(self, path: Path) -> None:
-        if not path.is_file() or _is_reparse(path):
+        """Incrementally consume only newly appended client_log bytes."""
+        if _is_reparse(path):
             return
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            st = os.stat(path)
         except OSError:
             return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        key = _norm(path)
+        if self._scan_path != key:
+            self._scan_path = key
+            self._scan_pos = 0
+            self._scan_pending = ""
+        if st.st_size < self._scan_pos:
+            self._scan_pos = 0
+            self._scan_pending = ""
+        if st.st_size == self._scan_pos:
+            return
+        try:
+            with path.open("rb") as stream:
+                stream.seek(self._scan_pos)
+                chunk = stream.read(1 << 20)
+        except OSError:
+            return
+        if not chunk:
+            return
+        self._scan_pos += len(chunk)
+        text = self._scan_pending + chunk.decode("utf-8", errors="replace")
+        parts = text.split("\n")
+        self._scan_pending = parts.pop()
         with self._lock:
-            for line in text.splitlines():
-                if line not in self.lines:
-                    self.lines.append(line)
+            for line in parts:
+                line = line.rstrip("\r")
+                self.lines.append(line)
                 self._record_line(line)
+
+    def observed_snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "versions": sorted(self.versions),
+                "bot_direct_connects": [list(item) for item in sorted(self.bot_direct)],
+                "engine_direct_connects": [list(item) for item in sorted(self.engine_direct)],
+                "spawn_requests": [list(item) for item in sorted(self.spawn_requests)],
+                "userid_values": list(self.tokens.get("LC_LOCAL_USERID", [])),
+                "tokens": sorted(self.tokens),
+            }
 
     def snapshot_lines(self) -> list[str]:
         with self._lock:
@@ -909,35 +1089,120 @@ def _collect_raw_logs(prepared: dict, logs_dir: Path) -> list[str]:
         dst = raw_dir / base
         try:
             _write_fresh_file(dst, src.read_bytes(), label=f"raw/{base}")
-        except OSError:
+        except Exception:
             continue
         copied.append(str(dst))
     return copied
 
 
+def _sync_observations(prepared: dict, owned: _OwnedProcess | None) -> None:
+    if owned is None:
+        return
+    snapshot = owned.observed_snapshot()
+    observed = prepared.setdefault("observed", {})
+    observed.update({
+        "versions": snapshot["versions"],
+        "bot_direct_connects": snapshot["bot_direct_connects"],
+        "engine_direct_connects": snapshot["engine_direct_connects"],
+        "spawn_requests": snapshot["spawn_requests"],
+        "userid_values": snapshot["userid_values"],
+        "tokens": snapshot["tokens"],
+        "player_active": bool(prepared.get("player_active")),
+        "world_ready": bool(prepared.get("world_ready")),
+        "mod_loaded": "LG_CLIENT_MOD_LOADED" in snapshot["tokens"],
+        "release_seen": bool(prepared.get("release_seen")),
+        "release_content": prepared.get("release_content"),
+    })
+    bodies = snapshot["userid_values"]
+    if bodies:
+        prepared["userid_local_only"] = bodies[-1]
+
+
+def _valid_userid(value: str) -> bool:
+    text = (value or "").strip()
+    if len(text) < 3 or len(text) > 128:
+        return False
+    if text.lower() in {"nil", "null", "none", "false", "unknown"}:
+        return False
+    return all(33 <= ord(char) <= 126 and not char.isspace() for char in text)
+
+
+def _evaluate_success(
+    prepared: dict, result: dict, expected_ip: str, expected_port: int,
+) -> list[str]:
+    observed = prepared.get("observed") or {}
+    errors: list[str] = []
+    versions = set(observed.get("versions") or [])
+    if versions != {GAME_VERSION}:
+        errors.append(f"version evidence mismatch: observed={sorted(versions)} expected={GAME_VERSION}")
+    prepared["version_observed"] = versions == {GAME_VERSION}
+
+    target = (expected_ip, int(expected_port))
+    bot = {(str(ip), int(port)) for ip, port in observed.get("bot_direct_connects") or []}
+    engine = {(str(ip), int(port)) for ip, port in observed.get("engine_direct_connects") or []}
+    if bot != {target}:
+        errors.append(f"bot direct-connect evidence mismatch: observed={sorted(bot)} expected={[target]}")
+    if engine != {target}:
+        errors.append(f"engine direct-connect evidence mismatch: observed={sorted(engine)} expected={[target]}")
+    prepared["direct_connect_observed"] = bot == {target} and engine == {target}
+
+    spawns = {(str(char), str(skin)) for char, skin in observed.get("spawn_requests") or []}
+    wilson_ok = bool(spawns) and all(char == "wilson" for char, _ in spawns) and \
+        ("wilson", "wilson_none") in spawns
+    if not wilson_ok:
+        errors.append(f"Wilson spawn evidence mismatch: observed={sorted(spawns)}")
+    prepared["wilson_observed"] = wilson_ok
+
+    userids = set(observed.get("userid_values") or [])
+    userid_ok = len(userids) == 1 and _valid_userid(next(iter(userids)))
+    prepared["userid_valid"] = userid_ok
+    if not userids:
+        errors.append("missing real ThePlayer.userid evidence (LC_LOCAL_USERID)")
+    elif len(userids) != 1:
+        errors.append("conflicting ThePlayer.userid evidence observed")
+    elif not userid_ok:
+        errors.append("invalid ThePlayer.userid evidence observed")
+
+    if not result.get("player_active"):
+        errors.append("PLAYER_ACTIVE not observed")
+    if result.get("release_before_active") or prepared.get("release_before_active"):
+        errors.append("premature release file observed before PLAYER_ACTIVE")
+    if not result.get("release_seen"):
+        errors.append("external release file not observed")
+    if result.get("exit_code") != 0:
+        errors.append(f"owned client exit code {result.get('exit_code')} (expected 0)")
+    return errors
+
+
 def _wait_loop(owned: _OwnedProcess, client_log: Path, prepared: dict, *, mode: str,
-               release: Path | None, deadline: float, poll: float = 0.25) -> dict:
-    result = {"player_active": False, "world_ready": False, "release_seen": False,
-              "release_content": None, "exit_code": None, "forced": False}
+               release: Path | None, deadline: float, result: dict,
+               close_timeout: float = CLOSE_GRACE_SECONDS, poll: float = 0.25) -> dict:
     while True:
         now = time.monotonic()
         if now >= deadline:
-            raise FixtureError(f"{mode} timeout waiting for {'release file' if result['player_active'] else 'PLAYER_ACTIVE'}")
+            raise FixtureError(
+                f"{mode} timeout waiting for "
+                f"{'release file' if result['player_active'] else 'PLAYER_ACTIVE'}"
+            )
         owned.scan_log_file(client_log)
         if owned.fatal:
             raise FixtureError("fatal error marker observed in client log")
         if owned.has_token("LG_CLIENT_MOD_LOADED"):
             result["mod_loaded"] = True
+            prepared["mod_loaded"] = True
         if owned.has_token("LG_CLIENT_WORLD_READY"):
             result["world_ready"] = True
+            prepared["world_ready"] = True
         if not result["player_active"] and owned.has_token("LG_CLIENT_PLAYER_ACTIVE"):
             result["player_active"] = True
-            bodies = owned.token_bodies("LC_LOCAL_USERID")
-            if bodies:
-                prepared["userid_local_only"] = bodies[-1]
             prepared["player_active"] = True
-            prepared["world_ready"] = bool(result["world_ready"])
-            print("[wpc] LG_CLIENT_PLAYER_ACTIVE observed; waiting for external release file", flush=True)
+            _sync_observations(prepared, owned)
+            print(
+                f"[wpc] LG_CLIENT_PLAYER_ACTIVE observed userid_local="
+                f"{prepared.get('userid_local_only') or 'missing'}; waiting for external release file",
+                flush=True,
+            )
+        _sync_observations(prepared, owned)
         if result["player_active"]:
             if not owned.alive():
                 raise FixtureError(
@@ -947,13 +1212,20 @@ def _wait_loop(owned: _OwnedProcess, client_log: Path, prepared: dict, *, mode: 
             _assert_no_foreign_client(own_pid=owned.proc.pid)
             if release is not None and release_file_ready(release):
                 result["release_seen"] = True
+                prepared["release_seen"] = True
                 try:
                     result["release_content"] = release.read_text(encoding="utf-8", errors="replace")[:4096]
                 except OSError:
                     result["release_content"] = None
+                prepared["release_content"] = result["release_content"]
+                _sync_observations(prepared, owned)
                 print("[wpc] release file observed; closing owned client", flush=True)
                 break
         else:
+            if release is not None and release_file_ready(release):
+                result["release_before_active"] = True
+                prepared["release_before_active"] = True
+                raise FixtureError("release file appeared before PLAYER_ACTIVE; refusing premature release")
             if not owned.alive():
                 raise FixtureError(
                     f"owned client exited before PLAYER_ACTIVE (code={owned.proc.returncode})"
@@ -961,7 +1233,7 @@ def _wait_loop(owned: _OwnedProcess, client_log: Path, prepared: dict, *, mode: 
             owned.verify_identity()
             _assert_no_foreign_client(own_pid=owned.proc.pid)
         time.sleep(poll)
-    code, forced = owned.close_own(timeout_timeout=60.0, deadline=deadline)
+    code, forced = owned.close_own(timeout_timeout=close_timeout, deadline=None)
     result["exit_code"] = code
     result["forced"] = forced
     if forced:
@@ -972,15 +1244,33 @@ def _wait_loop(owned: _OwnedProcess, client_log: Path, prepared: dict, *, mode: 
     return result
 
 
+def preflight_launch(
+    work_root: Path, game: Path, release_path: Path, timeout: float,
+    *, temp_root: Path | None = None,
+) -> None:
+    """Read-only launch gate that must pass before prepare writes anything."""
+    validate_timeout(timeout)
+    _work, game_abs = validate_private_roots(work_root, game, temp_root=temp_root)
+    validate_private_game(game_abs)
+    release = _assert_private_path(release_path, "--release-file", temp_root=temp_root)
+    _assert_no_reparse_chain(release, "release file")
+    if os.path.lexists(release):
+        raise FixtureError(f"refusing stale release file: {release}")
+    if not _steam_processes():
+        raise FixtureError("authorized Steam client (steam.exe) is not running; refusing to start/restart it")
+    _assert_no_foreign_client()
+
+
 def launch_prepared(prepared_bundle: dict, *, release_path: Path, timeout: float, shutdown_timeout: float = 60.0) -> int:
     prepared = prepared_bundle["prepared"]
     paths = prepared_bundle["paths"]
     logs_dir = prepared_bundle["logs"]
     persist = prepared_bundle["persist"]
-    game = Path(prepared["game"])
     exe = Path(prepared["client_exe"])
     bin64 = Path(prepared["cwd"])
-    release = _abs(release_path)
+    expected_ip = str(prepared["direct_connect"]["ip"])
+    expected_port = int(prepared["direct_connect"]["port"])
+    release = _assert_private_path(release_path, "--release-file")
     if os.path.lexists(release):
         raise FixtureError(f"refusing stale release file: {release}")
     if timeout > MAX_TIMEOUT_SECONDS:
@@ -999,67 +1289,117 @@ def launch_prepared(prepared_bundle: dict, *, release_path: Path, timeout: float
         raise FixtureError(f"stdout log path already exists (logs must be fresh): {log_path}")
     client_log = persist / "DoNotStarveTogether" / "client_log.txt"
     started_at = _local_now()
-    print(f"[wpc] launching private client: {command[0]} (pid pending, cwd={bin64})", flush=True)
-    proc = subprocess.Popen(
-        command,
-        cwd=str(bin64),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=False,
-    )
-    owned = _OwnedProcess(proc, exe, command, log_path)
-    owned.start_reader()
-    prepared["process"] = {"pid": proc.pid, "image_path": None, "command_line": None,
-                           "creation_time": None, "exit_code": None}
-    prepared["release_file"] = str(release)
-    prepared["started_at_local"] = started_at
     errors: list[str] = []
-    result = {"player_active": False, "release_seen": False, "exit_code": None, "forced": False}
+    result = {
+        "player_active": False, "world_ready": False, "mod_loaded": False,
+        "release_seen": False, "release_before_active": False,
+        "release_content": None, "exit_code": None, "forced": False,
+    }
+    proc: subprocess.Popen | None = None
+    owned: _OwnedProcess | None = None
     deadline = time.monotonic() + timeout
+    print(f"[wpc] launching private client: {command[0]} (pid pending, cwd={bin64})", flush=True)
     try:
-        try:
-            info = owned.verify_identity()
-            prepared["process"].update({
-                "pid": proc.pid,
-                "image_path": info["image_path"],
-                "command_line": info["command_line"],
-                "creation_time": info["creation_time"],
-                "argv": info["argv"],
-            })
-            print(f"[wpc] verified owned pid={proc.pid} image={info['image_path']}", flush=True)
-            result = _wait_loop(
-                owned, client_log, prepared, mode="release",
-                release=release, deadline=deadline,
-            )
-        except Exception as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
-            if owned.alive():
-                code, forced = owned.close_own(timeout_timeout=shutdown_timeout, deadline=deadline)
-                prepared["process"]["exit_code"] = code
-                prepared["process"]["forced_shutdown"] = forced
-            else:
-                owned._join_reader()
-                prepared["process"]["exit_code"] = proc.returncode
-        else:
-            prepared["process"]["exit_code"] = result["exit_code"]
-            prepared["process"]["forced_shutdown"] = result["forced"]
+        proc = subprocess.Popen(
+            command,
+            cwd=str(bin64),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=False,
+        )
+        owned = _OwnedProcess(proc, exe, command, log_path)
+        prepared["process"] = {"pid": proc.pid, "image_path": None, "command_line": None,
+                               "creation_time": None, "exit_code": None}
+        prepared["release_file"] = str(release)
+        prepared["started_at_local"] = started_at
+        owned.start_reader()
+        info = owned.verify_identity()
+        prepared["process"].update({
+            "pid": proc.pid,
+            "image_path": info["image_path"],
+            "command_line": info["command_line"],
+            "creation_time": info["creation_time"],
+            "argv": info["argv"],
+        })
+        print(f"[wpc] verified owned pid={proc.pid} image={info['image_path']}", flush=True)
+        result = _wait_loop(
+            owned, client_log, prepared, mode="release",
+            release=release, deadline=deadline, result=result,
+            close_timeout=shutdown_timeout,
+        )
+        prepared["process"]["exit_code"] = result["exit_code"]
+        prepared["process"]["forced_shutdown"] = result["forced"]
+    except Exception as exc:
+        errors.append(f"{type(exc).__name__}: {exc}")
+        if owned is not None:
+            try:
+                if owned.alive():
+                    code, forced = owned.close_own(timeout_timeout=shutdown_timeout, deadline=None)
+                    prepared.setdefault("process", {})["exit_code"] = code
+                    prepared["process"]["forced_shutdown"] = forced
+                else:
+                    owned._join_reader()
+                    if proc is not None:
+                        prepared.setdefault("process", {})["exit_code"] = proc.returncode
+            except Exception as cleanup_exc:
+                errors.append(f"cleanup: {type(cleanup_exc).__name__}: {cleanup_exc}")
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=5.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=5.0)
+                        except Exception:
+                            pass
     finally:
-        owned._join_reader()
-        prepared["exit_code"] = prepared["process"].get("exit_code")
-        prepared["player_active"] = bool(result["player_active"])
-        prepared["world_ready"] = bool(result["world_ready"])
-        prepared["release_seen"] = bool(result["release_seen"])
+        if owned is not None:
+            try:
+                if owned.alive():
+                    code, forced = owned.close_own(timeout_timeout=shutdown_timeout, deadline=None)
+                    prepared.setdefault("process", {})["exit_code"] = code
+                    prepared["process"]["forced_shutdown"] = forced
+            except Exception as cleanup_exc:
+                errors.append(f"final-cleanup: {type(cleanup_exc).__name__}: {cleanup_exc}")
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5.0)
+                    except Exception:
+                        pass
+            try:
+                owned._join_reader()
+            except Exception:
+                pass
+            _sync_observations(prepared, owned)
+        process = prepared.get("process")
+        if not isinstance(process, dict):
+            process = {}
+            prepared["process"] = process
+        prepared["exit_code"] = process.get("exit_code")
+        result["exit_code"] = prepared["exit_code"]
+        prepared["player_active"] = bool(result.get("player_active", False))
+        prepared["world_ready"] = bool(result.get("world_ready", False))
+        prepared["release_seen"] = bool(result.get("release_seen", False))
+        prepared["release_before_active"] = bool(result.get("release_before_active", False))
         prepared["release_content"] = result.get("release_content")
         prepared["finished_at_local"] = _local_now()
-        userid_bodies = owned.token_bodies("LC_LOCAL_USERID")
-        if userid_bodies:
-            prepared["userid_local_only"] = userid_bodies[-1]
-        prepared["token_names"] = sorted(owned.tokens)
-        prepared["passed"] = not errors and bool(result["release_seen"]) and prepared["exit_code"] == 0
+        _sync_observations(prepared, owned)
+        gate_errors = _evaluate_success(prepared, result, expected_ip, expected_port)
+        for gate_error in gate_errors:
+            if gate_error not in errors:
+                errors.append(gate_error)
+        prepared["token_names"] = list((prepared.get("observed") or {}).get("tokens", []))
+        prepared["passed"] = not errors
         prepared["errors"] = errors
-        prepared["raw_logs"] = _collect_raw_logs(prepared, logs_dir)
+        try:
+            prepared["raw_logs"] = _collect_raw_logs(prepared, logs_dir)
+        except Exception as raw_exc:
+            prepared["raw_logs"] = []
+            prepared["raw_log_error"] = f"{type(raw_exc).__name__}: {raw_exc}"
         _write_text(
             Path(prepared["attempt_root"]) / "evidence.json",
             json.dumps(prepared, indent=2) + "\n",
@@ -1070,7 +1410,7 @@ def launch_prepared(prepared_bundle: dict, *, release_path: Path, timeout: float
         return 1
     print(
         f"[wpc] PASS player_active=True exit_code={prepared['exit_code']} "
-        f"userid_local_recorded={prepared['userid_local_only'] is not None} "
+        f"userid_local_valid={prepared.get('userid_valid')} "
         f"evidence={Path(prepared['attempt_root']) / 'evidence.json'}",
         flush=True,
     )
@@ -1114,9 +1454,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         validate_timeout(args.timeout)
         validate_connect(args.connect_ip, args.connect_port)
+        if args.release_file is not None and not args.release_file.is_absolute():
+            raise FixtureError(f"--release-file must be absolute: {args.release_file}")
         if args.mode == "launch":
             if args.release_file is None:
                 raise FixtureError("--release-file is required in --mode launch")
+            preflight_launch(args.work_root, args.game, args.release_file, args.timeout)
         bundle = prepare_workspace(
             args.work_root, args.game, args.connect_ip, args.connect_port, timeout=args.timeout,
         )
