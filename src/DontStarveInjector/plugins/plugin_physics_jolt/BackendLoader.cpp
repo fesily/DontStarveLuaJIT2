@@ -12,7 +12,13 @@
 #  include <Windows.h>
 #else
 #  include <dlfcn.h>
+#  include <fcntl.h>
+#  include <limits.h>
 #  include <sys/stat.h>
+#  include <unistd.h>
+#  if defined(__linux__)
+#    include <link.h>
+#  endif
 #endif
 
 namespace physics_jolt_plugin {
@@ -52,6 +58,37 @@ struct LibraryGuard {
         void* value = handle;
         handle = nullptr;
         return value;
+    }
+};
+#endif
+
+#if defined(_WIN32)
+struct UniqueHandle {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    explicit UniqueHandle(HANDLE value = INVALID_HANDLE_VALUE) : handle(value) {}
+    UniqueHandle(const UniqueHandle&) = delete;
+    UniqueHandle& operator=(const UniqueHandle&) = delete;
+    ~UniqueHandle() {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
+    HANDLE get() const { return handle; }
+    void reset(HANDLE value) {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+        handle = value;
+    }
+};
+#else
+struct UniqueFd {
+    int fd = -1;
+    explicit UniqueFd(int value = -1) : fd(value) {}
+    UniqueFd(const UniqueFd&) = delete;
+    UniqueFd& operator=(const UniqueFd&) = delete;
+    ~UniqueFd() {
+        if (fd >= 0) ::close(fd);
+    }
+    void reset(int value) {
+        if (fd >= 0) ::close(fd);
+        fd = value;
     }
 };
 #endif
@@ -101,6 +138,22 @@ bool path_is_regular_nolink(const std::filesystem::path& path) {
     return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 #endif
 }
+
+#if defined(_WIN32)
+bool win_inspect_handle(HANDLE handle, bool want_directory, BY_HANDLE_FILE_INFORMATION& info) {
+    if (handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return false;
+    }
+    return ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == want_directory;
+}
+
+bool win_same_identity(const BY_HANDLE_FILE_INFORMATION& a,
+                       const BY_HANDLE_FILE_INFORMATION& b) {
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+           a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+}
+#endif
 
 // Materialize a plugin-private module (dj_backend, Jolt) from its ".pkg" twin
 // before loading it. Every link check is done on all platforms: a symlinked or
@@ -183,8 +236,50 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         error = "empty backend path";
         return false;
     }
+    const std::filesystem::path plugin_dir =
+            path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
 
 #if defined(_WIN32)
+    // Pin the plugin directory and the verified module files open across
+    // LoadLibraryExW: sharing read only blocks rename/delete/write while still
+    // letting the loader map the image read-only.
+    UniqueHandle dir_handle{CreateFileW(
+            plugin_dir.wstring().c_str(),
+            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    BY_HANDLE_FILE_INFORMATION dir_info{};
+    if (!win_inspect_handle(dir_handle.get(), true, dir_info)) {
+        error = "cannot pin plugin directory: " + ds::util::path_to_utf8(plugin_dir);
+        return false;
+    }
+    UniqueHandle backend_handle{CreateFileW(path.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
+                                            nullptr)};
+    BY_HANDLE_FILE_INFORMATION backend_info{};
+    if (!win_inspect_handle(backend_handle.get(), false, backend_info)) {
+        error = "cannot open backend file: " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    UniqueHandle jolt_handle;
+    const auto jolt_path = plugin_dir / std::filesystem::path(kJoltFileName);
+    if (path_is_link(jolt_path)) {
+        error = "refusing symbolic link or reparse point dependency: " +
+                ds::util::path_to_utf8(jolt_path);
+        return false;
+    }
+    std::error_code jolt_ec;
+    if (std::filesystem::exists(jolt_path, jolt_ec)) {
+        jolt_handle.reset(CreateFileW(jolt_path.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                      nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
+                                      nullptr));
+        BY_HANDLE_FILE_INFORMATION jolt_info{};
+        if (!win_inspect_handle(jolt_handle.get(), false, jolt_info)) {
+            error = "cannot pin co-located dependency: " + ds::util::path_to_utf8(jolt_path);
+            return false;
+        }
+    }
+
     // Avoid modal "Bad Image"/critical-error UI while probing a broken DLL.
     const UINT previous_mode =
             SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX | SEM_NOGPFAULTERRORBOX);
@@ -210,6 +305,25 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         return false;
     }
     LibraryGuard guard(raw_handle);
+    std::wstring module_path(32768, L'\0');
+    const DWORD module_len =
+            GetModuleFileNameW(guard.handle, module_path.data(),
+                               static_cast<DWORD>(module_path.size()));
+    if (module_len == 0 || module_len >= module_path.size()) {
+        error = "cannot resolve loaded backend path for " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    module_path.resize(module_len);
+    UniqueHandle loaded_handle{CreateFileW(
+            module_path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    BY_HANDLE_FILE_INFORMATION loaded_info{};
+    if (!win_inspect_handle(loaded_handle.get(), false, loaded_info) ||
+        !win_same_identity(loaded_info, backend_info)) {
+        error = "loaded backend identity mismatch for " + ds::util::path_to_utf8(path);
+        return false;
+    }
     auto get_api = reinterpret_cast<const DJApi* (*)(uint32_t)>(
             GetProcAddress(guard.handle, "dj_get_api"));
     if (!get_api) {
@@ -220,6 +334,22 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         return false;
     }
 #else
+    UniqueFd dir_fd{::open(plugin_dir.c_str(),
+                           O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
+    struct stat dir_st{};
+    if (dir_fd.fd < 0 || ::fstat(dir_fd.fd, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode)) {
+        error = "cannot pin plugin directory: " + ds::util::path_to_utf8(plugin_dir);
+        return false;
+    }
+    const std::string backend_name = path.filename().native();
+    UniqueFd backend_fd{::openat(dir_fd.fd, backend_name.c_str(),
+                                 O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    struct stat backend_st{};
+    if (backend_fd.fd < 0 || ::fstat(backend_fd.fd, &backend_st) != 0 ||
+        !S_ISREG(backend_st.st_mode)) {
+        error = "cannot open backend file: " + ds::util::path_to_utf8(path);
+        return false;
+    }
     void* raw_handle = dlopen(path.native().c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!raw_handle) {
         const char* last = dlerror();
@@ -227,6 +357,31 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         return false;
     }
     LibraryGuard guard(raw_handle);
+#  if defined(__linux__)
+    struct link_map* loaded_map = nullptr;
+    if (dlinfo(guard.handle, RTLD_DI_LINKMAP, &loaded_map) != 0 || loaded_map == nullptr ||
+        loaded_map->l_name == nullptr || loaded_map->l_name[0] == '\0') {
+        error = "cannot resolve loaded backend path for " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    char origin[PATH_MAX] = {};
+    if (dlinfo(guard.handle, RTLD_DI_ORIGIN, origin) != 0 || origin[0] == '\0') {
+        error = "cannot resolve loaded backend directory for " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    struct stat loaded_st{};
+    if (::stat(loaded_map->l_name, &loaded_st) != 0 ||
+        loaded_st.st_dev != backend_st.st_dev || loaded_st.st_ino != backend_st.st_ino) {
+        error = "loaded backend identity mismatch for " + ds::util::path_to_utf8(path);
+        return false;
+    }
+    struct stat origin_st{};
+    if (::stat(origin, &origin_st) != 0 || origin_st.st_dev != dir_st.st_dev ||
+        origin_st.st_ino != dir_st.st_ino) {
+        error = "loaded backend directory mismatch for " + ds::util::path_to_utf8(path);
+        return false;
+    }
+#  endif
     auto get_api = reinterpret_cast<const DJApi* (*)(uint32_t)>(
             dlsym(guard.handle, "dj_get_api"));
     if (!get_api) {

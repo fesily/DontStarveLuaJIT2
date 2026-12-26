@@ -468,17 +468,132 @@ class LegacyLayoutPruneTest(unittest.TestCase):
 
     def test_packaged_plugin_twin_is_not_pruned_as_stale(self) -> None:
         source, target, game = self._setup()
+        suffix = dm.platform_module_suffix()
+        module_name = "plugin_dummy" + suffix
+        (source / "plugins" / "plugin_dummy" / module_name).write_text("platform module")
         pkg = target / "plugins" / "plugin_dummy"
         pkg.mkdir(parents=True)
-        (pkg / "plugin_dummy.dll.pkg").write_text("old twin")
-        (pkg / "sdk_removed.dll").write_text("stale provider")
+        (pkg / (module_name + ".pkg")).write_text("old twin")
+        (pkg / ("sdk_removed" + suffix)).write_text("stale provider")
 
         result = dm.deploy(source, target, game_dir=game)
         self.assertTrue(result["packaged"])
-        self.assertEqual(result["pruned"], ["plugins/plugin_dummy/sdk_removed.dll"])
-        self.assertTrue((pkg / "plugin_dummy.dll").is_file())
-        self.assertEqual((pkg / "plugin_dummy.dll.pkg").read_text(), "plugin")
-        self.assertFalse((pkg / "sdk_removed.dll").exists())
+        self.assertEqual(
+            result["pruned"], ["plugins/plugin_dummy/sdk_removed" + suffix]
+        )
+        self.assertTrue((pkg / module_name).is_file())
+        self.assertEqual((pkg / module_name).read_text(), "platform module")
+        self.assertEqual((pkg / (module_name + ".pkg")).read_text(), "platform module")
+        self.assertFalse((pkg / ("sdk_removed" + suffix)).exists())
+
+    def test_packaged_allows_both_twin_kinds_and_prunes_unshipped(self) -> None:
+        source, target, game = self._setup()
+        suffix = dm.platform_module_suffix()
+        module_name = "plugin_dummy" + suffix
+        (source / "plugins" / "plugin_dummy" / module_name).write_text("platform module")
+        pkg = target / "plugins" / "plugin_dummy"
+        pkg.mkdir(parents=True)
+        (pkg / (module_name + ".pkg")).write_text("old platform twin")
+        (pkg / ("ghost" + suffix + ".pkg")).write_text("stale ghost platform")
+        (pkg / "ghost_published.dll.pkg").write_text("stale ghost published")
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertTrue(result["packaged"])
+        self.assertEqual(
+            sorted(result["pruned"]),
+            sorted(
+                [
+                    "plugins/plugin_dummy/ghost" + suffix + ".pkg",
+                    "plugins/plugin_dummy/ghost_published.dll.pkg",
+                ]
+            ),
+        )
+        self.assertEqual((pkg / module_name).read_text(), "platform module")
+        self.assertEqual((pkg / (module_name + ".pkg")).read_text(), "platform module")
+        if suffix == ".dll":
+            # On Windows the platform-suffix twin and the published_name twin coincide.
+            self.assertEqual((pkg / "plugin_dummy.dll").read_text(), "platform module")
+            self.assertEqual((pkg / "plugin_dummy.dll.pkg").read_text(), "platform module")
+        else:
+            self.assertEqual((pkg / "plugin_dummy.dll").read_text(), "plugin")
+            self.assertEqual((pkg / "plugin_dummy.dll.pkg").read_text(), "plugin")
+        self.assertFalse((pkg / ("ghost" + suffix + ".pkg")).exists())
+        self.assertFalse((pkg / "ghost_published.dll.pkg").exists())
+
+    def test_unpackaged_deploy_prunes_stale_pkg_twins(self) -> None:
+        source, target, game = self._setup()
+        foreign = ".dll" if dm.platform_module_suffix() != ".dll" else ".so"
+        pkg = target / "plugins" / "plugin_dummy"
+        pkg.mkdir(parents=True)
+        stale = pkg / ("plugin_dummy" + foreign + ".pkg")
+        stale.write_text("stale")
+
+        result = dm.deploy(source, target, game_dir=game)
+        self.assertFalse(result["packaged"])
+        self.assertIn(
+            "plugins/plugin_dummy/" + stale.name, result["pruned"]
+        )
+        self.assertFalse(stale.exists())
+
+
+class LinkSafetyTest(unittest.TestCase):
+    def _setup(self) -> tuple[Path, Path, Path]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        source = make_tree(root / "Mod")
+        game = root / "steamapps" / "common" / "Don't Starve Together"
+        (game / "bin64").mkdir(parents=True)
+        return source, root / "target", game
+
+    def test_linked_plugins_root_is_refused_before_any_write_or_prune(self) -> None:
+        source, target, game = self._setup()
+        outside = target.parent / "outside_plugins"
+        stale = outside / "plugin_network_sim"
+        stale.mkdir(parents=True)
+        (stale / "plugin_network_sim.dll.pkg").write_text("outside stale")
+        link = target / "plugins"
+        self.assertTrue(make_dir_link(link, outside))
+        self.addCleanup(remove_dir_link, link)
+
+        with self.assertRaises(RuntimeError):
+            dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual(
+            snapshot(outside),
+            {"plugin_network_sim/plugin_network_sim.dll.pkg": "outside stale"},
+        )
+        self.assertFalse((target / "modinfo.lua").exists())
+
+    def test_linked_deps_root_is_refused_before_any_write_or_prune(self) -> None:
+        source, target, game = self._setup()
+        outside = target.parent / "outside_deps"
+        outside.mkdir(parents=True)
+        (outside / "dj_backend.dll").write_text("outside dep")
+        link = target / "deps"
+        self.assertTrue(make_dir_link(link, outside))
+        self.addCleanup(remove_dir_link, link)
+
+        with self.assertRaises(RuntimeError):
+            dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual((outside / "dj_backend.dll").read_text(), "outside dep")
+        self.assertFalse((target / "modinfo.lua").exists())
+
+    def test_linked_shipped_plugin_package_is_refused(self) -> None:
+        source, target, game = self._setup()
+        outside = target.parent / "outside_package"
+        outside.mkdir(parents=True)
+        (outside / "plugin_dummy.dll").write_text("outside plugin")
+        link = target / "plugins" / "plugin_dummy"
+        self.assertTrue(make_dir_link(link, outside))
+        self.addCleanup(remove_dir_link, link)
+
+        with self.assertRaises(RuntimeError):
+            dm.deploy(source, target, game_dir=game)
+
+        self.assertEqual((outside / "plugin_dummy.dll").read_text(), "outside plugin")
+        self.assertFalse((target / "modinfo.lua").exists())
 
 
 class SkipRuleTest(unittest.TestCase):

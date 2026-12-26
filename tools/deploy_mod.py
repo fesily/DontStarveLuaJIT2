@@ -112,6 +112,28 @@ def _is_reparse_or_symlink(path: Path) -> bool:
     return False
 
 
+def _require_real_dir(path: Path, what: str) -> None:
+    if _is_reparse_or_symlink(path):
+        raise RuntimeError("%s is a symbolic link or reparse point: %s" % (what, path))
+
+
+def _reject_linked_components(dst: Path, target_root: Path) -> None:
+    """Reject a destination whose existing path components include a link."""
+    try:
+        rel = dst.relative_to(target_root)
+    except ValueError as exc:
+        raise RuntimeError("destination escapes target root: %s" % dst) from exc
+    if _is_reparse_or_symlink(target_root):
+        raise RuntimeError("target root is a symbolic link or reparse point: %s" % target_root)
+    current = target_root
+    for part in rel.parts:
+        current = current / part
+        if _is_reparse_or_symlink(current):
+            raise RuntimeError(
+                "refusing to follow symbolic link or reparse point: %s" % current
+            )
+
+
 def platform_module_suffix() -> str:
     """Module suffix the current platform's runtime maps (PackagedModule.hpp)."""
     if sys.platform.startswith("win"):
@@ -132,8 +154,14 @@ def tree_is_packaged(root: Path, module_suffix: str) -> bool:
     """True when the tree ships any `<name><module suffix>.pkg` twin."""
     if not root.is_dir():
         return False
-    for dirpath, _dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if not _is_reparse_or_symlink(Path(dirpath, d))
+        )
         for name in filenames:
+            path = Path(dirpath, name)
+            if _is_reparse_or_symlink(path):
+                continue
             if _is_twin(name, module_suffix):
                 return True
     return False
@@ -243,11 +271,24 @@ def _same_bytes(a: Path, b: Path) -> bool:
         return False
 
 
-def _copy_if_changed(src: Path, dst: Path) -> bool:
+def _copy_if_changed(
+    src: Path, dst: Path, *, target_root: Path | None = None
+) -> bool:
     """Copy `src` over `dst` unless the bytes match; returns True when written."""
+
+    def guard() -> None:
+        if target_root is not None:
+            _reject_linked_components(dst, target_root)
+        elif _is_reparse_or_symlink(dst) or _is_reparse_or_symlink(dst.parent):
+            raise RuntimeError(
+                "refusing to follow symbolic link or reparse point: %s" % dst
+            )
+
+    guard()
     if dst.is_file() and _same_bytes(src, dst):
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
+    guard()
     shutil.copy2(src, dst)
     return True
 
@@ -274,7 +315,11 @@ def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
     """
     src_plugins = source / "plugins"
     dst_plugins = target / "plugins"
-    if not src_plugins.is_dir() or not dst_plugins.is_dir():
+    if (
+        not src_plugins.is_dir()
+        or _is_reparse_or_symlink(dst_plugins)
+        or not dst_plugins.is_dir()
+    ):
         return []
     stale: list[Path] = []
     for entry in sorted(dst_plugins.iterdir()):
@@ -289,30 +334,42 @@ def _stale_plugin_entries(source: Path, target: Path) -> list[Path]:
     return stale
 
 
-def _allowed_plugin_files(source_pkg: Path, module_suffix: str) -> set[Path]:
+def _allowed_plugin_files(
+    source_pkg: Path, pkg_name: str, module_suffix: str, packaged: bool
+) -> set[Path]:
     """Package-relative files a deploy may leave inside one plugins/<pkg> dir."""
     allowed: set[Path] = set()
     if not source_pkg.is_dir():
         return allowed
+    package_root = Path("plugins") / pkg_name
     for path in source_pkg.rglob("*"):
         if not path.is_file():
             continue
         rel = path.relative_to(source_pkg)
         allowed.add(rel)
         name = rel.name
+        if packaged:
+            published = published_name(package_root / rel).relative_to(package_root)
+            allowed.add(published)
+            if name.endswith(module_suffix):
+                allowed.add(rel.with_name(name + ".pkg"))
         if _is_twin(name, module_suffix):
             allowed.add(rel.with_name(name[: -len(".pkg")]))
-        elif name.endswith(module_suffix):
-            allowed.add(rel.with_name(name + ".pkg"))
     return allowed
 
 
-def _stale_package_files(source: Path, target: Path, module_suffix: str) -> list[Path]:
+def _stale_package_files(
+    source: Path, target: Path, module_suffix: str, packaged: bool
+) -> list[Path]:
     """Files inside plugins/<pkg>/ that source no longer ships (removed provider,
     removed private dependency, removed .pkg twin or materialized dll)."""
     src_plugins = source / "plugins"
     dst_plugins = target / "plugins"
-    if not src_plugins.is_dir() or not dst_plugins.is_dir():
+    if (
+        not src_plugins.is_dir()
+        or _is_reparse_or_symlink(dst_plugins)
+        or not dst_plugins.is_dir()
+    ):
         return []
     stale: list[Path] = []
     for pkg in sorted(dst_plugins.iterdir()):
@@ -323,7 +380,7 @@ def _stale_package_files(source: Path, target: Path, module_suffix: str) -> list
         src_pkg = src_plugins / pkg.name
         if not src_pkg.is_dir():
             continue  # whole package directory is pruned by _stale_plugin_entries
-        allowed = _allowed_plugin_files(src_pkg, module_suffix)
+        allowed = _allowed_plugin_files(src_pkg, pkg.name, module_suffix, packaged)
         for dirpath, dirnames, filenames in os.walk(pkg):
             dirnames[:] = sorted(
                 d for d in dirnames if not _is_reparse_or_symlink(Path(dirpath, d))
@@ -337,7 +394,9 @@ def _stale_package_files(source: Path, target: Path, module_suffix: str) -> list
     return stale
 
 
-def _stale_legacy_layout(source: Path, target: Path, module_suffix: str) -> list[Path]:
+def _stale_legacy_layout(
+    source: Path, target: Path, module_suffix: str, packaged: bool
+) -> list[Path]:
     """Retired deps/<owned private dep> files and stale plugin-dir files."""
     stale: list[Path] = []
     target_deps = target / "deps"
@@ -347,7 +406,7 @@ def _stale_legacy_layout(source: Path, target: Path, module_suffix: str) -> list
                 continue
             if entry.is_file() and entry.name.lower() in LEGACY_PRIVATE_DEP_NAMES:
                 stale.append(entry)
-    stale.extend(_stale_package_files(source, target, module_suffix))
+    stale.extend(_stale_package_files(source, target, module_suffix, packaged))
     return stale
 
 
@@ -374,8 +433,17 @@ def deploy(
 ) -> dict[str, object]:
     """Copy the package in `source` into `target`; returns counters."""
     module_suffix = platform_module_suffix()
+    _require_real_dir(target, "target")
+    _require_real_dir(target / "plugins", "target/plugins")
+    _require_real_dir(target / "deps", "target/deps")
     packaged = tree_is_packaged(target, module_suffix) if target.is_dir() else False
     files = _payload(source)
+    for rel in files:
+        _reject_linked_components(target / rel, target)
+        if packaged:
+            twin_rel = published_name(rel)
+            if twin_rel != rel:
+                _reject_linked_components(target / twin_rel, target)
     copied = unchanged = twins = 0
     errors: list[str] = []
 
@@ -386,7 +454,7 @@ def deploy(
             changed = (
                 not (dst.is_file() and _same_bytes(src, dst))
                 if dry_run
-                else _copy_if_changed(src, dst)
+                else _copy_if_changed(src, dst, target_root=target)
             )
         except OSError as exc:
             # A module the running game has mapped can be neither overwritten nor
@@ -404,7 +472,7 @@ def deploy(
         if dry_run:
             continue
         try:
-            _copy_if_changed(src, target / twin_rel)
+            _copy_if_changed(src, target / twin_rel, target_root=target)
         except OSError as exc:
             errors.append("%s: %s" % (twin_rel.as_posix(), exc.strerror or exc))
 
@@ -443,9 +511,9 @@ def deploy(
                 except OSError as exc:
                     errors.append("sdk: %s" % (exc.strerror or exc))
     stale_entries = _stale_plugin_entries(source, target)
-    stale_entries.extend(_stale_legacy_layout(source, target, module_suffix))
+    stale_entries.extend(_stale_legacy_layout(source, target, module_suffix, packaged))
     stale_entries = sorted(
-        {p.resolve(): p for p in stale_entries}.values(),
+        set(stale_entries),
         key=lambda p: p.relative_to(target).as_posix(),
     )
     for stale in stale_entries:
@@ -482,7 +550,8 @@ def deploy(
         if src_shell.is_file() and dst_bin.is_dir():
             try:
                 if not dry_run:
-                    _copy_if_changed(src_shell, dst_bin / src_shell.name)
+                    _copy_if_changed(src_shell, dst_bin / src_shell.name,
+                                     target_root=game_dir)
                 result["shell"] = dst_bin / src_shell.name
             except OSError as exc:
                 errors.append("bin64/Winmm.dll: %s" % (exc.strerror or exc))
@@ -490,7 +559,7 @@ def deploy(
             for src in runtime:
                 try:
                     if not dry_run:
-                        _copy_if_changed(src, dst_bin / src.name)
+                        _copy_if_changed(src, dst_bin / src.name, target_root=game_dir)
                     result["runtime"].append(src.name)
                 except OSError as exc:
                     errors.append("bin64/%s: %s" % (src.name, exc.strerror or exc))
@@ -567,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
             game_dir=game_dir,
             shell=not args.no_shell,
         )
-    except OSError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print("deploy: failed: %s" % exc, file=sys.stderr)
         return 1
 

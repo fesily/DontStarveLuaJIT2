@@ -36,6 +36,7 @@
 #    define NOMINMAX
 #  endif
 #  include <Windows.h>
+#  include <winternl.h>
 #else
 #  include <cerrno>
 #  include <fcntl.h>
@@ -334,6 +335,30 @@ inline bool is_link_path(const std::filesystem::path &p) {
     return !ec && std::filesystem::is_symlink(st);
 }
 
+#if !defined(_WIN32)
+// RAII POSIX file descriptor: no error path can leak an fd.
+struct UniqueFd {
+    int fd = -1;
+    UniqueFd() = default;
+    explicit UniqueFd(int value) : fd(value) {}
+    UniqueFd(const UniqueFd &) = delete;
+    UniqueFd &operator=(const UniqueFd &) = delete;
+    ~UniqueFd() { reset(); }
+    int get() const { return fd; }
+    void reset(int value = -1) {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+        fd = value;
+    }
+    int release() {
+        const int value = fd;
+        fd = -1;
+        return value;
+    }
+};
+#endif
+
 // Identity of a real directory (no symlink/reparse point followed).
 inline ds::plugin::PackRootIdentity pack_root_identity_impl(const std::filesystem::path &root) {
     ds::plugin::PackRootIdentity id;
@@ -359,17 +384,16 @@ inline ds::plugin::PackRootIdentity pack_root_identity_impl(const std::filesyste
     }
     CloseHandle(handle);
 #else
-    const int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) {
+    UniqueFd fd{::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
+    if (fd.get() < 0) {
         return id;
     }
     struct stat st{};
-    if (::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (::fstat(fd.get(), &st) == 0 && S_ISDIR(st.st_mode)) {
         id.device = static_cast<std::uint64_t>(st.st_dev);
         id.file = static_cast<std::uint64_t>(st.st_ino);
         id.valid = true;
     }
-    ::close(fd);
 #endif
     return id;
 }
@@ -504,6 +528,107 @@ inline std::wstring win_final_guid_path(HANDLE handle) {
     }
     buffer.resize(written);
     return buffer;
+}
+
+using NtCreateFileProc = LONG(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
+                                       PIO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG,
+                                       PVOID, ULONG);
+
+inline NtCreateFileProc nt_create_file() {
+    static const NtCreateFileProc proc = []() -> NtCreateFileProc {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) {
+            return nullptr;
+        }
+        return reinterpret_cast<NtCreateFileProc>(
+                reinterpret_cast<void *>(GetProcAddress(ntdll, "NtCreateFile")));
+    }();
+    return proc;
+}
+
+inline bool nt_missing_status(LONG status) {
+    // STATUS_OBJECT_NAME_NOT_FOUND / STATUS_NO_SUCH_FILE / STATUS_OBJECT_PATH_NOT_FOUND
+    return status == static_cast<LONG>(0xC0000034u) ||
+           status == static_cast<LONG>(0xC000000Fu) ||
+           status == static_cast<LONG>(0xC000003Au);
+}
+
+// Open one child component strictly relative to `root` (no pathname lookup of the
+// directory itself). Returns INVALID_HANDLE_VALUE and sets `status` on failure.
+inline HANDLE win_open_relative(HANDLE root, const std::wstring &name, ACCESS_MASK access,
+                                ULONG share, ULONG disposition, ULONG options, LONG &status) {
+    status = static_cast<LONG>(0xC0000001u); // STATUS_UNSUCCESSFUL
+    const NtCreateFileProc create = nt_create_file();
+    if (!create || root == INVALID_HANDLE_VALUE || name.empty() || name.size() > 0x7FFFu) {
+        return INVALID_HANDLE_VALUE;
+    }
+    UNICODE_STRING unicode{};
+    unicode.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+    unicode.MaximumLength = static_cast<USHORT>(unicode.Length + sizeof(wchar_t));
+    unicode.Buffer = const_cast<PWSTR>(name.c_str());
+    OBJECT_ATTRIBUTES attributes{};
+    attributes.Length = sizeof(attributes);
+    attributes.RootDirectory = root;
+    attributes.ObjectName = &unicode;
+    attributes.Attributes = OBJ_CASE_INSENSITIVE;
+    IO_STATUS_BLOCK io{};
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    status = create(&handle, access | SYNCHRONIZE, &attributes, &io, nullptr,
+                    disposition == FILE_CREATE ? FILE_ATTRIBUTE_NORMAL : 0, share, disposition,
+                    options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, nullptr, 0);
+    if (status < 0) {
+        return INVALID_HANDLE_VALUE;
+    }
+    return handle;
+}
+
+inline void win_unlink_open(HANDLE &handle) {
+    if (handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = TRUE;
+    SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition));
+    CloseHandle(handle);
+    handle = INVALID_HANDLE_VALUE;
+}
+
+using NtSetInformationFileProc = LONG(NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG,
+                                               FILE_INFORMATION_CLASS);
+
+inline NtSetInformationFileProc nt_set_information_file() {
+    static const NtSetInformationFileProc proc = []() -> NtSetInformationFileProc {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) {
+            return nullptr;
+        }
+        return reinterpret_cast<NtSetInformationFileProc>(
+                reinterpret_cast<void *>(GetProcAddress(ntdll, "NtSetInformationFile")));
+    }();
+    return proc;
+}
+
+// Publish `file` as `name` strictly inside `root` (FileRenameInformation with
+// RootDirectory): no pathname lookup of the directory itself. SetFileInformationByHandle
+// rejects a non-NULL RootDirectory with ERROR_INVALID_PARAMETER, so call the NT API.
+inline bool win_rename_relative(HANDLE file, HANDLE root, const std::wstring &name) {
+    const NtSetInformationFileProc set_info = nt_set_information_file();
+    if (!set_info || file == INVALID_HANDLE_VALUE || root == INVALID_HANDLE_VALUE ||
+        name.empty() || name.size() > 0x7FFFu) {
+        return false;
+    }
+    const ULONG name_bytes = static_cast<ULONG>(name.size() * sizeof(wchar_t));
+    std::vector<unsigned char> buffer(sizeof(FILE_RENAME_INFO) + name_bytes, 0);
+    auto *info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.data());
+    info->ReplaceIfExists = TRUE;
+    info->RootDirectory = root;
+    info->FileNameLength = name_bytes;
+    std::memcpy(info->FileName, name.data(), name_bytes);
+    IO_STATUS_BLOCK io{};
+    // FileRenameInformation == 10 (not exported as a constant by winternl.h).
+    const LONG status = set_info(file, &io, buffer.data(), static_cast<ULONG>(buffer.size()),
+                                 static_cast<FILE_INFORMATION_CLASS>(10));
+    return status >= 0;
 }
 #else
 inline bool fd_size(int fd, std::uint64_t &size) {
@@ -643,18 +768,30 @@ inline bool materialize_in_root(
     }
     const std::wstring twin_name = canon_name + L".pkg";
     const std::wstring tmp_name = detail::unique_temp_path(filename).native();
-    HANDLE root = CreateFileW(root_dir.c_str(), FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING,
-                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    // No FILE_SHARE_DELETE: holding this handle pins root_dir against rename/delete
+    // for the whole materialization.
+    HANDLE root = CreateFileW(
+            root_dir.c_str(),
+            FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES |
+                    SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (root == INVALID_HANDLE_VALUE) {
         return false;
     }
+    struct HandleGuard {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        explicit HandleGuard(HANDLE value) : handle(value) {}
+        ~HandleGuard() {
+            if (handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+        }
+    } root_guard{root};
     BY_HANDLE_FILE_INFORMATION root_info{};
     if (!GetFileInformationByHandle(root, &root_info) ||
         (root_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
         (root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        CloseHandle(root);
         return false;
     }
     if (expected_root != nullptr && expected_root->valid) {
@@ -662,63 +799,50 @@ inline bool materialize_in_root(
         const auto actual_file = (static_cast<std::uint64_t>(root_info.nFileIndexHigh) << 32) |
                                  static_cast<std::uint64_t>(root_info.nFileIndexLow);
         if (actual_device != expected_root->device || actual_file != expected_root->file) {
-            CloseHandle(root);
             return false;
         }
     }
-    const std::wstring root_final = detail::win_final_guid_path(root);
-    if (root_final.empty()) {
-        CloseHandle(root);
-        return false;
-    }
-    std::wstring base = root_final;
-    if (base.back() != L'\\') {
-        base += L'\\';
-    }
-    const auto open_child = [&](const std::wstring &name, DWORD access, DWORD share,
-                                DWORD creation, DWORD flags) -> HANDLE {
-        return CreateFileW((base + name).c_str(), access, share, nullptr, creation, flags, nullptr);
+    const auto open_relative = [&](const std::wstring &name, ACCESS_MASK access, ULONG share,
+                                   ULONG disposition, ULONG options, LONG &status) -> HANDLE {
+        return detail::win_open_relative(root, name, access, share, disposition, options, status);
     };
-    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    HANDLE twin = open_child(twin_name, GENERIC_READ, share, OPEN_EXISTING,
-                             FILE_FLAG_OPEN_REPARSE_POINT);
+    const ULONG share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const auto inspect_regular = [](HANDLE handle, BY_HANDLE_FILE_INFORMATION &info) -> bool {
+        return GetFileInformationByHandle(handle, &info) &&
+               (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+               (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+    LONG open_status = 0;
+    HANDLE twin = open_relative(twin_name, GENERIC_READ, share, FILE_OPEN,
+                                FILE_NON_DIRECTORY_FILE, open_status);
     if (twin == INVALID_HANDLE_VALUE) {
-        const DWORD open_error = GetLastError();
         bool present = false;
-        if (open_error == ERROR_FILE_NOT_FOUND || open_error == ERROR_PATH_NOT_FOUND) {
-            HANDLE canonical = open_child(canon_name, FILE_READ_ATTRIBUTES, share, OPEN_EXISTING,
-                                          FILE_FLAG_OPEN_REPARSE_POINT);
+        if (detail::nt_missing_status(open_status)) {
+            HANDLE canonical = open_relative(canon_name, FILE_READ_ATTRIBUTES | SYNCHRONIZE, share,
+                                             FILE_OPEN, FILE_NON_DIRECTORY_FILE, open_status);
             if (canonical != INVALID_HANDLE_VALUE) {
                 BY_HANDLE_FILE_INFORMATION info{};
-                present = GetFileInformationByHandle(canonical, &info) &&
-                          (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
-                          (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+                present = inspect_regular(canonical, info);
                 CloseHandle(canonical);
             }
         }
-        CloseHandle(root);
         return present;
     }
+    HandleGuard twin_guard{twin};
     BY_HANDLE_FILE_INFORMATION twin_info{};
-    if (!GetFileInformationByHandle(twin, &twin_info) ||
-        (twin_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-        (twin_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        CloseHandle(twin);
-        CloseHandle(root);
+    if (!inspect_regular(twin, twin_info)) {
         return false;
     }
     const auto canonical_state = [&]() -> int {
-        HANDLE canonical = open_child(canon_name, GENERIC_READ, share, OPEN_EXISTING,
-                                      FILE_FLAG_OPEN_REPARSE_POINT);
+        LONG status = 0;
+        HANDLE canonical = open_relative(canon_name, GENERIC_READ, share, FILE_OPEN,
+                                         FILE_NON_DIRECTORY_FILE, status);
         if (canonical == INVALID_HANDLE_VALUE) {
-            const DWORD error = GetLastError();
-            return (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? 0 : -1;
+            return detail::nt_missing_status(status) ? 0 : -1;
         }
         BY_HANDLE_FILE_INFORMATION info{};
         int result = -1;
-        if (GetFileInformationByHandle(canonical, &info) &&
-            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
-            (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        if (inspect_regular(canonical, info)) {
             result = detail::same_image_handles(canonical, twin) ? 1 : 0;
         }
         CloseHandle(canonical);
@@ -726,36 +850,28 @@ inline bool materialize_in_root(
     };
     int state = canonical_state();
     if (state == 1) {
-        CloseHandle(twin);
-        CloseHandle(root);
         return true;
     }
     if (state < 0) {
-        CloseHandle(twin);
-        CloseHandle(root);
         return false;
     }
     HANDLE temp = INVALID_HANDLE_VALUE;
     bool staged = false;
     std::vector<unsigned char> buffer(1u << 20);
     for (int attempt = 0; attempt < 2 && !staged; ++attempt) {
-        if (temp != INVALID_HANDLE_VALUE) {
-            CloseHandle(temp);
-            temp = INVALID_HANDLE_VALUE;
-            DeleteFileW((base + tmp_name).c_str());
-        }
+        detail::win_unlink_open(temp);
         LARGE_INTEGER zero{};
         SetFilePointerEx(twin, zero, nullptr, FILE_BEGIN);
-        temp = open_child(tmp_name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, CREATE_NEW,
-                          FILE_ATTRIBUTE_NORMAL);
+        LONG temp_status = 0;
+        temp = open_relative(tmp_name, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ,
+                             FILE_CREATE, FILE_NON_DIRECTORY_FILE, temp_status);
         if (temp == INVALID_HANDLE_VALUE) {
             break;
         }
         bool copied = true;
         for (;;) {
             DWORD got = 0;
-            if (!ReadFile(twin, buffer.data(), static_cast<DWORD>(buffer.size()), &got,
-                          nullptr)) {
+            if (!ReadFile(twin, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr)) {
                 copied = false;
                 break;
             }
@@ -780,14 +896,11 @@ inline bool materialize_in_root(
         if (!copied) {
             continue;
         }
-        HANDLE fresh = open_child(twin_name, GENERIC_READ, share, OPEN_EXISTING,
-                                  FILE_FLAG_OPEN_REPARSE_POINT);
+        LONG fresh_status = 0;
+        HANDLE fresh = open_relative(twin_name, GENERIC_READ, share, FILE_OPEN,
+                                     FILE_NON_DIRECTORY_FILE, fresh_status);
         BY_HANDLE_FILE_INFORMATION fresh_info{};
-        const bool fresh_ok =
-                fresh != INVALID_HANDLE_VALUE &&
-                GetFileInformationByHandle(fresh, &fresh_info) &&
-                (fresh_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
-                (fresh_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+        const bool fresh_ok = fresh != INVALID_HANDLE_VALUE && inspect_regular(fresh, fresh_info);
         const bool valid = fresh_ok && detail::looks_complete_win(temp) &&
                            detail::same_image_handles(temp, fresh);
         if (fresh != INVALID_HANDLE_VALUE) {
@@ -799,26 +912,16 @@ inline bool materialize_in_root(
         staged = true;
     }
     if (!staged) {
-        if (temp != INVALID_HANDLE_VALUE) {
-            CloseHandle(temp);
-            DeleteFileW((base + tmp_name).c_str());
-        }
-        CloseHandle(twin);
-        CloseHandle(root);
+        detail::win_unlink_open(temp);
         return false;
     }
     state = canonical_state();
     if (state == 1) {
-        CloseHandle(temp);
-        DeleteFileW((base + tmp_name).c_str());
-        CloseHandle(twin);
-        CloseHandle(root);
+        detail::win_unlink_open(temp);
         return true;
     }
-    if (!CloseHandle(temp)) {
-        DeleteFileW((base + tmp_name).c_str());
-        CloseHandle(twin);
-        CloseHandle(root);
+    if (state < 0) {
+        detail::win_unlink_open(temp);
         return false;
     }
     BY_HANDLE_FILE_INFORMATION root_now{};
@@ -826,36 +929,29 @@ inline bool materialize_in_root(
             GetFileInformationByHandle(root, &root_now) &&
             root_now.dwVolumeSerialNumber == root_info.dwVolumeSerialNumber &&
             root_now.nFileIndexHigh == root_info.nFileIndexHigh &&
-            root_now.nFileIndexLow == root_info.nFileIndexLow &&
-            detail::win_final_guid_path(root) == root_final;
+            root_now.nFileIndexLow == root_info.nFileIndexLow;
     if (!root_same) {
-        DeleteFileW((base + tmp_name).c_str());
-        CloseHandle(twin);
-        CloseHandle(root);
+        detail::win_unlink_open(temp);
         return false;
     }
-    const bool moved = MoveFileExW((base + tmp_name).c_str(), (base + canon_name).c_str(),
-                                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-    if (!moved) {
+    const bool renamed = detail::win_rename_relative(temp, root, canon_name);
+    if (!renamed) {
         const bool peer_won = canonical_state() == 1;
-        DeleteFileW((base + tmp_name).c_str());
-        CloseHandle(twin);
-        CloseHandle(root);
+        detail::win_unlink_open(temp);
         return peer_won;
     }
-    HANDLE published = open_child(canon_name, GENERIC_READ, share, OPEN_EXISTING,
-                                  FILE_FLAG_OPEN_REPARSE_POINT);
+    CloseHandle(temp);
+    temp = INVALID_HANDLE_VALUE;
+    LONG published_status = 0;
+    HANDLE published = open_relative(canon_name, GENERIC_READ, share, FILE_OPEN,
+                                     FILE_NON_DIRECTORY_FILE, published_status);
     bool okay = false;
     if (published != INVALID_HANDLE_VALUE) {
         BY_HANDLE_FILE_INFORMATION info{};
-        okay = GetFileInformationByHandle(published, &info) &&
-               (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
-               (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        okay = inspect_regular(published, info) &&
                detail::same_image_handles(published, twin);
         CloseHandle(published);
     }
-    CloseHandle(twin);
-    CloseHandle(root);
     return okay;
 #else
     const std::string canon_name = filename.native();
@@ -864,86 +960,75 @@ inline bool materialize_in_root(
     }
     const std::string twin_name = canon_name + ".pkg";
     const std::string tmp_name = detail::unique_temp_path(filename).native();
-    const int root_fd = ::open(root_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (root_fd < 0) {
+    detail::UniqueFd root_fd{
+            ::open(root_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
+    if (root_fd.get() < 0) {
         return false;
     }
     struct stat root_st{};
-    if (::fstat(root_fd, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
-        ::close(root_fd);
+    if (::fstat(root_fd.get(), &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
         return false;
     }
     if (expected_root != nullptr && expected_root->valid &&
         (expected_root->device != static_cast<std::uint64_t>(root_st.st_dev) ||
          expected_root->file != static_cast<std::uint64_t>(root_st.st_ino))) {
-        ::close(root_fd);
         return false;
     }
-    const int twin = ::openat(root_fd, twin_name.c_str(),
-                              O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (twin < 0) {
-        const int open_errno = errno;
+    detail::UniqueFd twin{::openat(root_fd.get(), twin_name.c_str(),
+                                   O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    if (twin.get() < 0) {
         bool present = false;
-        if (open_errno == ENOENT) {
+        if (errno == ENOENT) {
             struct stat canon_st{};
-            present = ::fstatat(root_fd, canon_name.c_str(), &canon_st, AT_SYMLINK_NOFOLLOW) ==
-                              0 &&
+            present = ::fstatat(root_fd.get(), canon_name.c_str(), &canon_st,
+                                AT_SYMLINK_NOFOLLOW) == 0 &&
                       S_ISREG(canon_st.st_mode);
         }
-        ::close(root_fd);
         return present;
     }
     struct stat twin_st{};
-    if (::fstat(twin, &twin_st) != 0 || !S_ISREG(twin_st.st_mode)) {
-        ::close(twin);
-        ::close(root_fd);
+    if (::fstat(twin.get(), &twin_st) != 0 || !S_ISREG(twin_st.st_mode)) {
         return false;
     }
     const auto canonical_state = [&]() -> int {
-        const int canonical = ::openat(root_fd, canon_name.c_str(),
-                                       O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-        if (canonical < 0) {
+        detail::UniqueFd canonical{::openat(root_fd.get(), canon_name.c_str(),
+                                            O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+        if (canonical.get() < 0) {
             return errno == ENOENT ? 0 : -1;
         }
         struct stat st{};
         int result = -1;
-        if (::fstat(canonical, &st) == 0 && S_ISREG(st.st_mode)) {
-            result = detail::same_image_fd(canonical, twin) ? 1 : 0;
+        if (::fstat(canonical.get(), &st) == 0 && S_ISREG(st.st_mode)) {
+            result = detail::same_image_fd(canonical.get(), twin.get()) ? 1 : 0;
         }
-        ::close(canonical);
         return result;
     };
     int state = canonical_state();
     if (state == 1) {
-        ::close(twin);
-        ::close(root_fd);
         return true;
     }
     if (state < 0) {
-        ::close(twin);
-        ::close(root_fd);
         return false;
     }
-    int temp = -1;
+    detail::UniqueFd temp;
     bool staged = false;
     std::vector<unsigned char> buffer(1u << 20);
     for (int attempt = 0; attempt < 2 && !staged; ++attempt) {
-        if (temp >= 0) {
-            ::close(temp);
-            temp = -1;
-            ::unlinkat(root_fd, tmp_name.c_str(), 0);
+        if (temp.get() >= 0) {
+            temp.reset();
+            ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
         }
-        if (::lseek(twin, 0, SEEK_SET) < 0) {
+        if (::lseek(twin.get(), 0, SEEK_SET) < 0) {
             break;
         }
-        temp = ::openat(root_fd, tmp_name.c_str(),
-                        O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (temp < 0) {
+        temp.reset(::openat(root_fd.get(), tmp_name.c_str(),
+                            O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+        if (temp.get() < 0) {
             break;
         }
         bool copied = true;
         for (;;) {
-            const ssize_t got = ::read(twin, buffer.data(), buffer.size());
+            const ssize_t got = ::read(twin.get(), buffer.data(), buffer.size());
             if (got < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -956,9 +1041,8 @@ inline bool materialize_in_root(
             }
             std::size_t written = 0;
             while (written < static_cast<std::size_t>(got)) {
-                const ssize_t put =
-                        ::write(temp, buffer.data() + written,
-                                static_cast<std::size_t>(got) - written);
+                const ssize_t put = ::write(temp.get(), buffer.data() + written,
+                                            static_cast<std::size_t>(got) - written);
                 if (put < 0) {
                     if (errno == EINTR) {
                         continue;
@@ -979,73 +1063,61 @@ inline bool materialize_in_root(
         if (!copied) {
             continue;
         }
-        const int fresh = ::openat(root_fd, twin_name.c_str(),
-                                   O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        detail::UniqueFd fresh{::openat(root_fd.get(), twin_name.c_str(),
+                                        O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
         struct stat fresh_st{};
         const bool fresh_ok =
-                fresh >= 0 && ::fstat(fresh, &fresh_st) == 0 && S_ISREG(fresh_st.st_mode);
-        const bool valid = fresh_ok && detail::looks_complete_fd(temp) &&
-                           detail::same_image_fd(temp, fresh);
-        if (fresh >= 0) {
-            ::close(fresh);
-        }
+                fresh.get() >= 0 && ::fstat(fresh.get(), &fresh_st) == 0 &&
+                S_ISREG(fresh_st.st_mode);
+        const bool valid = fresh_ok && detail::looks_complete_fd(temp.get()) &&
+                           detail::same_image_fd(temp.get(), fresh.get());
         if (!valid) {
             continue;
         }
         staged = true;
     }
     if (!staged) {
-        if (temp >= 0) {
-            ::close(temp);
-            ::unlinkat(root_fd, tmp_name.c_str(), 0);
-        }
-        ::close(twin);
-        ::close(root_fd);
+        temp.reset();
+        ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
         return false;
     }
     state = canonical_state();
     if (state == 1) {
-        ::close(temp);
-        ::unlinkat(root_fd, tmp_name.c_str(), 0);
-        ::close(twin);
-        ::close(root_fd);
+        temp.reset();
+        ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
         return true;
     }
-    if (state < 0 || ::close(temp) != 0) {
-        ::unlinkat(root_fd, tmp_name.c_str(), 0);
-        ::close(twin);
-        ::close(root_fd);
+    if (state < 0) {
+        temp.reset();
+        ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
         return false;
     }
-    temp = -1;
+    const int temp_fd = temp.release();
+    if (::close(temp_fd) != 0) {
+        ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
+        return false;
+    }
     struct stat root_now{};
     const bool root_same =
-            ::fstat(root_fd, &root_now) == 0 &&
+            ::fstat(root_fd.get(), &root_now) == 0 &&
             root_now.st_dev == root_st.st_dev && root_now.st_ino == root_st.st_ino;
     if (!root_same) {
-        ::unlinkat(root_fd, tmp_name.c_str(), 0);
-        ::close(twin);
-        ::close(root_fd);
+        ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
         return false;
     }
-    if (::renameat(root_fd, tmp_name.c_str(), root_fd, canon_name.c_str()) != 0) {
+    if (::renameat(root_fd.get(), tmp_name.c_str(), root_fd.get(), canon_name.c_str()) != 0) {
         const bool peer_won = canonical_state() == 1;
-        ::unlinkat(root_fd, tmp_name.c_str(), 0);
-        ::close(twin);
-        ::close(root_fd);
+        ::unlinkat(root_fd.get(), tmp_name.c_str(), 0);
         return peer_won;
     }
-    const int published = ::openat(root_fd, canon_name.c_str(),
-                                   O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    detail::UniqueFd published{::openat(root_fd.get(), canon_name.c_str(),
+                                        O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     bool okay = false;
-    if (published >= 0) {
+    if (published.get() >= 0) {
         struct stat st{};
-        okay = ::fstat(published, &st) == 0 && S_ISREG(st.st_mode) &&
-               detail::same_image_fd(published, twin);
-        ::close(published);
+        okay = ::fstat(published.get(), &st) == 0 && S_ISREG(st.st_mode) &&
+               detail::same_image_fd(published.get(), twin.get());
     }
-    ::close(twin);
-    ::close(root_fd);
     return okay;
 #endif
 }

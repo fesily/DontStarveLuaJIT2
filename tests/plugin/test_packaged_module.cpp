@@ -52,6 +52,26 @@ static std::string read_file(const fs::path &p) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// Platform-valid module payload: a minimal ELF64 header on POSIX (the completeness
+// check needs a full header) and a non-PE payload on Windows (accepted as-is).
+// Distinct tags produce distinct sizes so a replaced build differs on both platforms.
+static std::string module_payload(const char *tag) {
+#if defined(_WIN32)
+    return std::string{"PAYLOAD-"} + tag;
+#else
+    std::string bytes(64, '\0');
+    bytes[0] = '\x7f';
+    bytes[1] = 'E';
+    bytes[2] = 'L';
+    bytes[3] = 'F';
+    bytes[4] = 2; // ELFCLASS64
+    bytes[5] = 1; // ELFDATA2LSB
+    bytes[6] = 1; // EV_CURRENT
+    bytes += tag;
+    return bytes;
+#endif
+}
+
 // Directory link (junction on Windows: needs no privilege; symlink on POSIX).
 static bool make_dir_link(const fs::path &link, const fs::path &target) {
 #if defined(_WIN32)
@@ -103,9 +123,10 @@ TEST_CASE("test_packaged_module/no_twin_is_a_noop") {
     const auto dir = temp_dir("ds_pkg_notwin");
     TempDirGuard guard{dir};
     const auto canonical = dir / "Injector.dll";
-    write_file(canonical, "BUILD");
+    const auto old = module_payload("BUILD");
+    write_file(canonical, old);
     REQUIRE_FALSE(ds::packaged::materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "BUILD");
+    REQUIRE_EQ(read_file(canonical), old);
     REQUIRE_FALSE(ds::packaged::exists_or_materialize(dir / "Missing.dll"));
 }
 
@@ -113,11 +134,12 @@ TEST_CASE("test_packaged_module/materializes_from_twin") {
     const auto dir = temp_dir("ds_pkg_fresh");
     TempDirGuard guard{dir};
     const auto canonical = dir / "Injector.dll";
-    write_file(ds::packaged::packaged_path(canonical), "ITEM");
+    const auto item = module_payload("ITEM");
+    write_file(ds::packaged::packaged_path(canonical), item);
     REQUIRE(ds::packaged::exists_or_materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "ITEM");
+    REQUIRE_EQ(read_file(canonical), item);
     // The twin stays: it is the durable published copy.
-    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), "ITEM");
+    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), item);
     // No staging leftovers.
     REQUIRE_FALSE(fs::exists(ds::packaged::materialize_temp_path(canonical)));
 }
@@ -126,10 +148,11 @@ TEST_CASE("test_packaged_module/replaces_stale_canonical") {
     const auto dir = temp_dir("ds_pkg_stale");
     TempDirGuard guard{dir};
     const auto canonical = dir / "lua51DS.dll";
-    write_file(canonical, "OLD-VM");
-    write_file(ds::packaged::packaged_path(canonical), "NEW-VM-BUILD");
+    const auto fresh = module_payload("NEW-VM-BUILD");
+    write_file(canonical, module_payload("OLD-VM"));
+    write_file(ds::packaged::packaged_path(canonical), fresh);
     REQUIRE(ds::packaged::materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "NEW-VM-BUILD");
+    REQUIRE_EQ(read_file(canonical), fresh);
 }
 
 // A replaced twin must refresh the derivative the previous build left behind: the resolve
@@ -139,11 +162,12 @@ TEST_CASE("test_packaged_module/exists_or_materialize_refreshes_stale_canonical"
     const auto dir = temp_dir("ds_pkg_stale_entry");
     TempDirGuard guard{dir};
     const auto canonical = dir / "Injector.dll";
-    write_file(canonical, "OLD-BUILD");
-    write_file(ds::packaged::packaged_path(canonical), "NEW-BUILD-REPLACED");
+    const auto replaced = module_payload("NEW-BUILD-REPLACED");
+    write_file(canonical, module_payload("OLD-BUILD"));
+    write_file(ds::packaged::packaged_path(canonical), replaced);
     REQUIRE(ds::packaged::exists_or_materialize(canonical));
-    REQUIRE_EQ(read_file(canonical), "NEW-BUILD-REPLACED");
-    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), "NEW-BUILD-REPLACED");
+    REQUIRE_EQ(read_file(canonical), replaced);
+    REQUIRE_EQ(read_file(ds::packaged::packaged_path(canonical)), replaced);
     // Same build again: still present, still no rewrite.
     const auto before = fs::last_write_time(canonical);
     REQUIRE(ds::packaged::exists_or_materialize(canonical));
@@ -154,8 +178,9 @@ TEST_CASE("test_packaged_module/identical_twin_does_not_rewrite") {
     const auto dir = temp_dir("ds_pkg_same");
     TempDirGuard guard{dir};
     const auto canonical = dir / "plugin_dummy.dll";
-    write_file(canonical, "SAME");
-    write_file(ds::packaged::packaged_path(canonical), "SAME");
+    const auto same = module_payload("SAME");
+    write_file(canonical, same);
+    write_file(ds::packaged::packaged_path(canonical), same);
     const auto before = fs::last_write_time(canonical);
     REQUIRE_FALSE(ds::packaged::materialize(canonical));
     REQUIRE_EQ(fs::last_write_time(canonical), before);
@@ -164,12 +189,14 @@ TEST_CASE("test_packaged_module/identical_twin_does_not_rewrite") {
 TEST_CASE("test_packaged_module/materialize_directory") {
     const auto dir = temp_dir("ds_pkg_deps");
     TempDirGuard guard{dir};
-    write_file(ds::packaged::packaged_path(dir / "lua51DS.dll"), "VM");
-    write_file(ds::packaged::packaged_path(dir / "zlib1.dll"), "ZLIB");
+    const auto vm = module_payload("VM");
+    const auto zlib = module_payload("ZLIB-PAYLOAD");
+    write_file(ds::packaged::packaged_path(dir / "lua51DS.dll"), vm);
+    write_file(ds::packaged::packaged_path(dir / "zlib1.dll"), zlib);
     write_file(dir / "notes.txt", "keep");
     REQUIRE_EQ(ds::packaged::materialize_directory(dir), 2);
-    REQUIRE_EQ(read_file(dir / "lua51DS.dll"), "VM");
-    REQUIRE_EQ(read_file(dir / "zlib1.dll"), "ZLIB");
+    REQUIRE_EQ(read_file(dir / "lua51DS.dll"), vm);
+    REQUIRE_EQ(read_file(dir / "zlib1.dll"), zlib);
     REQUIRE_EQ(read_file(dir / "notes.txt"), "keep");
     REQUIRE_EQ(ds::packaged::materialize_directory(dir / "no_such_dir"), 0);
 }
@@ -288,11 +315,12 @@ TEST_CASE("test_packaged_module/materialize_in_root_pins_directory") {
     TempDirGuard guard{base};
     const auto real = base / "real";
     const auto canonical = real / "sdk_a.dll";
-    write_file(ds::packaged::packaged_path(canonical), "TWIN");
+    const auto twin = module_payload("TWIN");
+    write_file(ds::packaged::packaged_path(canonical), twin);
     const auto identity = ds::packaged::pack_root_identity(real);
     REQUIRE(identity.valid);
     REQUIRE(ds::packaged::materialize_in_root(real, "sdk_a.dll", &identity));
-    REQUIRE_EQ(read_file(canonical), "TWIN");
+    REQUIRE_EQ(read_file(canonical), twin);
     // No staging leftovers.
     for (const auto &entry : fs::directory_iterator(real)) {
         REQUIRE(entry.path().filename().string().find(ds::packaged::kMaterializeTempSuffix) ==
@@ -300,7 +328,7 @@ TEST_CASE("test_packaged_module/materialize_in_root_pins_directory") {
     }
     // Wrong expected root identity is refused (path swap between admission and copy).
     const auto other = base / "other";
-    write_file(ds::packaged::packaged_path(other / "sdk_b.dll"), "OTHER");
+    write_file(ds::packaged::packaged_path(other / "sdk_b.dll"), module_payload("OTHER"));
     REQUIRE_FALSE(ds::packaged::materialize_in_root(other, "sdk_b.dll", &identity));
     REQUIRE_FALSE(fs::exists(other / "sdk_b.dll"));
     // Multi-component / traversal names are refused.
@@ -314,8 +342,8 @@ TEST_CASE("test_packaged_module/materialize_in_root_rejects_links") {
     TempDirGuard guard{base};
     const auto real = base / "real";
     const auto outside = base / "outside";
-    write_file(ds::packaged::packaged_path(real / "sdk_ok.dll"), "OK");
-    write_file(outside / "sdk_ok.dll", "OUTSIDE");
+    write_file(ds::packaged::packaged_path(real / "sdk_ok.dll"), module_payload("OK"));
+    write_file(outside / "sdk_ok.dll", module_payload("OUTSIDE"));
     fs::create_directories(real);
     REQUIRE(make_dir_link(base / "real_link", real));
     const auto identity = ds::packaged::pack_root_identity(real);

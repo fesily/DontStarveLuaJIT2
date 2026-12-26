@@ -317,7 +317,8 @@ namespace {
     }
 
     // 6) Two distinct files advertising the same SDK module ID across plugins are
-    //    rejected by the module runtime (never silently deduplicated by ID).
+    //    rejected by the module runtime (never silently deduplicated by ID): the
+    //    dependent consumer fails Unsatisfied while an unrelated plugin stays loaded.
     bool duplicate_provider_id_rejected_case(const std::string &game_path, const LoadedGame &game,
                                              const std::string &provider_path,
                                              const std::string &consumer_path,
@@ -334,31 +335,121 @@ namespace {
             return false;
         }
 
-        NativeModuleHost host;
-        host.set_default_options(game_options(game_path, game));
-        PluginHost plugin_host;
-        host.attach(plugin_host);
-        if (!plugin_host.register_package(make_spec(
-                    "sim.consumer", pkg_a, pkg_a / "sim_consumer.so", {"sdk_sim_lagcomp"})) ||
-            !plugin_host.register_package(make_spec(
-                    "debug.dummy", pkg_b, pkg_b / "plugin_dummy.so", {"sdk_sim_lagcomp"}))) {
-            return false;
-        }
-        const auto activation = plugin_host.activate_native(
-                true, [](const PluginPackageSpec &, std::string &) { return false; });
-        if (activation.ok && has_order(activation.loaded_order, "sdk.sim_lagcomp")) {
-            std::cerr << "duplicate provider module ID was accepted\n";
+        bool ok = true;
+        {
+            NativeModuleHost host;
+            host.set_default_options(game_options(game_path, game));
+            PluginHost plugin_host;
+            host.attach(plugin_host);
+            if (!plugin_host.register_package(make_spec(
+                        "sim.consumer", pkg_a, pkg_a / "sim_consumer.so",
+                        {"sdk_sim_lagcomp"})) ||
+                !plugin_host.register_package(make_spec(
+                        "debug.dummy", pkg_b, pkg_b / "plugin_dummy.so",
+                        {"sdk_sim_lagcomp"}))) {
+                std::cerr << "register_package failed for duplicate-provider case\n";
+                (void) host.shutdown();
+                fs::remove_all(root, ec);
+                return false;
+            }
+            const auto activation = plugin_host.activate_native(
+                    true, [](const PluginPackageSpec &, std::string &) { return false; });
+            const auto *runtime = host.runtime();
+            if (runtime == nullptr) {
+                std::cerr << "module runtime missing after duplicate-provider activation\n";
+                ok = false;
+            } else {
+                const auto provider_issue = runtime->excluded().find("sdk.sim_lagcomp");
+                if (provider_issue == runtime->excluded().end() ||
+                    provider_issue->second.reason !=
+                            native_sdk::host::AdmissionFailure::Rejected) {
+                    std::cerr << "duplicate provider module ID was not excluded as Rejected\n";
+                    ok = false;
+                }
+                if (has_order(activation.loaded_order, "sdk.sim_lagcomp")) {
+                    std::cerr << "duplicate provider module ID was accepted\n";
+                    ok = false;
+                }
+                if (plugin_host.status("sim.consumer") != PluginStatus::Failed) {
+                    std::cerr << "dependent consumer was not marked Failed\n";
+                    ok = false;
+                }
+                const auto consumer_issue = runtime->excluded().find("sim.consumer");
+                if (consumer_issue == runtime->excluded().end() ||
+                    consumer_issue->second.reason !=
+                            native_sdk::host::AdmissionFailure::Unsatisfied) {
+                    std::cerr << "dependent consumer was not excluded as Unsatisfied\n";
+                    ok = false;
+                }
+                if (has_order(activation.loaded_order, "sim.consumer")) {
+                    std::cerr << "dependent consumer was loaded\n";
+                    ok = false;
+                }
+                if (plugin_host.status("debug.dummy") != PluginStatus::Loaded ||
+                    !has_order(activation.loaded_order, "debug.dummy")) {
+                    std::cerr << "unrelated plugin was not fault-isolated and loaded\n";
+                    ok = false;
+                }
+            }
             (void) host.shutdown();
-            return false;
-        }
-        if (plugin_host.status("sim.consumer") == PluginStatus::Loaded ||
-            plugin_host.status("debug.dummy") == PluginStatus::Loaded) {
-            std::cerr << "plugin loaded despite duplicate provider module ID\n";
-            (void) host.shutdown();
-            return false;
         }
         fs::remove_all(root, ec);
-        return true;
+
+        // Duplicate-only case (no unrelated plugin): one package declares two
+        // distinct provider files that both carry the same SDK module ID.
+        const fs::path dup_root =
+                fs::temp_directory_path() / "dst-plan-a-duplicate-provider-only";
+        std::error_code dup_ec;
+        fs::remove_all(dup_root, dup_ec);
+        const fs::path dup_pkg = dup_root / "plugins" / "plugin_sim_consumer";
+        if (!copy_module(consumer_path, dup_pkg / "sim_consumer.so") ||
+            !copy_module(provider_path, dup_pkg / "sdk_sim_lagcomp.so") ||
+            !copy_module(provider_path, dup_pkg / "sdk_sim_lagcomp_dup.so")) {
+            std::cerr << "cannot stage duplicate-only provider package\n";
+            fs::remove_all(dup_root, dup_ec);
+            return false;
+        }
+        {
+            NativeModuleHost host;
+            host.set_default_options(game_options(game_path, game));
+            PluginHost plugin_host;
+            host.attach(plugin_host);
+            if (!plugin_host.register_package(make_spec(
+                        "sim.consumer", dup_pkg, dup_pkg / "sim_consumer.so",
+                        {"sdk_sim_lagcomp", "sdk_sim_lagcomp_dup"}))) {
+                std::cerr << "register_package failed for duplicate-only case\n";
+                (void) host.shutdown();
+                fs::remove_all(dup_root, dup_ec);
+                return false;
+            }
+            const auto activation = plugin_host.activate_native(
+                    true, [](const PluginPackageSpec &, std::string &) { return false; });
+            bool dup_ok = !activation.ok && activation.loaded_order.empty();
+            const auto *runtime = host.runtime();
+            if (runtime == nullptr) {
+                dup_ok = false;
+            } else {
+                const auto provider_issue = runtime->excluded().find("sdk.sim_lagcomp");
+                if (provider_issue == runtime->excluded().end() ||
+                    provider_issue->second.reason !=
+                            native_sdk::host::AdmissionFailure::Rejected) {
+                    dup_ok = false;
+                }
+                const auto consumer_issue = runtime->excluded().find("sim.consumer");
+                if (consumer_issue == runtime->excluded().end() ||
+                    consumer_issue->second.reason !=
+                            native_sdk::host::AdmissionFailure::Unsatisfied) {
+                    dup_ok = false;
+                }
+            }
+            if (!dup_ok) {
+                std::cerr << "duplicate-only provider case did not fail with empty loaded_order\n";
+                ok = false;
+            }
+            (void) host.shutdown();
+        }
+        fs::remove_all(dup_root, dup_ec);
+        return ok;
     }
 
     // 7) A no-provider native plugin (plugin_dummy) still loads.
