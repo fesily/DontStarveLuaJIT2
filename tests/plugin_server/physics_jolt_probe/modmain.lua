@@ -57,6 +57,11 @@ end
 
 AddGamePostInit(function()
     token("LG_MOD_LOADED", "jolt_probe")
+    if rawget(GLOBAL, "GameInjector") == nil and rawget(GLOBAL, "GameLuaInjector") == nil then
+        token("LG_INJECT_SCRUBBED", "jolt_probe: GameInjector/GameLuaInjector nil")
+    else
+        token("LG_INJECT_LEAK", "jolt_probe: GameInjector/GameLuaInjector visible")
+    end
 end)
 
 AddSimPostInit(function()
