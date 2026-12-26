@@ -14,10 +14,13 @@
 #  include <algorithm>
 #  include <cerrno>
 #  include <cstdint>
+#  include <cstdio>
 #  include <cstring>
 #  include <dlfcn.h>
 #  include <fcntl.h>
+#  include <fstream>
 #  include <limits>
+#  include <string>
 #  include <string_view>
 #  include <sys/stat.h>
 #  include <unistd.h>
@@ -25,6 +28,7 @@
 #  if defined(__linux__)
 #    include <elf.h>
 #    include <link.h>
+#    include <sys/sysmacros.h>
 #  endif
 #endif
 
@@ -131,6 +135,65 @@ struct LoadedJoltScan {
     bool conflicting = false;
 };
 
+// Identify the (dev, inode) of the mapped file backing `mapped_addr` by
+// scanning /proc/self/maps VMAs. This never resolves a pathname, so a closed
+// or reused /proc/self/fd/N descriptor cannot misattribute the mapping.
+bool mapped_vma_identity(uintptr_t mapped_addr, dev_t &out_dev, ino_t &out_ino) {
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) return false;
+    std::string line;
+    while (std::getline(maps, line)) {
+        unsigned long long start = 0;
+        unsigned long long end = 0;
+        unsigned long long offset = 0;
+        unsigned long long inode = 0;
+        unsigned int major_dev = 0;
+        unsigned int minor_dev = 0;
+        char perms[8] = {};
+        if (std::sscanf(line.c_str(), "%llx-%llx %7s %llx %x:%x %llu", &start, &end, perms,
+                        &offset, &major_dev, &minor_dev, &inode) != 7) {
+            continue;
+        }
+        if (mapped_addr < start || mapped_addr >= end) continue;
+        if (inode == 0) return false;
+        out_dev = makedev(major_dev, minor_dev);
+        out_ino = static_cast<ino_t>(inode);
+        return true;
+    }
+    return false;
+}
+
+struct LinkMapAddrProbe {
+    uintptr_t l_addr = 0;
+    uintptr_t mapped_addr = 0;
+    bool found = false;
+};
+
+int find_link_map_mapped_addr(struct dl_phdr_info *info, size_t, void *data) {
+    auto *probe = static_cast<LinkMapAddrProbe *>(data);
+    if (info->dlpi_addr != probe->l_addr) return 0;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        if (info->dlpi_phdr[i].p_type == PT_LOAD) {
+            probe->mapped_addr = info->dlpi_addr + info->dlpi_phdr[i].p_vaddr;
+            probe->found = true;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Resolve a loaded link_map's identity from its live mapped PT_LOAD VMA, never
+// from `l_name`: the object may have been loaded via a now-closed fd path.
+bool link_map_identity(const struct link_map *lm, dev_t &out_dev, ino_t &out_ino) {
+    if (!lm) return false;
+    LinkMapAddrProbe probe;
+    probe.l_addr = static_cast<uintptr_t>(lm->l_addr);
+    ::dl_iterate_phdr(find_link_map_mapped_addr, &probe);
+    const uintptr_t addr =
+            probe.found ? probe.mapped_addr : static_cast<uintptr_t>(lm->l_addr);
+    return mapped_vma_identity(addr, out_dev, out_ino);
+}
+
 int scan_loaded_jolt(struct dl_phdr_info *info, size_t, void *data) {
     auto *scan = static_cast<LoadedJoltScan *>(data);
     if (!info->dlpi_name || info->dlpi_name[0] == '\0') return 0;
@@ -138,8 +201,19 @@ int scan_loaded_jolt(struct dl_phdr_info *info, size_t, void *data) {
     const size_t slash = name.find_last_of('/');
     const std::string_view base = slash == std::string_view::npos ? name : name.substr(slash + 1);
     if (base != kJoltFileName) return 0;
-    struct stat st{};
-    if (::stat(info->dlpi_name, &st) != 0 || st.st_dev != scan->dev || st.st_ino != scan->ino) {
+    bool have_addr = false;
+    uintptr_t mapped_addr = 0;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        if (info->dlpi_phdr[i].p_type == PT_LOAD) {
+            mapped_addr = info->dlpi_addr + info->dlpi_phdr[i].p_vaddr;
+            have_addr = true;
+            break;
+        }
+    }
+    dev_t dev = 0;
+    ino_t ino = 0;
+    if (!have_addr || !mapped_vma_identity(mapped_addr, dev, ino) || dev != scan->dev ||
+        ino != scan->ino) {
         scan->conflicting = true;
         return 1;
     }
@@ -262,15 +336,6 @@ bool elf_fd_needs_library(int fd, std::string_view soname) {
         }
     }
     if (dynamic_count != 1 || dynamic_phdr == nullptr) return true;
-    if (dynamic_phdr->p_filesz == 0 || dynamic_phdr->p_filesz % sizeof(Elf64_Dyn) != 0 ||
-        dynamic_phdr->p_filesz > kMaxDynamicBytes) {
-        return true;
-    }
-    uint64_t dynamic_end = 0;
-    if (add_overflow_u64(dynamic_phdr->p_offset, dynamic_phdr->p_filesz, dynamic_end)) {
-        return true;
-    }
-    if (dynamic_end > file_size || dynamic_end > kMaxOffT) return true;
 
     auto vaddr_to_offset = [&load_segments, file_size](uint64_t vaddr, uint64_t size,
                                                        uint64_t& out_off) -> bool {
@@ -290,11 +355,25 @@ bool elf_fd_needs_library(int fd, std::string_view soname) {
         return false;
     };
 
-    const size_t dynamic_count_entries =
-            static_cast<size_t>(dynamic_phdr->p_filesz / sizeof(Elf64_Dyn));
+    // glibc derives l_ld from PT_DYNAMIC.p_vaddr and l_ldnum from p_memsz;
+    // resolve the dynamic section the same way and require it to agree with
+    // p_offset so a decoy offset cannot hide a real DT_NEEDED.
+    const Elf64_Phdr& dyn = *dynamic_phdr;
+    if (dyn.p_memsz == 0 || dyn.p_filesz != dyn.p_memsz ||
+        dyn.p_memsz % sizeof(Elf64_Dyn) != 0 || dyn.p_memsz > kMaxDynamicBytes) {
+        return true;
+    }
+    uint64_t dyn_mapped_off = 0;
+    if (!vaddr_to_offset(dyn.p_vaddr, dyn.p_memsz, dyn_mapped_off)) return true;
+    if (dyn_mapped_off != dyn.p_offset) return true;
+    uint64_t dynamic_end = 0;
+    if (add_overflow_u64(dyn_mapped_off, dyn.p_memsz, dynamic_end)) return true;
+    if (dynamic_end > file_size || dynamic_end > kMaxOffT) return true;
+
+    const size_t dynamic_count_entries = static_cast<size_t>(dyn.p_memsz / sizeof(Elf64_Dyn));
     std::vector<Elf64_Dyn> entries(dynamic_count_entries);
-    if (!pread_exact(fd, entries.data(), static_cast<size_t>(dynamic_phdr->p_filesz),
-                     static_cast<off_t>(dynamic_phdr->p_offset))) {
+    if (!pread_exact(fd, entries.data(), static_cast<size_t>(dyn.p_memsz),
+                     static_cast<off_t>(dyn_mapped_off))) {
         return true;
     }
 
@@ -609,20 +688,28 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         if (existing_jolt != nullptr) {
             LibraryGuard existing_guard(existing_jolt);
             struct link_map* existing_map = nullptr;
-            struct stat existing_st{};
+            dev_t existing_dev = 0;
+            ino_t existing_ino = 0;
             const bool inspected =
                     dlinfo(existing_jolt, RTLD_DI_LINKMAP, &existing_map) == 0 &&
                     existing_map != nullptr && existing_map->l_name != nullptr &&
                     existing_map->l_name[0] != '\0' &&
-                    ::stat(existing_map->l_name, &existing_st) == 0;
-            if (!inspected || existing_st.st_dev != jolt_st.st_dev ||
-                existing_st.st_ino != jolt_st.st_ino) {
+                    link_map_identity(existing_map, existing_dev, existing_ino);
+            if (!inspected || existing_dev != jolt_st.st_dev ||
+                existing_ino != jolt_st.st_ino) {
                 error = "refusing to load conflicting libJolt.so: another instance is already loaded in process";
                 return false;
             }
-            // Same inode: reuse the loaded library and hold only the
-            // RTLD_NOLOAD refcount bump, released by UnloadBackendHandle.
-            jolt_guard.Reset(existing_guard.Release());
+            // Same inode: promote to RTLD_GLOBAL and hold one balanced
+            // reference released by UnloadBackendHandle; the probe reference
+            // in existing_guard is dropped when this block exits.
+            void* global_jolt = dlopen(kJoltFileName, RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
+            if (!global_jolt) {
+                const char* last = dlerror();
+                error = last ? last : "cannot promote already loaded libJolt.so to RTLD_GLOBAL";
+                return false;
+            }
+            jolt_guard.Reset(global_jolt);
         } else {
             LoadedJoltScan scan{jolt_st.st_dev, jolt_st.st_ino, false};
             ::dl_iterate_phdr(scan_loaded_jolt, &scan);
@@ -654,9 +741,10 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         error = "cannot resolve loaded backend path for " + ds::util::path_to_utf8(path);
         return false;
     }
-    struct stat loaded_st{};
-    if (::stat(loaded_map->l_name, &loaded_st) != 0 ||
-        loaded_st.st_dev != backend_st.st_dev || loaded_st.st_ino != backend_st.st_ino) {
+    dev_t loaded_dev = 0;
+    ino_t loaded_ino = 0;
+    if (!link_map_identity(loaded_map, loaded_dev, loaded_ino) ||
+        loaded_dev != backend_st.st_dev || loaded_ino != backend_st.st_ino) {
         error = "loaded backend identity mismatch for " + ds::util::path_to_utf8(path);
         return false;
     }
