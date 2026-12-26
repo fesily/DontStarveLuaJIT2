@@ -30,7 +30,6 @@ def main(injector, core_vm, vm, fixture):
         fixture = Path(fixture).resolve()
         shutil.copytree(core_vm.parent, plugin_root / core_vm.parent.name)
         shutil.copytree(core_vm.parents[2] / "deps", work / "deps")
-        shutil.copytree(core_vm.parents[2] / "sdk", work / "sdk")
         for name in ("ds_native_client", "ds_native_client_off"):
             mod = work / name
             mod.mkdir()

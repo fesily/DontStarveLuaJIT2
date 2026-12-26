@@ -94,7 +94,6 @@ print("[probe] failed provider leaked")
         plugin_root = work / "plugins"
         shutil.copytree(core_vm.parent, plugin_root / core_vm.parent.name)
         shutil.copytree(core_vm.parents[2] / "deps", work / "deps")
-        shutil.copytree(core_vm.parents[2] / "sdk", work / "sdk")
         executor.install_mod(TESTS_DIR.parent / "Mod", installer)
         mods = [installer]
         for name in ("native", "native_gate", "native_off"):
