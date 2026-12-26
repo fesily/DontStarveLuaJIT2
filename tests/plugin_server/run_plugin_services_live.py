@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Live private-client service tests: client ping + real asynchronous fork save.
+"""Isolated server-only plugin service tests: external client ping + fork save.
 
-All state (HOME, KLEI_ROOT, TMPDIR, persistent storage roots, UGC root, mod
-staging) lives under --state-root and --game-dir; nothing points at the real
-user profile, real Klei saves or the real Workshop tree.
+No host Steam/Steam IPC and no client launch happens here.  ``client_ping``
+starts an offline-LAN dedicated server on a fixed port (default 11998), prints
+``SVC_SERVER_READY port=<port> build=<version>`` and waits up to
+``--join-timeout`` (default 1800s) for an independently launched external
+client to connect.  It validates the same real player, >=3 native/wrapper RTT
+samples and error contrast server-side, then prints ``SVC_PING_STABLE`` /
+``SVC_PING_ERROR_CONTRAST`` and keeps the server alive for ``--exit-grace``
+(default 60s) so the external client can leave normally.  External client
+evidence is paired separately and absence is never reported as a pass.
 """
 
 from __future__ import annotations
@@ -12,8 +18,7 @@ import argparse
 import json
 import os
 import re
-import shutil
-import subprocess
+import socket
 import sys
 import time
 from contextlib import ExitStack
@@ -21,24 +26,32 @@ from pathlib import Path
 
 SELF = Path(__file__).resolve().parent
 TESTS_DIR = SELF.parent
-REPO = TESTS_DIR.parent
 for _path in (TESTS_DIR, SELF):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
 from harness.cluster import write_offline_cluster  # noqa: E402
-from harness.mods import injected_mod, write_test_params  # noqa: E402
-from harness.network import LogProcess  # noqa: E402
 from harness.ports import free_udp_port  # noqa: E402
+from isolation import (  # noqa: E402
+    IsolationError,
+    _raw_abs_no_symlinks,
+    require_sandbox_roots,
+    safe_clear_unsafedata,
+    safe_copy_file,
+    safe_copy_tree_no_links,
+    safe_mkdir,
+    safe_reset_dir,
+    safe_unlink,
+    safe_write_text,
+    scan_tree_no_links,
+    stage_private_mod,
+)
 from live_support import (  # noqa: E402
     build_env,
     check_maps,
-    copy_tree_no_links,
-    ensure_real_dir,
     launch_server,
     parse_kv,
     run_preflight,
-    tail,
     verify_normal_mod_globals,
     verify_private_unsafedata,
     verify_vm_replacement,
@@ -48,35 +61,13 @@ from live_support import (  # noqa: E402
 MOD_FOLDER = "workshop-3444078585"
 PROBE_SERVICE = SELF / "service_probe"
 PROBE_STOCK = SELF / "probe_mod"
-PROBE_CLIENT = TESTS_DIR / "plugin_client" / "probe_mod"
-STRESS_BOT = TESTS_DIR / "stress_test_mod"
-CLIENT_FORCE_MODS = "plugin_lc_probe;stress_test_bot"
 ALL_SCENARIOS = ("client_ping", "fork_save")
 
 
-def reset_dir(path: Path) -> None:
-    if path.exists() or path.is_symlink():
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-        else:
-            shutil.rmtree(path)
-    ensure_real_dir(path)
-
-
-def clear_unsafedata(game_dir: Path) -> None:
-    unsafed = game_dir / "data" / "unsafedata"
-    if unsafed.is_symlink() or not unsafed.is_dir():
-        raise RuntimeError(f"private data/unsafedata missing or symlink: {unsafed}")
-    for entry in list(unsafed.iterdir()):
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
-
-
-def prepare_dist(source_dist: Path, work_root: Path, scenario: str) -> Path:
+def prepare_dist(source_dist: Path, work_root: Path, scenario: str,
+                 evidence_root: Path) -> Path:
     dist = work_root / "dists" / scenario
-    copy_tree_no_links(source_dist, dist)
+    safe_copy_tree_no_links(source_dist, dist, evidence_root, f"dist {scenario}")
     return dist
 
 
@@ -92,40 +83,16 @@ def server_overrides(*, trigger_fork_save: bool) -> str:
     )
 
 
-def write_overrides(shard_log: Path, content: str) -> None:
-    shard_log.parent.joinpath("modoverrides.lua").write_text(content, encoding="utf-8")
-    shard_log.parent.parent.joinpath("modoverrides.lua").write_text(content, encoding="utf-8")
+def write_overrides(shard_log: Path, content: str, state_root: Path) -> None:
+    safe_write_text(shard_log.parent / "modoverrides.lua", state_root, "state",
+                    content, "shard modoverrides")
+    safe_write_text(shard_log.parent.parent / "modoverrides.lua", state_root, "state",
+                    content, "cluster modoverrides")
 
 
-def wait_text(proc, predicate, timeout: float, *, poll=0.2) -> bool:
-    deadline = time.monotonic() + timeout
-    while True:
-        if predicate():
-            return True
-        alive_getter = getattr(proc, "alive", None)
-        if alive_getter is not None and not alive_getter():
-            return predicate()
-        exit_getter = getattr(proc, "exit_code", None)
-        if exit_getter is not None and exit_getter() is not None:
-            return predicate()
-        if time.monotonic() >= deadline:
-            return predicate()
-        time.sleep(poll)
-
-
-def wait_client_tokens(client: LogProcess, names: tuple[str, ...], timeout: float) -> bool:
-    pending = set(names)
-    deadline = time.monotonic() + timeout
-    while True:
-        for token in pending.intersection(client.tokens):
-            pending.remove(token)
-        if not pending:
-            return True
-        if client.fatal or not client.alive():
-            return pending.issubset(client.tokens)
-        if time.monotonic() >= deadline:
-            return pending.issubset(client.tokens)
-        time.sleep(0.25)
+def clean_stale_server_logs(game_dir: Path) -> None:
+    for path in (game_dir / "bin64").glob("DontStarveInjector_server*.log"):
+        safe_unlink(path, game_dir, "game", "stale injector server log")
 
 
 def parse_token_fields(text: str, token: str) -> dict[str, str] | None:
@@ -196,238 +163,121 @@ def server_env_and_argv(*, game_dir: Path, dist: Path, scenario_root: Path, home
     return env, argv
 
 
-def run_client_ping(
-    *, game_dir: Path, source_dist: Path, state_root: Path, evidence: Path,
-    preflight: Path | None, log_level: str, steam_client_lib: Path | None,
-    steam_pid_file: Path | None, display: str | None, xdg_runtime_dir: str | None,
-) -> bool:
-    print("[runner] ===== client_ping =====", flush=True)
-    scenario = "client_ping"
-    dist = prepare_dist(source_dist, evidence / "work", scenario)
+def prepare_server_scenario(
+    *,
+    scenario: str,
+    game_dir: Path,
+    source_dist: Path,
+    state_root: Path,
+    evidence: Path,
+    port: int,
+    cluster: str,
+    trigger_fork_save: bool,
+    log_level: str,
+    fixed_port: bool,
+) -> dict:
+    work_root = evidence / "work"
+    safe_mkdir(work_root, evidence, "evidence", "work root")
+    dist = prepare_dist(source_dist, work_root, scenario, evidence)
     server_state = state_root / scenario / "server"
-    client_state = state_root / scenario / "client"
+    safe_reset_dir(server_state, state_root, "state", f"state {scenario}")
     server_root = server_state / "klei-root"
-    client_root = client_state / "klei-root"
-    for path in (server_root, server_state / "home", server_state / "tmp",
-                 client_root, client_state / "home", client_state / "tmp"):
-        reset_dir(path)
-    clear_unsafedata(game_dir)
-    server_persist = server_root / "persist"
-    server_ugc = server_state / "ugc"
-    ensure_real_dir(server_ugc / "content" / "322330")
-    cluster = "LiveClientPing"
-    port = free_udp_port(11998)
-    shard_log = write_offline_cluster(server_persist, cluster, "Master", port)
+    home = server_state / "home"
+    tmp = server_state / "tmp"
+    for path in (server_root, home, tmp):
+        safe_mkdir(path, state_root, "state", f"state {scenario} dir")
+    safe_clear_unsafedata(game_dir)
+    clean_stale_server_logs(game_dir)
+    persist_root = server_root / "persist"
+    safe_mkdir(persist_root, state_root, "state", "persist root")
+    actual_port = port if fixed_port else free_udp_port(port)
+    shard_log = write_offline_cluster(persist_root, cluster, "Master", actual_port)
     cluster_ini = shard_log.parent.parent / "cluster.ini"
-    cluster_ini.write_text(
+    safe_write_text(
+        cluster_ini, state_root, "state",
         cluster_ini.read_text(encoding="utf-8").replace(
             "pause_when_empty = true", "pause_when_empty = false"),
-        encoding="utf-8",
+        "cluster.ini",
     )
-    write_overrides(shard_log, server_overrides(trigger_fork_save=False))
+    cluster_text = cluster_ini.read_text(encoding="utf-8")
+    if "offline_server = true" not in cluster_text:
+        raise IsolationError(f"cluster.ini is not offline LAN only: {cluster_ini}")
+    write_overrides(shard_log, server_overrides(trigger_fork_save=trigger_fork_save),
+                    state_root)
+    ugc_root = server_state / "ugc"
+    safe_mkdir(ugc_root / "content" / "322330", state_root, "state", "private ugc content")
+    scan_tree_no_links(persist_root, "fresh persist config")
+    env, argv = server_env_and_argv(
+        game_dir=game_dir, dist=dist, scenario_root=server_root, home=home, tmp=tmp,
+        persist_root=persist_root, cluster=cluster, ugc_root=ugc_root,
+        log_level=log_level,
+    )
+    return {
+        "dist": dist,
+        "state": server_state,
+        "persist_root": persist_root,
+        "shard_log": shard_log,
+        "argv": argv,
+        "env": env,
+        "ugc_root": ugc_root,
+        "port": actual_port,
+        "cluster": cluster,
+    }
 
-    errors: list[str] = []
-    server_maps_path = evidence / "logs" / f"{scenario}_server_proc_maps.txt"
-    client_maps_path = evidence / "logs" / f"{scenario}_client_proc_maps.txt"
-    for path in (server_maps_path, client_maps_path):
-        if path.exists():
-            path.unlink()
-    with ExitStack() as stack:
-        stack.enter_context(injected_mod(game_dir, dist, MOD_FOLDER))
-        stack.enter_context(injected_mod(game_dir, PROBE_SERVICE, "service_probe"))
-        stack.enter_context(injected_mod(game_dir, PROBE_STOCK, "plugin_lg_probe"))
-        client_probe_dest = stack.enter_context(
-            injected_mod(game_dir, PROBE_CLIENT, "plugin_lc_probe"))
-        stress_dest = stack.enter_context(
-            injected_mod(game_dir, STRESS_BOT, "stress_test_bot",
-                         files=("modinfo.lua", "modmain.lua")))
-        fixture_params = {
-            "STRESS_LAN_OFFLINE": "1",
-            "STRESS_CONNECT_IP": "127.0.0.1",
-            "STRESS_CONNECT_PORT": str(port),
-            "STRESS_SKIP_MOD_WARNING": "1",
-        }
-        for dest in (client_probe_dest, stress_dest):
-            write_test_params(dest, fixture_params)
 
-        env, argv = server_env_and_argv(
-            game_dir=game_dir, dist=dist, scenario_root=server_root,
-            home=server_state / "home", tmp=server_state / "tmp",
-            persist_root=server_persist, cluster=cluster, ugc_root=server_ugc,
-            log_level=log_level,
-        )
-        server_plan = evidence / "logs" / "launch_plans" / f"{scenario}_server.launch_plan.json"
-        write_launch_plan(
-            server_plan, scenario=f"{scenario}_server",
-            exe=game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64",
-            cwd=game_dir / "bin64", argv=argv, env=env, staged_dist=dist,
-        )
-        run_preflight(preflight, server_plan,
-                      evidence / "logs" / "preflight" / f"{scenario}_server.log")
-        server_log_files = [
-            shard_log,
-            game_dir / "bin64" / "DontStarveInjector_server.log",
-            game_dir / "bin64" / "DontStarveInjector_server_master.log",
-            game_dir / "bin64" / "DontStarveInjector_server_caves.log",
-        ]
-        server = launch_server(
-            argv=argv, cwd=game_dir / "bin64", env=env, log_files=server_log_files,
-        )
-        client: LogProcess | None = None
-        server_code = -1
+def gate_launch(info: dict, *, scenario: str, game_dir: Path, evidence: Path,
+                state_root: Path, protected_snapshot: Path) -> None:
+    plan_path = evidence / "logs" / "launch_plans" / f"{scenario}.launch_plan.json"
+    write_launch_plan(
+        plan_path, scenario=scenario,
+        exe=game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64",
+        cwd=game_dir / "bin64", argv=info["argv"], env=info["env"],
+        staged_dist=info["dist"], game_dir=game_dir, evidence_root=evidence,
+        state_root=state_root,
+    )
+    preflight_log = evidence / "logs" / "preflight" / f"{scenario}.log"
+    run_preflight(plan_path, preflight_log, evidence, protected_snapshot)
+    info["plan_path"] = plan_path
+    info["preflight_log"] = preflight_log
+
+
+def require_fixed_udp_port(port: int) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
-            if not server.wait_for("SVC_WORLD_READY", 240.0):
-                errors.append("dedicated server never became world ready")
-            else:
-                # Private client environment: isolated HOME/KLEI_ROOT/TMPDIR,
-                # explicit private persistent root and private UGC root.
-                client_persist = client_state / "persist"
-                client_ugc = client_state / "ugc"
-                ensure_real_dir(client_persist)
-                ensure_real_dir(client_ugc / "content" / "322330")
-                client_env = build_env(
-                    game_dir=game_dir, dist=dist, scenario_root=client_root,
-                    home=client_state / "home", tmp=client_state / "tmp",
-                    log_level=log_level,
-                )
-                client_env["AppVersionDevPatch"] = "1"
-                client_env["DS_LUAJIT_TEST_STEAM_ACCOUNT_ID"] = "424242"
-                if display:
-                    client_env["DISPLAY"] = display
-                    client_env["SDL_VIDEODRIVER"] = "x11"
-                if xdg_runtime_dir:
-                    client_env["XDG_RUNTIME_DIR"] = xdg_runtime_dir
-                steam_root = client_state / "home" / ".steam"
-                ensure_real_dir(steam_root / "steam")
-                steam_target = steam_root / "sdk64" / "steamclient.so"
-                if steam_client_lib is not None:
-                    ensure_real_dir(steam_target.parent)
-                    if steam_target.is_symlink():
-                        steam_target.unlink()
-                    shutil.copy2(steam_client_lib, steam_target)
-                if not steam_target.is_file() or steam_target.is_symlink():
-                    errors.append(
-                        "private client HOME lacks .steam/sdk64/steamclient.so; "
-                        "pass --steam-client-lib"
-                    )
-                steam_pid_target = steam_root / "steam.pid"
-                if steam_pid_file is not None:
-                    if steam_pid_target.is_symlink():
-                        steam_pid_target.unlink()
-                    shutil.copy2(steam_pid_file, steam_pid_target)
-                if not steam_pid_target.is_file() or steam_pid_target.is_symlink():
-                    errors.append(
-                        "private client HOME lacks .steam/steam.pid; "
-                        "pass --steam-pid-file"
-                    )
-                else:
-                    pid_text = steam_pid_target.read_text(encoding="utf-8",
-                                                           errors="replace").strip()
-                    if not pid_text.isdigit() or not Path(f"/proc/{pid_text}").is_dir():
-                        errors.append(
-                            f"private client steam.pid is not a live PID: {pid_text!r}"
-                        )
-                client_exe = game_dir / "bin64" / "dontstarve_steam_x64"
-                if not client_exe.is_file():
-                    errors.append(f"client binary missing: {client_exe}")
-                client_argv = [
-                    str(client_exe),
-                    "-debug_random_data",
-                    "-offline",
-                    f"-force_enable_mods={CLIENT_FORCE_MODS}",
-                    "-persistent_storage_root", str(client_persist),
-                    "-ugc_directory", str(client_ugc),
-                ]
-                client_plan = (evidence / "logs" / "launch_plans"
-                               / f"{scenario}_client.launch_plan.json")
-                write_launch_plan(
-                    client_plan, scenario=f"{scenario}_client", exe=client_exe,
-                    cwd=game_dir / "bin64", argv=client_argv, env=client_env,
-                    staged_dist=dist, role="client",
-                )
-                run_preflight(preflight, client_plan,
-                              evidence / "logs" / "preflight" / f"{scenario}_client.log")
-                if not errors:
-                    client = LogProcess("client")
-                    client.start(client_argv, cwd=game_dir / "bin64",
-                                 env=client_env, stdin=subprocess.DEVNULL)
-                    if not wait_client_tokens(
-                        client,
-                        ("LG_CLIENT_MOD_LOADED", "LG_CLIENT_INJECT_OK",
-                         "LG_CLIENT_PLUGINS_OK", "LG_CLIENT_WORLD_READY",
-                         "LG_CLIENT_PLAYER_ACTIVE"),
-                        300.0,
-                    ):
-                        errors.append(
-                            "private client did not reach player active: "
-                            f"tokens={sorted(client.tokens)}"
-                        )
-                    if not server.wait_for("SVC_PING_STABLE", 60.0):
-                        errors.append("server never emitted SVC_PING_STABLE for connected client")
-                    server.wait_for("TOKEN SVC_PING_ERROR_CONTRAST", 15.0)
-                    try:
-                        server.capture_maps(server_maps_path)
-                        if client is not None and client.alive():
-                            client_maps_path.write_text(
-                                Path(f"/proc/{client.proc.pid}/maps").read_text(encoding="utf-8"),
-                                encoding="utf-8",
-                            )
-                    except OSError as exc:
-                        errors.append(f"proc maps capture failed: {exc}")
-                    time.sleep(1.0)
-                    if client is None or not client.alive() or client.fatal:
-                        errors.append("private client exited or faulted before hold end")
-        finally:
-            if client is not None:
-                client.stop(timeout=2.0)
-                client_log = evidence / "logs" / f"{scenario}_client.log"
-                client_log.write_text(
-                    "\n".join(client.lines)
-                    + "\n[runner] client tokens=" + ",".join(sorted(client.tokens)) + "\n",
-                    encoding="utf-8",
-                )
-                injector_log = game_dir / "bin64" / "DontStarveInjector_client.log"
-                if injector_log.is_file():
-                    shutil.copy2(
-                        injector_log,
-                        evidence / "logs" / f"{scenario}_client.injector.log",
-                    )
-            server_code = server.stop(timeout=30.0)
-            server.write_log(evidence / "logs" / f"{scenario}_server.log")
-            if shard_log.is_file():
-                shutil.copy2(shard_log, evidence / "logs" / f"{scenario}_server.server_log.txt")
-        server_text = server.logs.joined()
-        client_text = "\n".join(client.lines) if client is not None else ""
+            sock.bind(("0.0.0.0", port))
+        except OSError as exc:
+            raise IsolationError(
+                f"fixed port {port} is unavailable (no fallback): {exc}"
+            ) from exc
 
-    if server_code != 0:
-        errors.append(f"server exit code={server_code} (expected 0)")
-    errors.extend(verify_common_service_tokens(server_text))
-    errors.extend(verify_private_unsafedata(game_dir, dist))
 
-    # Prove a real connected player and real RTT semantics.
-    player = parse_token_fields(server_text, "SVC_PLAYER_VALID")
+def capture_maps(server, maps_path: Path, evidence: Path) -> str:
+    text = Path(f"/proc/{server.pid}/maps").read_text(encoding="utf-8")
+    safe_write_text(maps_path, evidence, "evidence", text, "proc maps")
+    return text
+
+
+def verify_client_ping_evidence(text: str, *, player: dict | None,
+                                stable: dict | None, contrast: dict | None,
+                                maps_text: str, info: dict, game_dir: Path) -> list[str]:
+    errors: list[str] = []
     if player is None or not player.get("userid"):
         errors.append("missing SVC_PLAYER_VALID with userid")
-    if "LG_CLIENT_PLAYER_ACTIVE" not in client_text:
-        errors.append("client probe did not report LG_CLIENT_PLAYER_ACTIVE")
     ping_lines = re.findall(
         r"TOKEN SVC_PING_VALID userid=(\S+) native=(-?\d+) wrapper=(-?\d+) sample=(\d+)",
-        server_text,
+        text,
     )
     if len(ping_lines) < 3:
         errors.append(f"too few valid ping samples: {len(ping_lines)}")
-    for userid, native_s, wrapper_s, sample_s in ping_lines:
+    for userid, native_s, wrapper_s, _sample_s in ping_lines:
         native = int(native_s)
         wrapper = int(wrapper_s)
         if native < 0 or native > 60000:
             errors.append(f"valid ping out of range: {native} ms (userid={userid})")
         if wrapper != native:
-            errors.append(
-                f"wrapper GetClientPing {wrapper} != native {native} for {userid}"
-            )
+            errors.append(f"wrapper GetClientPing {wrapper} != native {native} for {userid}")
         if player is not None and userid != player.get("userid"):
             errors.append(f"ping userid {userid} != player userid {player.get('userid')}")
-    stable = parse_token_fields(server_text, "SVC_PING_STABLE")
     if stable is None:
         errors.append("missing SVC_PING_STABLE")
     else:
@@ -437,9 +287,10 @@ def run_client_ping(
             high = int(stable.get("max", "-1"))
             if samples < 3 or low < 0 or high < low or high > 60000:
                 errors.append(f"bad SVC_PING_STABLE: {stable}")
+            if player is not None and stable.get("userid") != player.get("userid"):
+                errors.append(f"SVC_PING_STABLE userid mismatch: {stable}")
         except ValueError:
             errors.append(f"non-integer SVC_PING_STABLE: {stable}")
-    contrast = parse_token_fields(server_text, "SVC_PING_ERROR_CONTRAST")
     if contrast is None:
         errors.append("missing SVC_PING_ERROR_CONTRAST")
     else:
@@ -451,38 +302,161 @@ def run_client_ping(
                 errors.append(
                     f"SVC_PING_ERROR_CONTRAST {key}={contrast.get(key)!r}, expected {expected!r}"
                 )
-    if "[net.stats] client=" not in server_text:
+    if "[net.stats] client=" not in text:
         errors.append("network.stats never announced a client RTT")
-    if not server_maps_path.is_file() or not client_maps_path.is_file():
+    if not maps_text:
         errors.append("proc maps not captured for client_ping")
     else:
-        server_maps = server_maps_path.read_text(encoding="utf-8")
-        client_maps = client_maps_path.read_text(encoding="utf-8")
         errors.extend(check_maps(
-            server_maps, dist=dist, game_dir=game_dir,
+            maps_text, dist=info["dist"], game_dir=game_dir,
             expect_jolt_file_libs=False,
         ))
-        errors.extend(check_maps(
-            client_maps, dist=dist, game_dir=game_dir,
-            expect_jolt_file_libs=False,
-            extra_allowed_roots=(client_state, client_root),
-        ))
-    if "LG_CLIENT_INJECT_SCRUBBED" not in client_text:
-        errors.append("client normal mod did not report scrubbed injector globals")
-    if "LG_CLIENT_INJECT_LEAK" in client_text:
-        errors.append("client normal mod saw leaked injector globals")
-    if "Steam must be running" in client_text:
-        errors.append("private client failed SteamAPI_Init")
+    return errors
 
+
+def run_client_ping(
+    *, game_dir: Path, source_dist: Path, state_root: Path, evidence: Path,
+    protected_snapshot: Path, log_level: str, port: int, join_timeout: float,
+    exit_grace: float,
+) -> bool:
+    print(f"[runner] ===== client_ping (server-only external client join; port={port}) =====",
+          flush=True)
+    scenario = "client_ping"
+    try:
+        require_fixed_udp_port(port)
+        info = prepare_server_scenario(
+            scenario=scenario, game_dir=game_dir, source_dist=source_dist,
+            state_root=state_root, evidence=evidence, port=port, cluster="LiveClientPing",
+            trigger_fork_save=False, log_level=log_level, fixed_port=True,
+        )
+    except (IsolationError, OSError, ValueError) as exc:
+        print(f"[runner] {scenario}: FAIL setup refused: {exc}", flush=True)
+        return False
+    errors: list[str] = []
+    maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
+    ready_path = evidence / "logs" / f"{scenario}_server_ready.json"
+    for path in (maps_path, ready_path):
+        if os.path.lexists(path):
+            safe_unlink(path, evidence, "evidence", "stale result file")
+    version_path = game_dir / "version.txt"
+    version_checked = _raw_abs_no_symlinks(version_path, "game version.txt")
+    if not version_checked.is_file() or version_checked.is_symlink():
+        print(f"[runner] {scenario}: FAIL game version file missing: {version_path}")
+        return False
+    build = version_checked.read_text(encoding="utf-8", errors="replace").strip()
+    if not build.isdigit():
+        print(f"[runner] {scenario}: FAIL non-numeric game version: {build!r}")
+        return False
+    maps_text = ""
+    player = stable = contrast = None
+    server_code = -1
+    ready_printed = False
+    with ExitStack() as stack:
+        stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_SERVICE, "service_probe"))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_STOCK, "plugin_lg_probe"))
+        gate_launch(info, scenario=scenario, game_dir=game_dir, evidence=evidence,
+                    state_root=state_root, protected_snapshot=protected_snapshot)
+        server = launch_server(argv=info["argv"], cwd=game_dir / "bin64",
+                               env=info["env"])
+        try:
+            if not server.wait_for("SVC_WORLD_READY", 240.0):
+                errors.append("dedicated server never became world ready")
+            else:
+                if not server.wait_for("Telling Client our new session identifier", 60.0):
+                    errors.append("dedicated server never reached client-connectable session")
+                else:
+                    deadline_epoch = time.time() + join_timeout
+                    deadline_utc = time.strftime(
+                        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(deadline_epoch))
+                    readiness = {
+                        "schema": 1,
+                        "status": "ready",
+                        "scenario": scenario,
+                        "port": info["port"],
+                        "build": build,
+                        "cluster": info["cluster"],
+                        "offline_lan_only": True,
+                        "server_pid": server.pid,
+                        "join_timeout_seconds": join_timeout,
+                        "join_deadline_utc": deadline_utc,
+                    }
+                    safe_write_text(ready_path, evidence, "evidence",
+                                    json.dumps(readiness, indent=2, sort_keys=True) + "\n",
+                                    "server readiness")
+                    print(f"SVC_SERVER_READY port={info['port']} build={build}", flush=True)
+                    print(f"[client_ping] offline LAN ready; join_timeout={join_timeout:.0f}s "
+                          f"deadline={deadline_utc}", flush=True)
+                    ready_printed = True
+                    try:
+                        maps_text = capture_maps(server, maps_path, evidence)
+                    except OSError as exc:
+                        errors.append(f"maps capture failed: {exc}")
+                    if not server.wait_for("TOKEN SVC_PING_STABLE", join_timeout):
+                        errors.append(
+                            f"external client join timed out after {join_timeout:.0f}s "
+                            f"(port={info['port']} build={build})"
+                        )
+                    else:
+                        server.wait_for("TOKEN SVC_PING_ERROR_CONTRAST", 15.0)
+                        server.logs.poll_files()
+                        current = server.logs.joined()
+                        prefix = "TOKEN "
+                        for line in current.splitlines():
+                            if prefix + "SVC_PING_STABLE" in line:
+                                body = line.split(prefix + "SVC_PING_STABLE", 1)[1].strip()
+                                print("SVC_PING_STABLE " + body, flush=True)
+                            if prefix + "SVC_PING_ERROR_CONTRAST" in line:
+                                body = line.split(prefix + "SVC_PING_ERROR_CONTRAST", 1)[1].strip()
+                                print("SVC_PING_ERROR_CONTRAST " + body, flush=True)
+                        print(f"[client_ping] holding {exit_grace:.0f}s for external client exit",
+                              flush=True)
+                        grace_deadline = time.monotonic() + exit_grace
+                        while time.monotonic() < grace_deadline:
+                            if not server.alive():
+                                errors.append("server died during external client exit grace")
+                                break
+                            time.sleep(1.0)
+        finally:
+            server_code = server.stop(timeout=30.0)
+            server.logs.poll_files()
+            text = server.logs.joined()
+            safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
+                            "evidence", text + "\n", "server log")
+            if info["shard_log"].is_file():
+                safe_copy_file(info["shard_log"],
+                               evidence / "logs" / f"{scenario}.server_log.txt",
+                               evidence, "evidence", "shard log")
+            for log_path in (game_dir / "bin64").glob("DontStarveInjector_server*.log"):
+                safe_copy_file(log_path,
+                               evidence / "logs" / f"{scenario}.{log_path.name}",
+                               evidence, "evidence", "injector log")
+            if not maps_text and os.path.lexists(maps_path):
+                maps_text = maps_path.read_text(encoding="utf-8")
+
+    if server_code != 0:
+        errors.append(f"server exit code={server_code} (expected 0)")
+    errors.extend(verify_common_service_tokens(text))
+    errors.extend(verify_private_unsafedata(game_dir, info["dist"]))
+    player = parse_token_fields(text, "SVC_PLAYER_VALID")
+    stable = parse_token_fields(text, "SVC_PING_STABLE")
+    contrast = parse_token_fields(text, "SVC_PING_ERROR_CONTRAST")
+    if not ready_printed:
+        errors.append("SVC_SERVER_READY was not reached")
+    errors.extend(verify_client_ping_evidence(
+        text, player=player, stable=stable, contrast=contrast,
+        maps_text=maps_text, info=info, game_dir=game_dir,
+    ))
     if errors:
         print(f"[runner] {scenario}: FAIL ({len(errors)} errors)")
         for error in errors:
             print(f"  - {error}")
-        if client_text:
-            print("[runner] client log tail:")
-            print(tail(client_text, 4000))
+        if not stable:
+            print(f"[runner] {scenario}: external client evidence NOT paired; "
+                  "do not report client_ping as passed", flush=True)
         return False
-    print(f"[runner] {scenario}: PASS exit={server_code}")
+    print(f"[runner] {scenario}: PASS external_client_paired=true exit={server_code} "
+          f"port={info['port']} build={build}", flush=True)
     return True
 
 
@@ -504,58 +478,36 @@ def find_session_snapshots(persist_root: Path, cluster: str) -> tuple[str | None
 
 def run_fork_save(
     *, game_dir: Path, source_dist: Path, state_root: Path, evidence: Path,
-    preflight: Path | None, log_level: str,
+    protected_snapshot: Path, log_level: str, base_port: int,
 ) -> bool:
     print("[runner] ===== fork_save =====", flush=True)
     scenario = "fork_save"
-    dist = prepare_dist(source_dist, evidence / "work", scenario)
-    server_state = state_root / scenario / "server"
-    scenario_root = server_state / "klei-root"
-    for path in (scenario_root, server_state / "home", server_state / "tmp"):
-        reset_dir(path)
-    clear_unsafedata(game_dir)
-    persist_root = scenario_root / "persist"
-    ugc_root = server_state / "ugc"
-    ensure_real_dir(ugc_root / "content" / "322330")
-    cluster = "LiveForkSave"
-    shard_log = write_offline_cluster(persist_root, cluster, "Master", free_udp_port(11998))
-    cluster_ini = shard_log.parent.parent / "cluster.ini"
-    cluster_ini.write_text(
-        cluster_ini.read_text(encoding="utf-8").replace(
-            "pause_when_empty = true", "pause_when_empty = false"),
-        encoding="utf-8",
-    )
-    write_overrides(shard_log, server_overrides(trigger_fork_save=True))
-    env, argv = server_env_and_argv(
-        game_dir=game_dir, dist=dist, scenario_root=scenario_root,
-        home=server_state / "home", tmp=server_state / "tmp",
-        persist_root=persist_root, cluster=cluster, ugc_root=ugc_root,
-        log_level=log_level,
-    )
+    try:
+        info = prepare_server_scenario(
+            scenario=scenario, game_dir=game_dir, source_dist=source_dist,
+            state_root=state_root, evidence=evidence, port=base_port,
+            cluster="LiveForkSave", trigger_fork_save=True, log_level=log_level,
+            fixed_port=False,
+        )
+    except (IsolationError, OSError, ValueError) as exc:
+        print(f"[runner] {scenario}: FAIL setup refused: {exc}", flush=True)
+        return False
+    persist_root = info["persist_root"]
+    shard_log = info["shard_log"]
     errors: list[str] = []
-    log_files = [
-        shard_log,
-        game_dir / "bin64" / "DontStarveInjector_server.log",
-        game_dir / "bin64" / "DontStarveInjector_server_master.log",
-        game_dir / "bin64" / "DontStarveInjector_server_caves.log",
-    ]
     session_id: str | None = None
     snapshot_path: Path | None = None
+    maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
+    if os.path.lexists(maps_path):
+        safe_unlink(maps_path, evidence, "evidence", "stale maps file")
     with ExitStack() as stack:
-        stack.enter_context(injected_mod(game_dir, dist, MOD_FOLDER))
-        stack.enter_context(injected_mod(game_dir, PROBE_SERVICE, "service_probe"))
-        stack.enter_context(injected_mod(game_dir, PROBE_STOCK, "plugin_lg_probe"))
-        plan_path = evidence / "logs" / "launch_plans" / f"{scenario}.launch_plan.json"
-        write_launch_plan(
-            plan_path, scenario=scenario,
-            exe=game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64",
-            cwd=game_dir / "bin64", argv=argv, env=env, staged_dist=dist,
-        )
-        run_preflight(preflight, plan_path,
-                      evidence / "logs" / "preflight" / f"{scenario}.log")
-        server = launch_server(
-            argv=argv, cwd=game_dir / "bin64", env=env, log_files=log_files,
-        )
+        stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_SERVICE, "service_probe"))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_STOCK, "plugin_lg_probe"))
+        gate_launch(info, scenario=scenario, game_dir=game_dir, evidence=evidence,
+                    state_root=state_root, protected_snapshot=protected_snapshot)
+        server = launch_server(argv=info["argv"], cwd=game_dir / "bin64",
+                               env=info["env"])
         exit_code = -1
         try:
             if not server.wait_for("SVC_WORLD_READY", 240.0):
@@ -566,14 +518,18 @@ def run_fork_save(
                 time.sleep(1.0)
         finally:
             exit_code = server.stop(timeout=30.0)
-            server.write_log(evidence / "logs" / f"{scenario}.log")
+            server.logs.poll_files()
+            text = server.logs.joined()
+            safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
+                            "evidence", text + "\n", "server log")
             if shard_log.is_file():
-                shutil.copy2(shard_log, evidence / "logs" / f"{scenario}.server_log.txt")
-        text = server.logs.joined()
+                safe_copy_file(shard_log,
+                               evidence / "logs" / f"{scenario}.server_log.txt",
+                               evidence, "evidence", "shard log")
     if exit_code != 0:
         errors.append(f"server exit code={exit_code} (expected 0)")
     errors.extend(verify_common_service_tokens(text))
-    errors.extend(verify_private_unsafedata(game_dir, dist))
+    errors.extend(verify_private_unsafedata(game_dir, info["dist"]))
     for needle, label in (
         ("[fork_save] SaveGame result: parent", "parent fork decision"),
         ("[fork_save] parent: SaveGame deferred, waiting for child process", "deferred wait"),
@@ -610,8 +566,7 @@ def run_fork_save(
         errors.append("missing world session identifier")
     else:
         session_id = world_session["id"]
-
-    actual_session, snapshots = find_session_snapshots(persist_root, cluster)
+    actual_session, snapshots = find_session_snapshots(persist_root, info["cluster"])
     if actual_session is None:
         errors.append("save/session directory missing after fork save")
     elif session_id and actual_session != session_id:
@@ -628,13 +583,12 @@ def run_fork_save(
         meta = snapshot_path.with_name(snapshot_path.name + ".meta")
         if not meta.is_file() or meta.stat().st_size == 0:
             errors.append(f"snapshot metadata missing or empty: {meta}")
-    shardindex = persist_root / "DoNotStarveTogether" / cluster / "Master" / "save" / "shardindex"
+    shardindex = persist_root / "DoNotStarveTogether" / info["cluster"] / "Master" / "save" / "shardindex"
     shardindex_time = shardindex.with_name("shardindex_time")
     if not shardindex.is_file() or shardindex.stat().st_size == 0:
         errors.append("shardindex missing after fork save")
     if not shardindex_time.is_file() or shardindex_time.stat().st_size == 0:
         errors.append("shardindex_time missing after fork save")
-
     if errors:
         print(f"[runner] {scenario}: FAIL ({len(errors)} errors)")
         for error in errors:
@@ -642,39 +596,51 @@ def run_fork_save(
         return False
 
     # Reload the saved world in a fresh process with the same private persist root.
-    write_overrides(shard_log, server_overrides(trigger_fork_save=False))
-    reload_plan = evidence / "logs" / "launch_plans" / f"{scenario}_reload.launch_plan.json"
-    write_launch_plan(
-        reload_plan, scenario=f"{scenario}_reload",
-        exe=game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64",
-        cwd=game_dir / "bin64", argv=argv, env=env, staged_dist=dist,
-    )
-    run_preflight(preflight, reload_plan,
-                  evidence / "logs" / "preflight" / f"{scenario}_reload.log")
+    safe_clear_unsafedata(game_dir)
+    clean_stale_server_logs(game_dir)
+    if os.path.lexists(shard_log):
+        safe_unlink(shard_log, state_root, "state", "stale fork-save server log")
+    write_overrides(shard_log, server_overrides(trigger_fork_save=False), state_root)
     reload_errors: list[str] = []
+    reload_maps_path = evidence / "logs" / f"{scenario}_reload_proc_maps.txt"
+    if os.path.lexists(reload_maps_path):
+        safe_unlink(reload_maps_path, evidence, "evidence", "stale reload maps")
+    reload_maps = ""
     with ExitStack() as stack:
-        stack.enter_context(injected_mod(game_dir, dist, MOD_FOLDER))
-        stack.enter_context(injected_mod(game_dir, PROBE_SERVICE, "service_probe"))
-        stack.enter_context(injected_mod(game_dir, PROBE_STOCK, "plugin_lg_probe"))
-        reload = launch_server(
-            argv=argv, cwd=game_dir / "bin64", env=env, log_files=log_files,
-        )
+        stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_SERVICE, "service_probe"))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_STOCK, "plugin_lg_probe"))
+        gate_launch(info, scenario=f"{scenario}_reload", game_dir=game_dir,
+                    evidence=evidence, state_root=state_root,
+                    protected_snapshot=protected_snapshot)
+        reload = launch_server(argv=info["argv"], cwd=game_dir / "bin64",
+                               env=info["env"])
         reload_code = -1
         try:
             ready = reload.wait_for("SVC_WORLD_READY", 240.0)
             if not ready:
                 reload_errors.append("reloaded world never became ready")
+            else:
+                try:
+                    reload_maps = capture_maps(reload, reload_maps_path, evidence)
+                except OSError as exc:
+                    reload_errors.append(f"reload maps capture failed: {exc}")
         finally:
             reload_code = reload.stop(timeout=30.0)
-            reload.write_log(evidence / "logs" / f"{scenario}_reload.log")
+            reload.logs.poll_files()
+            reload_text = reload.logs.joined()
+            safe_write_text(evidence / "logs" / f"{scenario}_reload.log", evidence,
+                            "evidence", reload_text + "\n", "reload log")
             if shard_log.is_file():
-                shutil.copy2(shard_log, evidence / "logs" / f"{scenario}_reload.server_log.txt")
-        reload_text = reload.logs.joined()
+                safe_copy_file(shard_log,
+                               evidence / "logs" / f"{scenario}_reload.server_log.txt",
+                               evidence, "evidence", "reload shard log")
     if reload_code != 0:
         reload_errors.append(f"reload server exit code={reload_code} (expected 0)")
     if "[core.vm] signature + ReplaceLuaModule OK vm=luajit" not in reload_text:
         reload_errors.append("reload process did not replace the VM with LuaJIT")
     reload_errors.extend(verify_common_service_tokens(reload_text))
+    reload_errors.extend(verify_private_unsafedata(game_dir, info["dist"]))
     loaded = re.search(r"Loading world: session/([^/\r\n]+)/(\S+)", reload_text)
     if loaded is None:
         reload_errors.append("reload process did not load a saved world (Loading world:)")
@@ -683,12 +649,11 @@ def run_fork_save(
             reload_errors.append(
                 f"reload loaded session {loaded.group(1)} != saved {session_id}"
             )
-        loaded_snapshot = (persist_root / "DoNotStarveTogether" / cluster / "Master"
-                           / "save" / "session" / loaded.group(1) / loaded.group(2))
+        loaded_snapshot = (persist_root / "DoNotStarveTogether" / info["cluster"]
+                           / "Master" / "save" / "session" / loaded.group(1)
+                           / loaded.group(2))
         if not loaded_snapshot.is_file() or loaded_snapshot.stat().st_size == 0:
-            reload_errors.append(
-                f"reload referenced missing/empty snapshot: {loaded_snapshot}"
-            )
+            reload_errors.append(f"reload referenced missing/empty snapshot: {loaded_snapshot}")
         elif b"local savedata" not in loaded_snapshot.read_bytes()[:4096]:
             reload_errors.append(f"reload snapshot is not readable save data: {loaded_snapshot}")
         if snapshot_path is not None and loaded_snapshot not in snapshots:
@@ -698,6 +663,11 @@ def run_fork_save(
     reload_session = parse_token_fields(reload_text, "SVC_WORLD_SESSION")
     if reload_session is None or (session_id and reload_session.get("id") != session_id):
         reload_errors.append(f"reload world session mismatch: {reload_session} vs {session_id}")
+    if reload_maps:
+        reload_errors.extend(check_maps(
+            reload_maps, dist=info["dist"], game_dir=game_dir,
+            expect_jolt_file_libs=False,
+        ))
     if reload_errors:
         print(f"[runner] {scenario}_reload: FAIL ({len(reload_errors)} errors)")
         for error in reload_errors:
@@ -709,31 +679,29 @@ def run_fork_save(
 
 
 def resolve_args(args: argparse.Namespace) -> tuple[
-        Path, Path, Path, Path, Path | None, Path | None, Path | None]:
-    game_dir = args.game_dir.resolve()
-    dist = args.dist_unpacked.resolve()
-    evidence = args.evidence_root.resolve()
-    state_root = args.state_root.resolve()
-    if not game_dir.is_dir() or game_dir.is_symlink():
-        raise SystemExit(f"game dir unavailable or symlink: {game_dir}")
-    if not dist.is_dir() or dist.is_symlink():
-        raise SystemExit(f"dist-unpacked unavailable or symlink: {dist}")
-    if evidence.is_symlink():
-        raise SystemExit(f"evidence root symlink: {evidence}")
-    if state_root.is_symlink():
-        raise SystemExit(f"state root symlink: {state_root}")
-    evidence.mkdir(parents=True, exist_ok=True)
-    state_root.mkdir(parents=True, exist_ok=True)
-    preflight = args.preflight.resolve() if args.preflight else None
-    if preflight is not None and not preflight.is_file():
-        raise SystemExit(f"preflight script missing: {preflight}")
-    steam_lib = args.steam_client_lib.resolve() if args.steam_client_lib else None
-    if steam_lib is not None and not steam_lib.is_file():
-        raise SystemExit(f"steam client library missing: {steam_lib}")
-    steam_pid = args.steam_pid_file.resolve() if args.steam_pid_file else None
-    if steam_pid is not None and not steam_pid.is_file():
-        raise SystemExit(f"steam pid file missing: {steam_pid}")
-    return game_dir, dist, evidence, state_root, preflight, steam_lib, steam_pid
+        Path, Path, Path, Path, Path]:
+    try:
+        protected = _raw_abs_no_symlinks(args.protected_snapshot, "protected snapshot")
+        if not protected.is_file() or protected.is_symlink():
+            raise IsolationError(f"protected snapshot missing or symlink: {protected}")
+        roots = require_sandbox_roots(args.game_dir, args.evidence_root, args.state_root)
+        game_dir = roots["game"]
+        evidence = roots["evidence"]
+        state_root = roots["state"]
+        dist = _raw_abs_no_symlinks(args.dist_unpacked, "dist-unpacked")
+        canonical = Path(roots["markers"]["evidence"]["dist_root"])
+        if dist != canonical:
+            raise IsolationError(
+                f"--dist-unpacked must be the initialized evidence dist_root {canonical}, got {dist}"
+            )
+        scan_tree_no_links(dist, "dist-unpacked")
+        for required in ("libInjector.so", "plugins", "deps",
+                         "bin64/linux/lib64/libInjector.so"):
+            if not (dist / required).is_file() and not (dist / required).is_dir():
+                raise IsolationError(f"dist-unpacked missing {required}: {dist}")
+    except (IsolationError, KeyError, OSError) as exc:
+        raise SystemExit(f"isolation refused: {exc}") from exc
+    return game_dir, dist, evidence, state_root, protected
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -742,18 +710,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dist-unpacked", type=Path, required=True)
     ap.add_argument("--evidence-root", type=Path, required=True)
     ap.add_argument("--state-root", type=Path, required=True)
+    ap.add_argument("--protected-snapshot", type=Path, required=True)
     ap.add_argument("--scenario", choices=("all",) + ALL_SCENARIOS, default="all")
-    ap.add_argument("--preflight", type=Path, default=None)
-    ap.add_argument("--steam-client-lib", type=Path, default=None,
-                    help="read-only path to steamclient.so copied into the private HOME")
-    ap.add_argument("--steam-pid-file", type=Path, default=None,
-                    help="read-only path to the live Steam steam.pid copied into the private HOME")
-    ap.add_argument("--display", default=None,
-                    help="explicit X11 DISPLAY for the private client process")
-    ap.add_argument("--xdg-runtime-dir", default=None)
+    ap.add_argument("--port", type=int, default=11998,
+                    help="fixed client_ping UDP port; conflict fails with no fallback")
+    ap.add_argument("--join-timeout", type=float, default=1800.0,
+                    help="seconds to wait for the external client (client_ping)")
+    ap.add_argument("--exit-grace", type=float, default=60.0,
+                    help="seconds to keep the server alive after SVC_PING_STABLE")
     ap.add_argument("--log-level", default="info")
     args = ap.parse_args(argv)
-    game_dir, source_dist, evidence, state_root, preflight, steam_lib, steam_pid = resolve_args(args)
+    if not 1 <= args.port <= 65535:
+        raise SystemExit(f"invalid --port: {args.port}")
+    if args.join_timeout <= 0:
+        raise SystemExit("--join-timeout must be positive")
+    if args.exit_grace < 0:
+        raise SystemExit("--exit-grace must be nonnegative")
+    game_dir, source_dist, evidence, state_root, protected_snapshot = resolve_args(args)
     selected = ALL_SCENARIOS if args.scenario == "all" else (args.scenario,)
     failed: list[str] = []
     for scenario in selected:
@@ -761,16 +734,17 @@ def main(argv: list[str] | None = None) -> int:
             if scenario == "client_ping":
                 ok = run_client_ping(
                     game_dir=game_dir, source_dist=source_dist,
-                    state_root=state_root, evidence=evidence, preflight=preflight,
-                    log_level=args.log_level, steam_client_lib=steam_lib,
-                    steam_pid_file=steam_pid,
-                    display=args.display, xdg_runtime_dir=args.xdg_runtime_dir,
+                    state_root=state_root, evidence=evidence,
+                    protected_snapshot=protected_snapshot,
+                    log_level=args.log_level, port=args.port,
+                    join_timeout=args.join_timeout, exit_grace=args.exit_grace,
                 )
             else:
                 ok = run_fork_save(
                     game_dir=game_dir, source_dist=source_dist,
-                    state_root=state_root, evidence=evidence, preflight=preflight,
-                    log_level=args.log_level,
+                    state_root=state_root, evidence=evidence,
+                    protected_snapshot=protected_snapshot,
+                    log_level=args.log_level, base_port=args.port,
                 )
         except Exception as exc:
             import traceback

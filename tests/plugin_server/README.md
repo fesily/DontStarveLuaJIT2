@@ -3,6 +3,26 @@
 Automated dedicated-server tests for plugin architecture, VM replacement and
 service APIs.
 
+## Initialized private sandbox
+
+Live runners require an explicitly initialized private sandbox produced by the
+repository script (no external gate/prep file):
+
+```bash
+python tests/plugin_server/prepare_private_sandbox.py \
+    --real-game-dir <real DST install, read-only> \
+    --dist-source <canonical unpacked dist> \
+    --sandbox-root <fresh non-existing sandbox root>
+```
+
+It creates `game/` (link-free copy, empty private `data/unsafedata` and `mods/`),
+empty `state/`, and `evidence/` with `dist-unpacked`, each carrying a marker
+file recording its exact root path and executable/distribution hashes. It
+never reads or copies host Steam files. Every later write/delete is refused
+unless the target root marker matches and any path component is a real
+non-symlink, `..`-free path; roots must be mutually non-overlapping and outside
+the repository and source game tree.
+
 ## Fixtures and assertions
 
 - `probe_mod` is a normal stock mod. It asserts `GameInjector` and
@@ -20,6 +40,30 @@ service APIs.
   `TriggerForkSave` is enabled.
 - `probe_mod_negative` is the pre-paused negative control for the direct API
   Tick check.
+- `windows_client/` is reserved for the coordinator-owned Windows private
+  client fixture; formal joint runs happen after both fixture commits are
+  integrated.
+
+## Isolation gate and refusal controls
+
+`preflight_isolation_check.py` is delivered in this directory and run
+synchronously by both runners immediately before every `Popen`, after all mod
+staging and `unsafedata` clearing. It validates an actual launch plan against
+markers, the frozen schema-2 protected-host snapshot, allowlisted argv/env,
+required server `-ugc_directory` under a private state/evidence root, safe
+composed storage paths, fail-closed tree walks (game, staged dist, HOME, XDG,
+TMPDIR, KLEI_ROOT, persist and UGC roots), no symlinks/hardlinks and no shared
+inodes with the protected host. Launch logging uses one source (merged
+stdout/stderr) so duplicated lines cannot hide a stalled simulation; stale
+Injector logs are removed before each launch.
+
+`test_isolation_guards.py` exercises the positive gate and refusal
+counterexamples offline (temp directories only; no DST/hook launch): `.`/`..`
+cluster traversal, persist/UGC inside game, missing/dotted flags, duplicate
+`LD_LIBRARY_PATH`, symlinked game/staged/unsafedata paths, unmarked real-like
+game, overlapping roots, marker/exe tamper, non-empty unsafedata, protected
+inode/hardlink collisions, schema-2 snapshot validation and `prepare_dist()`
+return. It is registered as offline CTest `plugin_server_isolation_guards`.
 
 ## Dedicated sim-pause driver
 
@@ -31,11 +75,10 @@ python tests/plugin_server/run_dedicated_sim_pause.py [--scenario present|absent
 vm=luajit`), tab-separated VM type line, native plugins and direct API Tick
 evidence. `absent` (`DS_LUAJIT_FORCE_NO_CORE_VM=1` with `plugin_core_vm` hidden)
 and `vm_disabled` (`DS_LUAJIT_FORCE_DISABLE_VM=1`) require the native plugin
-path but no signature/replace. The cluster sets `pause_when_empty = false` so
-the pre-pause Tick check is meaningful.
+path but no signature/replace. The cluster sets `pause_when_empty = false`.
 
 `sim_pause_checks.py` drives `TheNet:SetServerPaused` from the server console
-and measures wall time externally with `time.monotonic()`. It verifies:
+and measures wall time externally with `time.monotonic()`. It verifies
 `TheSim:GetTick()` advances before pause, stays constant for the full external
 hold, and advances again after resume. Missing markers, `api_ok=false`, a
 pre-paused server, a short wall window or any non-advancing Tick returns
@@ -44,59 +87,74 @@ negative control and exits `1` when the direct API Tick rejection is observed.
 
 ## Isolated live acceptance runners
 
-Both runners take explicit paths; they do not read a developer machine's game
-or Klei paths. They require a private game copy (no symlinks/hardlinks, private
-`data/unsafedata`, empty `mods/`), a private state tree for `HOME`/`KLEI_ROOT`/
-`TMPDIR`/persistent storage roots, and an unpacked distribution tree.
+Both runners require explicit initialized paths and a frozen schema-2 full
+protected-host snapshot (`--protected-snapshot`); every server launch passes a
+private `-ugc_directory` and an explicit private persistent root. No host Steam
+file or IPC is used.
 
 ```bash
 python tests/plugin_server/run_live_acceptance.py \
-    --game-dir <private-game> --dist-unpacked <unpacked-dist> \
-    --evidence-root <evidence-work> [--preflight <gate.py>] \
-    [--hold-seconds 30] [--tick-window 3] [scenarios...]
+    --game-dir <sandbox>/game \
+    --dist-unpacked <sandbox>/evidence/dist-unpacked \
+    --evidence-root <sandbox>/evidence \
+    --protected-snapshot <full_protected_snapshot.json> \
+    --hold-seconds 30 --tick-window 3 [scenarios...]
 
 python tests/plugin_server/run_live_acceptance.py \
-    --game-dir <private-game> --dist-unpacked <unpacked-dist> \
-    --evidence-root <evidence-work> --preflight <gate.py> --negative-api-tick
+    --game-dir <sandbox>/game \
+    --dist-unpacked <sandbox>/evidence/dist-unpacked \
+    --evidence-root <sandbox>/evidence \
+    --protected-snapshot <full_protected_snapshot.json> \
+    --negative-api-tick
 
 python tests/plugin_server/run_plugin_services_live.py \
-    --game-dir <private-game> --dist-unpacked <unpacked-dist> \
-    --evidence-root <evidence-dir> --state-root <private-state> \
-    --preflight <gate.py> --scenario all \
-    --steam-client-lib <steamclient.so> --steam-pid-file <steam.pid> \
-    --display :0 --xdg-runtime-dir /run/user/1000
+    --game-dir <sandbox>/game \
+    --dist-unpacked <sandbox>/evidence/dist-unpacked \
+    --evidence-root <sandbox>/evidence \
+    --state-root <sandbox>/state \
+    --protected-snapshot <full_protected_snapshot.json> \
+    --scenario client_ping --port 11998 --join-timeout 1800
+
+python tests/plugin_server/run_plugin_services_live.py \
+    --game-dir <sandbox>/game \
+    --dist-unpacked <sandbox>/evidence/dist-unpacked \
+    --evidence-root <sandbox>/evidence \
+    --state-root <sandbox>/state \
+    --protected-snapshot <full_protected_snapshot.json> \
+    --scenario fork_save
 ```
 
 `run_live_acceptance.py` runs the original ten live scenarios with corrected
 assertions: anonymous-loaded plugin/provider ELFs (`[native-sdk] loaded
-module:` markers) instead of impossible file-backed maps, co-located
-`plugins/plugin_physics_jolt/libdj_backend.so` + `libJolt.so` file mappings
-only when Jolt is active, `libInjector.so` + `deps/liblua51DS.so` mapped from
-the scenario distribution, real LuaJIT replacement and tab-separated VM line,
-stock-mod injector-global absence, private `data/unsafedata` marker/boot log,
-and degradation counterexamples (Jolt disabled/plugin absent/missing backend/
-missing libJolt/missing provider; legacy `sdk/` and undeclared provider ignored).
-`live_09` runs the six repository Jolt cases directly; `live_10` verifies the
-direct API Tick/pause/resume check.
+module:` markers), co-located `plugins/plugin_physics_jolt/libdj_backend.so` +
+`libJolt.so` file mappings only when Jolt is active, `libInjector.so` +
+`deps/liblua51DS.so` mapped from the scenario distribution, real LuaJIT
+replacement and tab-separated VM line, stock-mod injector-global absence,
+private `data/unsafedata` marker/boot log, and degradation counterexamples
+(Jolt disabled/plugin absent/missing backend/missing libJolt/missing provider;
+legacy `sdk/` and undeclared provider ignored). `live_09` runs the six Jolt
+cases via direct isolated launches (not the harness launcher) with the
+original helper assertions applied to the single stdout log source.
 
-`run_plugin_services_live.py` covers the real client and save paths:
-`client_ping` launches the private dedicated server plus a real
-`dontstarve_steam_x64` client with an isolated HOME (copied `steamclient.so`
-and live `steam.pid`, private KLEI root, persistent roots and UGC root), forces
-`plugin_lc_probe;stress_test_bot`, waits for `LG_CLIENT_PLAYER_ACTIVE`, and
-requires server-side `SVC_PLAYER_VALID` plus three or more real native/wrapper
-ping samples and error contrasts; `fork_save` triggers the asynchronous
-`SaveGame(false, callback)` path, verifies `running -> idle` poll states,
-callback, child exit status 0, readable snapshot + metadata + shard index/time
-files, then restarts with the same private persistent root and verifies
-`Loading world: session/<same-session>/<snapshot>` and the same world session
-ID.
+`run_plugin_services_live.py --scenario fork_save` triggers the real
+asynchronous `SaveGame(false, callback)` path, verifies `running -> idle` poll
+states, callback, child exit status 0, readable snapshot + metadata + shard
+index/time files, then restarts with the same private persistent root after
+clearing private unsafedata and stale logs, and verifies `Loading world:
+session/<same-session>/<snapshot>` and the same world session ID.
 
-Launch-plan preflight checks every actual invocation before `Popen` (private
-paths, exact game binary hashes, allowlisted argv/env, no symlinks/hardlinks,
-no shared protected inodes, immutable injector/stub hashes). `run_physics_jolt.py`
-remains the harness-based helper for Jolt-only runs; `run_live_acceptance.py`
-reuses its `check_common` assertions.
+`--scenario client_ping` is a server-only external-client join mode for
+offline LAN only. It uses fixed `--port` (default 11998; conflict fails with no
+fallback), waits up to `--join-timeout` (default 1800s) and, once the world is
+connectable, prints/flushes `SVC_SERVER_READY port=<port> build=<version>` and
+writes `<evidence>/logs/client_ping_server_ready.json`. It requires one valid
+`AllPlayers` player, at least three real native/wrapper RTT samples and the
+error-contrast token; only then it prints `SVC_PING_STABLE userid=...` and
+`SVC_PING_ERROR_CONTRAST`, holds the server alive for `--exit-grace` (default
+60s) so the external client can leave normally, and reports
+`external_client_paired=true`. Missing external client evidence times out and
+fails; it is never claimed as passed. External client proof is paired
+separately (see `windows_client/README.md`).
 
 ## CTest
 

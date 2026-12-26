@@ -19,9 +19,11 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-from harness.cluster import write_offline_cluster
 from harness.logs import LogWatcher, safe_print, tail
-from harness.ports import free_udp_port
+from isolation import (
+    _raw_abs_no_symlinks,
+    safe_write_text,
+)
 
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 NATIVE_MODULE_IDS = (
@@ -70,32 +72,17 @@ def is_within(path: Path | str, base: Path | str) -> bool:
 
 
 def ensure_real_dir(path: Path) -> None:
-    if path.is_symlink():
-        raise RuntimeError(f"refusing symlinked directory: {path}")
-    path.mkdir(parents=True, exist_ok=True)
-    if not path.is_dir() or path.is_symlink():
-        raise RuntimeError(f"directory unavailable: {path}")
-
-
-def copy_tree_no_links(src: Path, dst: Path) -> None:
-    """Copy a real tree with no symlinks and no hardlinks in the destination."""
-    if src.is_symlink() or not src.is_dir():
-        raise RuntimeError(f"source must be a real directory: {src}")
-    if dst.exists() or dst.is_symlink():
-        if dst.is_symlink() or dst.is_file():
-            dst.unlink()
-        else:
-            shutil.rmtree(dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dst, symlinks=False, copy_function=shutil.copy2)
-    for dirpath, dirnames, filenames in os.walk(dst):
-        for name in dirnames + filenames:
-            p = Path(dirpath) / name
-            st = p.lstat()
-            if p.is_symlink():
-                raise RuntimeError(f"copy contains symlink: {p} -> {os.readlink(p)}")
-            if p.is_file() and st.st_nlink != 1:
-                raise RuntimeError(f"copy contains hardlink (nlink={st.st_nlink}): {p}")
+    checked = _raw_abs_no_symlinks(path, "directory")
+    if checked.exists():
+        if checked.is_symlink() or not checked.is_dir():
+            raise RuntimeError(f"directory unavailable or symlink: {checked}")
+        return
+    parent = checked.parent
+    if not parent.exists():
+        parent.mkdir(parents=True, exist_ok=True)
+    checked.mkdir()
+    if checked.is_symlink() or not checked.is_dir():
+        raise RuntimeError(f"directory unavailable after create: {checked}")
 
 
 def build_env(
@@ -154,36 +141,58 @@ def write_launch_plan(
     argv: list[str],
     env: dict[str, str],
     staged_dist: Path,
+    game_dir: Path,
+    evidence_root: Path,
+    state_root: Path | None = None,
     role: str = "server",
 ) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if role != "server":
+        raise ValueError(f"only private server launch plans are supported: {role!r}")
+    private_roots = {
+        "game": str(game_dir),
+        "evidence": str(evidence_root),
+    }
+    if state_root is not None:
+        private_roots["state"] = str(state_root)
     plan = {
         "scenario": scenario,
         "role": role,
+        "private_roots": private_roots,
         "exe": str(exe),
         "cwd": str(cwd),
         "staged_dist": str(staged_dist),
         "argv": argv,
         "env": env,
     }
-    path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-    return path
+    return safe_write_text(
+        path, evidence_root, "evidence", json.dumps(plan, indent=2) + "\n",
+        "launch plan",
+    )
 
 
-def run_preflight(preflight: Path | None, plan_path: Path, log_path: Path) -> None:
-    if preflight is None:
-        return
+def run_preflight(
+    plan_path: Path,
+    log_path: Path,
+    evidence_root: Path,
+    protected_snapshot: Path,
+) -> str:
+    gate = Path(__file__).resolve().parent / "preflight_isolation_check.py"
+    if not gate.is_file():
+        raise RuntimeError(f"repository preflight gate missing: {gate}")
     r = subprocess.run(
-        [sys.executable, "-B", str(preflight), "--launch-plan", str(plan_path)],
+        [sys.executable, "-B", str(gate),
+         "--launch-plan", str(plan_path),
+         "--protected-snapshot", str(protected_snapshot)],
         capture_output=True,
         text=True,
     )
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(r.stdout + r.stderr, encoding="utf-8")
+    output = (r.stdout or "") + (r.stderr or "")
+    safe_write_text(log_path, evidence_root, "evidence", output, "preflight log")
     if r.returncode != 0:
         raise RuntimeError(
-            f"preflight failed rc={r.returncode} for {plan_path}; see {log_path}"
+            f"preflight failed rc={r.returncode} for {plan_path}; see {log_path}\n{output}"
         )
+    return output
 
 
 class ServerProcess:
@@ -274,11 +283,10 @@ def launch_server(
     argv: list[str],
     cwd: Path,
     env: dict[str, str],
-    log_files: Iterable[Path],
 ) -> ServerProcess:
+    # Single log source: merged stdout/stderr. Watching both stdout and
+    # server_log duplicated every status line and masked real stalls.
     logs = LogWatcher()
-    for path in log_files:
-        logs.watch_file(path)
     proc = subprocess.Popen(
         argv,
         cwd=str(cwd),
@@ -402,13 +410,18 @@ def verify_private_unsafedata(game_dir: Path, dist: Path) -> list[str]:
     marker = unsafed / "ds_luajit_injector.path"
     boot = unsafed / "ds_luajit_boot.log"
     expected = str(dist / "libInjector.so")
-    if not marker.is_file():
+    try:
+        marker_checked = _raw_abs_no_symlinks(marker, "private marker")
+        boot_checked = _raw_abs_no_symlinks(boot, "private boot log")
+    except Exception as exc:
+        return [f"private unsafedata path unsafe: {exc}"]
+    if marker_checked != marker or not marker.is_file():
         errors.append(f"private marker missing: {marker}")
     else:
         content = marker.read_text(encoding="utf-8", errors="replace").strip()
         if content != expected:
             errors.append(f"private marker points to {content!r}, expected {expected!r}")
-    if not boot.is_file():
+    if boot_checked != boot or not boot.is_file():
         errors.append(f"private boot log missing: {boot}")
     else:
         text = boot.read_text(encoding="utf-8", errors="replace")

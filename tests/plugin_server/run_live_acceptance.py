@@ -28,15 +28,28 @@ for _path in (TESTS_DIR, SELF):
         sys.path.insert(0, str(_path))
 
 from harness.cluster import write_offline_cluster  # noqa: E402
-from harness.mods import injected_mod, write_test_params  # noqa: E402
 from harness.ports import free_udp_port  # noqa: E402
 import run_physics_jolt as jolt_helper  # noqa: E402
+from isolation import (  # noqa: E402
+    IsolationError,
+    _raw_abs_no_symlinks,
+    require_sandbox_roots,
+    require_under,
+    safe_clear_unsafedata,
+    safe_copy_file,
+    safe_copy_tree_no_links,
+    safe_mkdir,
+    safe_reset_dir,
+    safe_unlink,
+    safe_write_text,
+    scan_tree_no_links,
+    stage_private_mod,
+)
 from live_support import (  # noqa: E402
     JOLT_FILE_LIBS,
     NATIVE_MODULE_IDS,
     build_env,
     check_maps,
-    copy_tree_no_links,
     ensure_real_dir,
     format_errors,
     launch_server,
@@ -44,7 +57,6 @@ from live_support import (  # noqa: E402
     run_preflight,
     verify_loaded_modules,
     verify_loaded_modules_absent,
-    verify_no_vm_replacement,
     verify_normal_mod_globals,
     verify_private_unsafedata,
     verify_vm_replacement,
@@ -125,87 +137,115 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def resolve_cli_paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path | None]:
-    game_dir = args.game_dir.resolve()
-    dist = args.dist_unpacked.resolve()
-    evidence = args.evidence_root.resolve()
-    preflight = args.preflight.resolve() if args.preflight else None
-    if not game_dir.is_dir() or game_dir.is_symlink():
-        raise SystemExit(f"game dir unavailable or symlink: {game_dir}")
-    if not dist.is_dir() or dist.is_symlink():
-        raise SystemExit(f"dist-unpacked unavailable or symlink: {dist}")
-    for required in ("libInjector.so", "plugins", "deps",
-                     "bin64/linux/lib64/libInjector.so"):
-        if not (dist / required).exists():
-            raise SystemExit(f"dist-unpacked missing {required}: {dist}")
-    server = game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64"
-    if not server.is_file() or server.is_symlink():
-        raise SystemExit(f"private game lacks dedicated server binary: {server}")
-    if evidence.is_symlink():
-        raise SystemExit(f"evidence root is a symlink: {evidence}")
-    evidence.mkdir(parents=True, exist_ok=True)
-    if preflight is not None and not preflight.is_file():
-        raise SystemExit(f"preflight script missing: {preflight}")
-    return game_dir, dist, evidence, preflight
+def resolve_cli_paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path]:
+    try:
+        protected = _raw_abs_no_symlinks(args.protected_snapshot, "protected snapshot")
+        if not protected.is_file() or protected.is_symlink():
+            raise IsolationError(f"protected snapshot missing or symlink: {protected}")
+        roots = require_sandbox_roots(args.game_dir, args.evidence_root)
+        game_dir = roots["game"]
+        evidence = roots["evidence"]
+        dist = _raw_abs_no_symlinks(args.dist_unpacked, "dist-unpacked")
+        canonical = Path(roots["markers"]["evidence"]["dist_root"])
+        if dist != canonical:
+            raise IsolationError(
+                f"--dist-unpacked must be the initialized evidence dist_root {canonical}, got {dist}"
+            )
+        scan_tree_no_links(dist, "dist-unpacked")
+        for required in ("libInjector.so", "plugins", "deps",
+                         "bin64/linux/lib64/libInjector.so"):
+            if not (dist / required).is_file() and not (dist / required).is_dir():
+                raise IsolationError(f"dist-unpacked missing {required}: {dist}")
+        server = game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64"
+        if not server.is_file() or server.is_symlink():
+            raise IsolationError(f"private game lacks dedicated server binary: {server}")
+    except (IsolationError, KeyError, OSError) as exc:
+        raise SystemExit(f"isolation refused: {exc}") from exc
+    return game_dir, dist, evidence, protected
 
 
-def clear_unsafedata(game_dir: Path) -> None:
-    unsafed = game_dir / "data" / "unsafedata"
-    if unsafed.is_symlink() or not unsafed.is_dir():
-        raise RuntimeError(f"private data/unsafedata is missing or symlink: {unsafed}")
-    for entry in list(unsafed.iterdir()):
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
-
-
-def reset_dir(path: Path) -> None:
-    if path.exists() or path.is_symlink():
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-        else:
-            shutil.rmtree(path)
-    ensure_real_dir(path)
-
-
-def prepare_dist(scenario: str, source_dist: Path, work_root: Path) -> Path:
+def prepare_dist(scenario: str, source_dist: Path, work_root: Path,
+                 evidence_root: Path) -> Path:
     dist = work_root / "dists" / scenario
-    copy_tree_no_links(source_dist, dist)
+    safe_copy_tree_no_links(source_dist, dist, evidence_root, f"dist {scenario}")
     jolt_dir = dist / "plugins" / "plugin_physics_jolt"
-    if scenario == "live_03_jolt_plugin_absent":
-        shutil.rmtree(jolt_dir)
+    if scenario in ("live_03_jolt_plugin_absent",
+                    "live_09_repo_run_physics_jolt.plugin_absent"):
+        isolation_remove_tree_no_links(jolt_dir, evidence_root, "jolt plugin dir")
     elif scenario == "live_04_missing_provider_jolt" or \
             scenario == "live_09_repo_run_physics_jolt.missing_provider":
-        (jolt_dir / "sdk_physics_jolt.so").unlink()
+        safe_unlink(jolt_dir / "sdk_physics_jolt.so", evidence_root, "evidence",
+                    "jolt provider")
     elif scenario == "live_05_missing_provider_network_stats":
-        (dist / "plugins" / "plugin_network_stats" / "sdk_network_stats.so").unlink()
+        safe_unlink(dist / "plugins" / "plugin_network_stats" / "sdk_network_stats.so",
+                    evidence_root, "evidence", "network stats provider")
     elif scenario == "live_06_missing_backend_no_deps_fallback":
-        (dist / "deps").mkdir(exist_ok=True)
-        shutil.copy2(jolt_dir / "libdj_backend.so", dist / "deps" / "libdj_backend.so")
-        (jolt_dir / "libdj_backend.so").unlink()
+        safe_mkdir(dist / "deps", evidence_root, "evidence", "dist deps")
+        safe_copy_file(jolt_dir / "libdj_backend.so", dist / "deps" / "libdj_backend.so",
+                       evidence_root, "evidence", "decoy backend")
+        safe_unlink(jolt_dir / "libdj_backend.so", evidence_root, "evidence",
+                    "jolt backend")
     elif scenario in ("live_07_missing_libjolt_no_deps_fallback",
                       "live_09_repo_run_physics_jolt.missing_libjolt"):
         if scenario.startswith("live_07"):
-            (dist / "deps").mkdir(exist_ok=True)
-            shutil.copy2(jolt_dir / "libJolt.so", dist / "deps" / "libJolt.so")
-        (jolt_dir / "libJolt.so").unlink()
+            safe_mkdir(dist / "deps", evidence_root, "evidence", "dist deps")
+            safe_copy_file(jolt_dir / "libJolt.so", dist / "deps" / "libJolt.so",
+                           evidence_root, "evidence", "decoy libJolt")
+        safe_unlink(jolt_dir / "libJolt.so", evidence_root, "evidence", "libJolt")
     elif scenario == "live_09_repo_run_physics_jolt.missing_backend":
-        (jolt_dir / "libdj_backend.so").unlink()
-    elif scenario == "live_09_repo_run_physics_jolt.plugin_absent":
-        shutil.rmtree(jolt_dir)
+        safe_unlink(jolt_dir / "libdj_backend.so", evidence_root, "evidence",
+                    "jolt backend")
     elif scenario == "live_08_legacy_sdk_and_undeclared_ignored":
-        (dist / "sdk").mkdir(exist_ok=True)
-        shutil.move(str(jolt_dir / "sdk_physics_jolt.so"),
-                    str(dist / "sdk" / "sdk_physics_jolt.so"))
-        shutil.copy2(dist / "plugins" / "plugin_network_stats" / "sdk_network_stats.so",
-                     dist / "plugins" / "plugin_dummy" / "sdk_network_stats.so")
-    # Validate the prepared dist still contains no links and remains inside work_root.
-    for dirpath, dirnames, filenames in os.walk(dist):
-        for entry in dirnames + filenames:
-            p = Path(dirpath) / entry
-            if p.is_symlink():
-                raise RuntimeError(f"prepared dist contains symlink: {p}")
+        safe_mkdir(dist / "sdk", evidence_root, "evidence", "legacy sdk dir")
+        safe_copy_file(jolt_dir / "sdk_physics_jolt.so",
+                       dist / "sdk" / "sdk_physics_jolt.so",
+                       evidence_root, "evidence", "legacy jolt provider")
+        safe_unlink(jolt_dir / "sdk_physics_jolt.so", evidence_root, "evidence",
+                    "legacy jolt provider source")
+        safe_copy_file(dist / "plugins" / "plugin_network_stats" / "sdk_network_stats.so",
+                       dist / "plugins" / "plugin_dummy" / "sdk_network_stats.so",
+                       evidence_root, "evidence", "undeclared provider copy")
+    scan_tree_no_links(dist, f"prepared dist {scenario}")
+    return dist
+
+
+def isolation_remove_tree_no_links(path: Path, evidence_root: Path, label: str) -> None:
+    from isolation import remove_tree_no_links  # noqa: PLC0415
+
+    remove_tree_no_links(path, evidence_root, label)
+    if path.exists() or path.is_symlink():
+        raise IsolationError(f"{label}: removal failed: {path}")
+
+
+def clean_stale_server_logs(game_dir: Path) -> None:
+    for path in (game_dir / "bin64").glob("DontStarveInjector_server*.log"):
+        safe_unlink(path, game_dir, "game", "stale injector server log")
+    for name in ("DontStarveInjector_server.log",
+                 "DontStarveInjector_server_master.log",
+                 "DontStarveInjector_server_caves.log"):
+        candidate = game_dir / "bin64" / name
+        if os.path.lexists(candidate):
+            safe_unlink(candidate, game_dir, "game", "stale injector log")
+
+
+def gate_launch(info: dict, *, scenario: str, game_dir: Path, evidence: Path,
+                protected_snapshot: Path) -> None:
+    plan_path = evidence / "logs" / "launch_plans" / f"{scenario}.launch_plan.json"
+    write_launch_plan(
+        plan_path,
+        scenario=scenario,
+        exe=game_dir / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64",
+        cwd=game_dir / "bin64",
+        argv=info["argv"],
+        env=info["env"],
+        staged_dist=info["dist"],
+        game_dir=game_dir,
+        evidence_root=evidence,
+    )
+    preflight_log = evidence / "logs" / "preflight" / f"{scenario}.log"
+    run_preflight(plan_path, preflight_log, evidence, protected_snapshot)
+    info["plan_path"] = plan_path
+    info["preflight_log"] = preflight_log
 
 
 def overrides_for(scenario: str, probe_folders: tuple[str, ...]) -> str:
@@ -233,30 +273,38 @@ def scenario_plan(
     source_dist: Path,
     work_root: Path,
     evidence: Path,
-    preflight: Path | None,
     log_level: str,
 ) -> dict:
-    dist = prepare_dist(scenario, source_dist, work_root)
+    dist = prepare_dist(scenario, source_dist, work_root, evidence)
     state_root = work_root / "state" / scenario
+    safe_reset_dir(state_root, evidence, "evidence", f"state {scenario}")
     scenario_root = state_root / "klei-root"
     home = state_root / "home"
     tmp = state_root / "tmp"
     for path in (scenario_root, home, tmp):
-        reset_dir(path)
-    clear_unsafedata(game_dir)
+        safe_mkdir(path, evidence, "evidence", f"state {scenario} dir")
+    safe_clear_unsafedata(game_dir)
+    clean_stale_server_logs(game_dir)
 
     persist_root = scenario_root / "persist"
+    safe_mkdir(persist_root, evidence, "evidence", "persist root")
     cluster = f"Live{index:02d}"
     shard_log = write_offline_cluster(persist_root, cluster, "Master", free_udp_port(11998))
     cluster_ini = shard_log.parent.parent / "cluster.ini"
-    cluster_ini.write_text(
+    safe_write_text(
+        cluster_ini, evidence, "evidence",
         cluster_ini.read_text(encoding="utf-8").replace(
             "pause_when_empty = true", "pause_when_empty = false"),
-        encoding="utf-8",
+        "cluster.ini",
     )
     overrides = overrides_for(scenario, probe_folders)
-    shard_log.parent.joinpath("modoverrides.lua").write_text(overrides, encoding="utf-8")
-    shard_log.parent.parent.joinpath("modoverrides.lua").write_text(overrides, encoding="utf-8")
+    safe_write_text(shard_log.parent / "modoverrides.lua", evidence, "evidence",
+                    overrides, "shard modoverrides")
+    safe_write_text(shard_log.parent.parent / "modoverrides.lua", evidence, "evidence",
+                    overrides, "cluster modoverrides")
+    ugc_root = state_root / "ugc"
+    safe_mkdir(ugc_root / "content" / "322330", evidence, "evidence", "private ugc content")
+    scan_tree_no_links(persist_root, "fresh persist config")
 
     env = build_env(
         game_dir=game_dir,
@@ -274,24 +322,7 @@ def scenario_plan(
         "-conf_dir", "DoNotStarveTogether",
         "-cluster", cluster,
         "-shard", "Master",
-    ]
-    plan_path = evidence / "logs" / "launch_plans" / f"{scenario}.launch_plan.json"
-    write_launch_plan(
-        plan_path,
-        scenario=scenario,
-        exe=exe,
-        cwd=game_dir / "bin64",
-        argv=argv,
-        env=env,
-        staged_dist=dist,
-    )
-    preflight_log = evidence / "logs" / "preflight" / f"{scenario}.log"
-    run_preflight(preflight, plan_path, preflight_log)
-    log_files = [
-        shard_log,
-        game_dir / "bin64" / "DontStarveInjector_server.log",
-        game_dir / "bin64" / "DontStarveInjector_server_master.log",
-        game_dir / "bin64" / "DontStarveInjector_server_caves.log",
+        "-ugc_directory", str(ugc_root),
     ]
     return {
         "dist": dist,
@@ -299,10 +330,9 @@ def scenario_plan(
         "shard_log": shard_log,
         "argv": argv,
         "env": env,
-        "plan_path": plan_path,
-        "preflight_log": preflight_log,
-        "log_files": log_files,
         "scenario_root": scenario_root,
+        "state_root": state_root,
+        "ugc_root": ugc_root,
         "cluster": cluster,
     }
 
@@ -418,11 +448,12 @@ def check_probe_settled(text: str) -> list[str]:
         errors.append("probe ball was not spawned")
     if "TOKEN JOLT_CONTACT" not in text:
         errors.append("collision callback token missing")
-    samples_by_key: dict[tuple[float, float, float], None] = {}
-    for match in POS_RE.finditer(text):
-        key = (float(match.group(3)), float(match.group(1)), float(match.group(2)))
-        samples_by_key[key] = None
-    samples = sorted(samples_by_key)
+    # Single stdout log source: do not deduplicate samples; a repeated stall
+    # sample must stay visible rather than be collapsed away.
+    samples = sorted(
+        (float(match.group(3)), float(match.group(1)), float(match.group(2)))
+        for match in POS_RE.finditer(text)
+    )
     if len(samples) < 8:
         errors.append(f"too few position samples ({len(samples)})")
         return errors
@@ -443,10 +474,9 @@ def check_probe_settled(text: str) -> list[str]:
 
 def check_jolt_statuses(text: str) -> list[str]:
     errors: list[str] = []
-    rows_by_key: dict[tuple[int, ...], None] = {}
-    for match in STATUS_RE.finditer(text):
-        rows_by_key[tuple(int(x) for x in match.groups())] = None
-    rows = sorted(rows_by_key, key=lambda row: row[2])
+    # Single stdout log source: every emitted status row is kept in order, so a
+    # stalled simulation cannot be hidden by duplicate-row deduplication.
+    rows = [tuple(int(x) for x in match.groups()) for match in STATUS_RE.finditer(text)]
     if len(rows) < 5:
         errors.append(f"too few Jolt status samples ({len(rows)})")
         return errors
@@ -523,7 +553,7 @@ def run_scenario(
     source_dist: Path,
     work_root: Path,
     evidence: Path,
-    preflight: Path | None,
+    protected_snapshot: Path,
     log_level: str,
     sim_hold: float,
     tick_window: float,
@@ -548,32 +578,35 @@ def run_scenario(
         source_dist=source_dist,
         work_root=work_root,
         evidence=evidence,
-        preflight=preflight,
         log_level=log_level,
     )
     errors: list[str] = []
     maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
-    if maps_path.exists():
-        maps_path.unlink()
+    if os.path.lexists(maps_path):
+        safe_unlink(maps_path, evidence, "evidence", "stale maps file")
     with ExitStack() as stack:
-        stack.enter_context(injected_mod(game_dir, info["dist"], MOD_FOLDER))
+        stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
         for folder, src in probe_sources:
-            stack.enter_context(injected_mod(game_dir, src, folder))
+            stack.enter_context(stage_private_mod(game_dir, src, folder))
+        gate_launch(info, scenario=scenario, game_dir=game_dir, evidence=evidence,
+                    protected_snapshot=protected_snapshot)
 
         server = launch_server(
             argv=info["argv"],
             cwd=game_dir / "bin64",
             env=info["env"],
-            log_files=info["log_files"],
         )
         ready = False
         exit_code = -1
+        maps_text = ""
         try:
             ready = server.wait_for("LG_WORLD_READY", 240.0)
             if ready:
                 time.sleep(2.0)
                 try:
-                    server.capture_maps(maps_path)
+                    maps_text = Path(f"/proc/{server.pid}/maps").read_text(encoding="utf-8")
+                    safe_write_text(maps_path, evidence, "evidence", maps_text,
+                                    "proc maps")
                 except OSError as exc:
                     errors.append(f"maps capture failed: {exc}")
                 if scenario == "live_10_sim_pause":
@@ -595,14 +628,21 @@ def run_scenario(
                 server.wait_for("TOKEN SVC_POLL_WORLD", 30.0)
         finally:
             exit_code = server.stop(timeout=30.0)
-            server.write_log(evidence / "logs" / f"{scenario}.log")
-            shutil.copy2(info["shard_log"], evidence / "logs" / f"{scenario}.server_log.txt") \
-                if info["shard_log"].is_file() else None
+            server.logs.poll_files()
+            safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
+                            "evidence", server.logs.joined() + "\n", "server log")
+            if info["shard_log"].is_file():
+                safe_copy_file(info["shard_log"],
+                               evidence / "logs" / f"{scenario}.server_log.txt",
+                               evidence, "evidence", "shard log")
             for log_path in (game_dir / "bin64").glob("DontStarveInjector_server*.log"):
-                shutil.copy2(log_path, evidence / "logs" / f"{scenario}.{log_path.name}")
+                safe_copy_file(log_path,
+                               evidence / "logs" / f"{scenario}.{log_path.name}",
+                               evidence, "evidence", "injector log")
 
         text = server.logs.joined()
-        maps_text = maps_path.read_text(encoding="utf-8") if maps_path.is_file() else ""
+        if not maps_text and maps_path.is_file():
+            maps_text = maps_path.read_text(encoding="utf-8")
 
     if not ready:
         errors.append("world never became ready (LG_WORLD_READY)")
@@ -728,7 +768,7 @@ def run_live_09(
     source_dist: Path,
     work_root: Path,
     evidence: Path,
-    preflight: Path | None,
+    protected_snapshot: Path,
     log_level: str,
 ) -> bool:
     print("[runner] ===== live_09_repo_run_physics_jolt =====", flush=True)
@@ -742,24 +782,28 @@ def run_live_09(
             overrides_jolt = False
         else:
             overrides_jolt = True
-        dist = prepare_dist(scenario_key, source_dist, work_root)
+        dist = prepare_dist(scenario_key, source_dist, work_root, evidence)
         state_root = work_root / "state" / scenario_key
+        safe_reset_dir(state_root, evidence, "evidence", f"state {scenario_key}")
         scenario_root = state_root / "klei-root"
         home = state_root / "home"
         tmp = state_root / "tmp"
         for path in (scenario_root, home, tmp):
-            reset_dir(path)
-        clear_unsafedata(game_dir)
+            safe_mkdir(path, evidence, "evidence", f"state {scenario_key} dir")
+        safe_clear_unsafedata(game_dir)
+        clean_stale_server_logs(game_dir)
         persist_root = scenario_root / "persist"
+        safe_mkdir(persist_root, evidence, "evidence", "persist root")
         cluster = "Live09" + case.replace("_", "").capitalize()
         shard_log = write_offline_cluster(
             persist_root, cluster, "Master", free_udp_port(11998)
         )
         cluster_ini = shard_log.parent.parent / "cluster.ini"
-        cluster_ini.write_text(
+        safe_write_text(
+            cluster_ini, evidence, "evidence",
             cluster_ini.read_text(encoding="utf-8").replace(
                 "pause_when_empty = true", "pause_when_empty = false"),
-            encoding="utf-8",
+            "cluster.ini",
         )
         overrides = (
             "return {\n"
@@ -769,8 +813,13 @@ def run_live_09(
             '  ["jolt_probe"] = { enabled = true }\n'
             "}\n"
         )
-        shard_log.parent.joinpath("modoverrides.lua").write_text(overrides, encoding="utf-8")
-        shard_log.parent.parent.joinpath("modoverrides.lua").write_text(overrides, encoding="utf-8")
+        safe_write_text(shard_log.parent / "modoverrides.lua", evidence, "evidence",
+                        overrides, "shard modoverrides")
+        safe_write_text(shard_log.parent.parent / "modoverrides.lua", evidence, "evidence",
+                        overrides, "cluster modoverrides")
+        ugc_root = state_root / "ugc"
+        safe_mkdir(ugc_root / "content" / "322330", evidence, "evidence", "private ugc content")
+        scan_tree_no_links(persist_root, "fresh persist config")
         env = build_env(
             game_dir=game_dir, dist=dist, scenario_root=scenario_root,
             home=home, tmp=tmp, log_level=log_level,
@@ -782,37 +831,30 @@ def run_live_09(
             "-conf_dir", "DoNotStarveTogether",
             "-cluster", cluster,
             "-shard", "Master",
-        ]
-        plan_path = evidence / "logs" / "launch_plans" / f"{scenario_key}.launch_plan.json"
-        write_launch_plan(
-            plan_path, scenario=scenario_key, exe=exe, cwd=game_dir / "bin64",
-            argv=argv, env=env, staged_dist=dist,
-        )
-        run_preflight(preflight, plan_path,
-                      evidence / "logs" / "preflight" / f"{scenario_key}.log")
-        log_files = [
-            shard_log,
-            game_dir / "bin64" / "DontStarveInjector_server.log",
-            game_dir / "bin64" / "DontStarveInjector_server_master.log",
-            game_dir / "bin64" / "DontStarveInjector_server_caves.log",
+            "-ugc_directory", str(ugc_root),
         ]
         maps_path = evidence / "logs" / f"{scenario_key}_proc_maps.txt"
-        if maps_path.exists():
-            maps_path.unlink()
+        if os.path.lexists(maps_path):
+            safe_unlink(maps_path, evidence, "evidence", "stale maps file")
         errors: list[str] = []
         ready = False
         exit_code = -1
+        maps_text = ""
+        info = {"dist": dist, "argv": argv, "env": env}
         with ExitStack() as stack:
-            stack.enter_context(injected_mod(game_dir, dist, MOD_FOLDER))
-            stack.enter_context(injected_mod(game_dir, PROBE_JOLT, "jolt_probe"))
-            server = launch_server(argv=argv, cwd=game_dir / "bin64", env=env,
-                                   log_files=log_files)
+            stack.enter_context(stage_private_mod(game_dir, dist, MOD_FOLDER))
+            stack.enter_context(stage_private_mod(game_dir, PROBE_JOLT, "jolt_probe"))
+            gate_launch(info, scenario=scenario_key, game_dir=game_dir,
+                        evidence=evidence, protected_snapshot=protected_snapshot)
+            server = launch_server(argv=argv, cwd=game_dir / "bin64", env=env)
             try:
                 ready = server.wait_for("LG_WORLD_READY", 240.0)
                 if ready:
                     time.sleep(2.0)
                     try:
-                        server.capture_maps(maps_path)
+                        maps_text = Path(f"/proc/{server.pid}/maps").read_text(encoding="utf-8")
+                        safe_write_text(maps_path, evidence, "evidence", maps_text,
+                                        "proc maps")
                     except OSError as exc:
                         errors.append(f"maps capture failed: {exc}")
                     if server.wait_for("TOKEN JOLT_DONE", 60.0):
@@ -821,11 +863,16 @@ def run_live_09(
                         errors.append("Jolt probe never reached JOLT_DONE")
             finally:
                 exit_code = server.stop(timeout=30.0)
-                server.write_log(evidence / "logs" / f"{scenario_key}.log")
+                server.logs.poll_files()
+                safe_write_text(evidence / "logs" / f"{scenario_key}.log", evidence,
+                                "evidence", server.logs.joined() + "\n", "server log")
                 if shard_log.is_file():
-                    shutil.copy2(shard_log, evidence / "logs" / f"{scenario_key}.server_log.txt")
+                    safe_copy_file(shard_log,
+                                   evidence / "logs" / f"{scenario_key}.server_log.txt",
+                                   evidence, "evidence", "shard log")
             text = server.logs.joined()
-            maps_text = maps_path.read_text(encoding="utf-8") if maps_path.is_file() else ""
+            if not maps_text and maps_path.is_file():
+                maps_text = maps_path.read_text(encoding="utf-8")
         if not ready:
             errors.append("world never became ready (LG_WORLD_READY)")
         if exit_code != 0:
@@ -862,7 +909,7 @@ def run_negative_api_tick(
     source_dist: Path,
     work_root: Path,
     evidence: Path,
-    preflight: Path | None,
+    protected_snapshot: Path,
     log_level: str,
     sim_hold: float,
     tick_window: float,
@@ -874,20 +921,22 @@ def run_negative_api_tick(
     info = scenario_plan(
         scenario, index=11, probe_folders=probe_folders, game_dir=game_dir,
         source_dist=source_dist, work_root=work_root, evidence=evidence,
-        preflight=preflight, log_level=log_level,
+        log_level=log_level,
     )
     maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
-    if maps_path.exists():
-        maps_path.unlink()
+    if os.path.lexists(maps_path):
+        safe_unlink(maps_path, evidence, "evidence", "stale maps file")
     api_errors: list[str] = []
     engine_errors: list[str] = []
+    maps_text = ""
     with ExitStack() as stack:
-        stack.enter_context(injected_mod(game_dir, info["dist"], MOD_FOLDER))
-        stack.enter_context(injected_mod(game_dir, PROBE_SIMPAUSE_NEGATIVE, "plugin_lg_probe"))
-        server = launch_server(
-            argv=info["argv"], cwd=game_dir / "bin64", env=info["env"],
-            log_files=info["log_files"],
-        )
+        stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_SIMPAUSE_NEGATIVE,
+                                               "plugin_lg_probe"))
+        gate_launch(info, scenario=scenario, game_dir=game_dir, evidence=evidence,
+                    protected_snapshot=protected_snapshot)
+        server = launch_server(argv=info["argv"], cwd=game_dir / "bin64",
+                               env=info["env"])
         ready = False
         exit_code = -1
         try:
@@ -895,7 +944,9 @@ def run_negative_api_tick(
             if ready and server.wait_for("TOKEN LG_NEGATIVE_PAUSE", 30.0):
                 time.sleep(1.0)
                 try:
-                    server.capture_maps(maps_path)
+                    maps_text = Path(f"/proc/{server.pid}/maps").read_text(encoding="utf-8")
+                    safe_write_text(maps_path, evidence, "evidence", maps_text,
+                                    "proc maps")
                 except OSError as exc:
                     engine_errors.append(f"maps capture failed: {exc}")
                 api_errors = verify_tick_pause_cycle(
@@ -910,12 +961,16 @@ def run_negative_api_tick(
                 )
                 time.sleep(0.5)
             exit_code = server.stop(timeout=30.0)
-            server.write_log(evidence / "logs" / f"{scenario}.log")
+            server.logs.poll_files()
+            safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
+                            "evidence", server.logs.joined() + "\n", "server log")
             if info["shard_log"].is_file():
-                shutil.copy2(info["shard_log"],
-                             evidence / "logs" / f"{scenario}.server_log.txt")
+                safe_copy_file(info["shard_log"],
+                               evidence / "logs" / f"{scenario}.server_log.txt",
+                               evidence, "evidence", "shard log")
         text = server.logs.joined()
-        maps_text = maps_path.read_text(encoding="utf-8") if maps_path.is_file() else ""
+        if not maps_text and maps_path.is_file():
+            maps_text = maps_path.read_text(encoding="utf-8")
     if not ready:
         engine_errors.append("negative-control world never became ready")
     if exit_code != 0:
@@ -954,24 +1009,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--game-dir", type=Path, required=True,
                     help="private external-link-free game copy")
     ap.add_argument("--dist-unpacked", type=Path, required=True,
-                    help="unpacked distribution tree (libInjector.so/plugins/deps/bin64)")
+                    help="initialized evidence dist_root (private copy)")
     ap.add_argument("--evidence-root", type=Path, required=True,
-                    help="directory for plans, preflight logs and raw evidence")
-    ap.add_argument("--preflight", type=Path, default=None,
-                    help="optional fail-closed launch-plan preflight script")
+                    help="explicitly initialized private evidence root")
+    ap.add_argument("--protected-snapshot", type=Path, required=True,
+                    help="frozen schema-2 full protected-host snapshot")
     ap.add_argument("--log-level", default="info",
                     help="Injector log_level for the dedicated server")
     ap.add_argument("--hold-seconds", type=float, default=30.0)
     ap.add_argument("--tick-window", type=float, default=3.0)
     args = ap.parse_args(argv)
-    game_dir, source_dist, evidence, preflight = resolve_cli_paths(args)
+    game_dir, source_dist, evidence, protected_snapshot = resolve_cli_paths(args)
     work_root = evidence / "work"
-    work_root.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(work_root, evidence, "evidence", "work root")
     if args.negative_api_tick:
         ok = run_negative_api_tick(
             game_dir=game_dir, source_dist=source_dist, work_root=work_root,
-            evidence=evidence, preflight=preflight, log_level=args.log_level,
-            sim_hold=args.hold_seconds, tick_window=args.tick_window,
+            evidence=evidence, protected_snapshot=protected_snapshot,
+            log_level=args.log_level, sim_hold=args.hold_seconds,
+            tick_window=args.tick_window,
         )
         print(f"[runner] negative-api-tick control: {'unexpected PASS' if ok else 'FAIL as expected (exit 1)'}")
         return 0 if ok else 1
@@ -986,12 +1042,14 @@ def main(argv: list[str] | None = None) -> int:
             if scenario == "live_09_repo_run_physics_jolt":
                 ok = run_live_09(
                     game_dir=game_dir, source_dist=source_dist, work_root=work_root,
-                    evidence=evidence, preflight=preflight, log_level=args.log_level,
+                    evidence=evidence, protected_snapshot=protected_snapshot,
+                    log_level=args.log_level,
                 )
             else:
                 ok = run_scenario(
                     scenario, game_dir=game_dir, source_dist=source_dist,
-                    work_root=work_root, evidence=evidence, preflight=preflight,
+                    work_root=work_root, evidence=evidence,
+                    protected_snapshot=protected_snapshot,
                     log_level=args.log_level, sim_hold=args.hold_seconds,
                     tick_window=args.tick_window,
                 )
