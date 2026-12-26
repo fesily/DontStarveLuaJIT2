@@ -45,6 +45,7 @@ SERVER_ENV = {
     "DS_LUAJIT_INJECTOR_DIR", "DS_LUAJIT_PLUGIN_DIR", "LD_PRELOAD",
     "LD_LIBRARY_PATH", "PATH", "LANG", "LC_ALL", "TERM", "log_level",
 }
+OPTIONAL_SERVER_ENV = {"log_level"}
 STATE_PATH_ENV = {
     "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMPDIR",
     "KLEI_ROOT",
@@ -366,7 +367,7 @@ def verify_plan(plan_path: Path | str, protected_snapshot: Path | str) -> tuple[
         env = {}
     for key in sorted(set(env) - SERVER_ENV):
         errors.append(f"env key not allowlisted for private server: {key}")
-    for key in sorted(SERVER_ENV - set(env)):
+    for key in sorted((SERVER_ENV - OPTIONAL_SERVER_ENV) - set(env)):
         errors.append(f"env missing required key: {key}")
     for key, expected in (("PATH", DEFAULT_PATH), ("LANG", "C.UTF-8"),
                           ("LC_ALL", "C.UTF-8"), ("TERM", "dumb")):

@@ -97,11 +97,6 @@ LIVE_09_CASES = (
     "missing_provider",
 )
 
-STATUS_RE = re.compile(
-    r"\[physics_jolt\] status worlds=(\d+) active=(\d+) steps=(\d+) "
-    r".*?bodies=(\d+) destroyed=(\d+) writes=(\d+).*?"
-    r"contacts=(\d+) .*?refused=(\d+) failed=(\d+)"
-)
 COUNTER_RE = re.compile(r"refused=(\d+) failed=(\d+)")
 POS_RE = re.compile(r"TOKEN JOLT_POS y=([-0-9.]+) vy=([-0-9.]+) t=([-0-9.]+)")
 TOKEN_HEADER = "TOKEN "
@@ -482,9 +477,10 @@ def check_probe_settled(text: str) -> list[str]:
 
 def check_jolt_statuses(text: str) -> list[str]:
     errors: list[str] = []
-    # Single stdout log source: every emitted status row is kept in order, so a
-    # stalled simulation cannot be hidden by duplicate-row deduplication.
-    rows = [tuple(int(x) for x in match.groups()) for match in STATUS_RE.finditer(text)]
+    # Single original stderr [native-sdk] marker source: timestamped spdlog
+    # mirrors and progress-prefixed duplicates are excluded at parse time.
+    # Every raw status row is kept in order, so a real stalled sample is visible.
+    rows = jolt_helper.raw_jolt_status_rows(text)
     if len(rows) < 5:
         errors.append(f"too few Jolt status samples ({len(rows)})")
         return errors
@@ -510,13 +506,14 @@ def check_jolt_statuses(text: str) -> list[str]:
 
 def verify_jolt_enabled(text: str, *, require_all_modules: bool) -> list[str]:
     errors = check_probe_settled(text)
+    native_text = "\n".join(jolt_helper.raw_native_sdk_lines(text))
     for needle in REQUIRED_JOLT_LIFECYCLE:
-        if needle not in text:
+        if needle not in native_text:
             errors.append(f"missing Jolt lifecycle marker: {needle}")
     for marker in FORBIDDEN_ENABLED_MARKERS:
-        if marker in text:
+        if marker in native_text:
             errors.append(f"forbidden fallback/failure marker: {marker}")
-    for match in COUNTER_RE.finditer(text):
+    for match in COUNTER_RE.finditer(native_text):
         if int(match.group(1)) != 0 or int(match.group(2)) != 0:
             errors.append(
                 f"nonzero counters: refused={match.group(1)} failed={match.group(2)}"
@@ -532,10 +529,11 @@ def verify_jolt_enabled(text: str, *, require_all_modules: bool) -> list[str]:
 
 def verify_jolt_inactive(text: str, *, absent_modules: tuple[str, ...]) -> list[str]:
     errors = check_probe_settled(text)
+    native_text = "\n".join(jolt_helper.raw_native_sdk_lines(text))
     for marker in REQUIRED_JOLT_LIFECYCLE:
-        if marker in text:
+        if marker in native_text:
             errors.append(f"Jolt lifecycle marker present while inactive: {marker}")
-    if "[physics_jolt] status" in text:
+    if jolt_helper.raw_jolt_status_rows(text):
         errors.append("Jolt status line present while inactive")
     errors.extend(verify_loaded_modules_absent(text, absent_modules))
     return errors
@@ -1156,10 +1154,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--protected-snapshot", type=Path, required=True,
                     help="frozen schema-2 full protected-host snapshot")
     ap.add_argument("--log-level", default="info",
-                    help="Injector log_level for the dedicated server")
+                    help="Injector log_level for the dedicated server; "
+                         "'unset' omits log_level (default/no-log-level A/B)")
     ap.add_argument("--hold-seconds", type=float, default=30.0)
     ap.add_argument("--tick-window", type=float, default=3.0)
     args = ap.parse_args(argv)
+    log_levels = {"trace", "debug", "info", "warn", "warning", "error", "critical"}
+    if args.log_level == "unset":
+        args.log_level = None
+    elif args.log_level not in log_levels:
+        ap.error(f"invalid --log-level {args.log_level!r}; use unset or {sorted(log_levels)}")
     game_dir, source_dist, evidence, protected_snapshot = resolve_cli_paths(args)
     work_root = evidence / "work"
     safe_mkdir(work_root, evidence, "evidence", "work root")

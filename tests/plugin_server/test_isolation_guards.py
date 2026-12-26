@@ -32,6 +32,7 @@ import isolation  # noqa: E402
 import preflight_isolation_check as gate  # noqa: E402
 import protected_snapshot as snapshot_tool  # noqa: E402
 import run_live_acceptance  # noqa: E402
+import run_physics_jolt as jolt_helper  # noqa: E402
 import run_plugin_services_live as services  # noqa: E402
 import sim_pause_checks  # noqa: E402
 
@@ -216,6 +217,18 @@ class GatePositiveAndBypassTest(IsolationGuardBase):
     def test_positive_plan_passes(self) -> None:
         errors = self.verify(make_plan(self.sb))
         self.assertEqual(errors, [])
+
+    def test_log_level_optional_and_allowlisted(self) -> None:
+        plan = make_plan(self.sb)
+        del plan["env"]["log_level"]
+        self.assertEqual(self.verify(plan), [])
+        plan = make_plan(self.sb)
+        plan["env"]["log_level"] = "debug"
+        self.assertEqual(self.verify(plan), [])
+        plan = make_plan(self.sb)
+        plan["env"]["log_level"] = "unset"
+        errors = self.verify(plan)
+        self.assertTrue(any("log_level not allowlisted" in error for error in errors), errors)
 
     def test_cluster_dot_and_dotdot_rejected(self) -> None:
         for cluster in (".", "..", "../x"):
@@ -583,6 +596,80 @@ class PauseDiagnosticsTagTest(unittest.TestCase):
         self.assertTrue(calls)
         self.assertIn("ToggleDebugPause", calls[0])
         self.assertIn("SetServerPaused(false)", calls[0])
+
+
+class JoltStatusSourceTest(unittest.TestCase):
+    RAW_STEPS = (30, 150, 300, 450, 600)
+    STALL_STEPS = (30, 150, 300, 450, 450)
+
+    @staticmethod
+    def raw_line(steps: int, *, prefix: str = "[dst] ") -> str:
+        return (
+            f"{prefix}[native-sdk] [physics_jolt] status worlds=1 active=1 "
+            f"steps={steps} substeps={steps + 3} bodies=256 destroyed=113 "
+            "writes=5775 teleports=41 velocities=0 forces=0 contacts=218721 "
+            "rays=0 ray_hits=0 aabbs=0 aabb_hits=0 refused=0 failed=0"
+        )
+
+    @staticmethod
+    def spdlog_line(steps: int, *, prefix: str = "[dst] ") -> str:
+        return (
+            f"{prefix}[2026-12-26 17:55:47.803] [info] [native-sdk] "
+            f"[physics_jolt] status worlds=1 active=1 steps={steps} "
+            f"substeps={steps + 3} bodies=256 destroyed=113 writes=5775 "
+            "teleports=41 velocities=0 forces=0 contacts=218721 rays=0 "
+            "ray_hits=0 aabbs=0 aabb_hits=0 refused=0 failed=0"
+        )
+
+    @classmethod
+    def status_text(cls, steps: tuple[int, ...], *, include_spdlog: bool = True) -> str:
+        lines: list[str] = []
+        for index, steps_value in enumerate(steps):
+            prefix = "[dst] .....10.." if index == 2 else "[dst] "
+            lines.append(cls.raw_line(steps_value, prefix=prefix))
+            if include_spdlog:
+                lines.append(cls.spdlog_line(steps_value, prefix="[dst] .....10.."))
+        return "\n".join(lines) + "\n"
+
+    @classmethod
+    def common_text(cls, status_text: str) -> str:
+        lines = [
+            "[jolt_probe] TOKEN JOLT_SPAWNED",
+            "[jolt_probe] TOKEN JOLT_CONTACT",
+        ]
+        for t in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0):
+            lines.append(f"[jolt_probe] TOKEN JOLT_POS y=4.9800 vy=0.0000 t={t:.2f}")
+        lines.extend((
+            "[native-sdk] loaded module: sdk.physics_jolt",
+            "[native-sdk] [physics_jolt] installed",
+            "[native-sdk] world registered",
+            "[native-sdk] [physics_jolt] first step",
+            "[native-sdk] [physics_jolt] world destroyed",
+            "[native-sdk] [physics_jolt] shutdown",
+        ))
+        return "\n".join(lines) + "\n" + status_text
+
+    def test_raw_stderr_source_ignores_spdlog_mirror_and_progress_prefix(self) -> None:
+        text = self.status_text(self.RAW_STEPS)
+        rows = jolt_helper.raw_jolt_status_rows(text)
+        self.assertEqual([row[2] for row in rows], list(self.RAW_STEPS))
+        self.assertEqual(run_live_acceptance.check_jolt_statuses(text), [])
+        self.assertEqual(jolt_helper.check_common(self.common_text(text), "enabled"), [])
+
+    def test_real_stall_counterexample_still_fails_both_paths(self) -> None:
+        text = self.status_text(self.STALL_STEPS)
+        self.assertEqual([row[2] for row in jolt_helper.raw_jolt_status_rows(text)],
+                         list(self.STALL_STEPS))
+        self.assertIn("late Jolt status steps are not strictly increasing",
+                      run_live_acceptance.check_jolt_statuses(text))
+        self.assertIn("late status steps are not increasing",
+                      jolt_helper.check_common(self.common_text(text), "enabled"))
+
+    def test_spdlog_only_output_cannot_supply_status_rows(self) -> None:
+        text = "\n".join(self.spdlog_line(step) for step in self.RAW_STEPS) + "\n"
+        self.assertEqual(jolt_helper.raw_jolt_status_rows(text), [])
+        self.assertIn("too few Jolt status samples (0)",
+                      run_live_acceptance.check_jolt_statuses(text))
 
 
 class ProtectedSnapshotToolTest(unittest.TestCase):

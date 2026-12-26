@@ -186,6 +186,14 @@ python tests/plugin_server/run_plugin_services_live.py \
     --scenario fork_save
 ```
 
+`--log-level` defaults to `info`; `--log-level unset` omits the Injector
+`log_level` environment variable for controlled no-log-level A/B comparisons
+(both forms pass the same private preflight gate). Jolt lifecycle/status/counter
+assertions consume only original stderr `[native-sdk]` lines; timestamped
+spdlog mirrors (including mirrors appended to unfinished progress lines) are
+excluded so each real status row is kept once and a genuine stalled step
+sequence still fails strict progress checks.
+
 `run_live_acceptance.py` runs the original ten live scenarios with corrected
 assertions: anonymous-loaded plugin/provider ELFs (`[native-sdk] loaded
 module:` markers), co-located `plugins/plugin_physics_jolt/libdj_backend.so` +

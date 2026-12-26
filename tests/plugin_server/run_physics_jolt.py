@@ -38,12 +38,47 @@ SCENARIOS = (
 )
 
 STATUS_RE = re.compile(
-    r"\[physics_jolt\] status worlds=(\d+) active=(\d+) steps=(\d+) "
+    r"\[native-sdk\] \[physics_jolt\] status worlds=(\d+) active=(\d+) steps=(\d+) "
     r".*?bodies=(\d+) destroyed=(\d+) writes=(\d+).*?"
     r"contacts=(\d+) .*?refused=(\d+) failed=(\d+)"
 )
+SPDLOG_NATIVE_PREFIX_RE = re.compile(
+    r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\]\s+"
+    r"\[(?:trace|debug|info|warn|warning|error|critical)\]"
+)
 COUNTER_RE = re.compile(r"refused=(\d+) failed=(\d+)")
 POS_RE = re.compile(r"TOKEN JOLT_POS y=([-0-9.]+) vy=([-0-9.]+) t=([-0-9.]+)")
+
+
+def raw_native_sdk_lines(text: str) -> list[str]:
+    """Select original stderr ``[native-sdk]`` lines only.
+
+    The Injector writes each native message twice: once to stderr as
+    ``[native-sdk] ...`` and then through spdlog as a timestamped/level line.
+    Spdlog output can be prefixed by an unfinished stdout progress line (for
+    example ``.....10..``), so match by marker and reject only timestamped
+    spdlog mirrors.  This remains valid when ``log_level`` is unset and spdlog
+    info output is absent.
+    """
+    lines: list[str] = []
+    for line in text.splitlines():
+        marker = line.find("[native-sdk]")
+        if marker < 0:
+            continue
+        prefix = line[:marker]
+        if SPDLOG_NATIVE_PREFIX_RE.search(prefix):
+            continue
+        lines.append(line)
+    return lines
+
+
+def raw_jolt_status_rows(text: str) -> list[tuple[int, ...]]:
+    rows: list[tuple[int, ...]] = []
+    for line in raw_native_sdk_lines(text):
+        match = STATUS_RE.search(line)
+        if match is not None:
+            rows.append(tuple(int(x) for x in match.groups()))
+    return rows
 
 FORBIDDEN_ENABLED_MARKERS = (
     "dj_backend step failed",
@@ -99,6 +134,7 @@ def check_probe_settled(text: str) -> list[str]:
 
 def check_common(text: str, scenario: str) -> list[str]:
     errors = check_probe_settled(text)
+    native_text = "\n".join(raw_native_sdk_lines(text))
     if scenario == "enabled":
         for needle in (
             "loaded module: sdk.physics_jolt",
@@ -107,22 +143,22 @@ def check_common(text: str, scenario: str) -> list[str]:
             "[physics_jolt] world destroyed",
             "[physics_jolt] shutdown",
         ):
-            if needle not in text:
+            if needle not in native_text:
                 errors.append(f"missing lifecycle marker: {needle}")
         for marker in FORBIDDEN_ENABLED_MARKERS:
-            if marker in text:
+            if marker in native_text:
                 errors.append(f"forbidden fallback/failure marker: {marker}")
-        for match in COUNTER_RE.finditer(text):
+        for match in COUNTER_RE.finditer(native_text):
             if int(match.group(1)) != 0 or int(match.group(2)) != 0:
                 errors.append(
                     f"nonzero refusal/failure counter: refused={match.group(1)} failed={match.group(2)}"
                 )
                 break
-        statuses = STATUS_RE.findall(text)
+        statuses = raw_jolt_status_rows(text)
         if len(statuses) < 5:
             errors.append(f"too few enabled status samples ({len(statuses)})")
         else:
-            rows = [tuple(int(x) for x in row) for row in statuses]
+            rows = statuses
             for row in rows:
                 steps, refused, failed = row[2], row[7], row[8]
                 if refused or failed:
@@ -144,22 +180,25 @@ def check_common(text: str, scenario: str) -> list[str]:
                     errors.append(
                         f"insufficient late progress: first={rows[0][2]} last={rows[-1][2]}"
                     )
-        if "[physics_jolt] first step" not in text:
+        if "[physics_jolt] first step" not in native_text:
             errors.append("first step marker missing")
     elif scenario in ("disabled", "plugin_absent"):
-        if "[physics_jolt] installed" in text or "world registered" in text or "[physics_jolt] status" in text:
+        if ("[physics_jolt] installed" in native_text
+                or "world registered" in native_text
+                or raw_jolt_status_rows(text)):
             errors.append(f"Jolt plugin active while {scenario}")
-        if ("loaded module: sdk.physics_jolt" in text or
-                "loaded module: physics.jolt" in text):
+        if ("loaded module: sdk.physics_jolt" in native_text or
+                "loaded module: physics.jolt" in native_text):
             errors.append(f"physics.jolt provider/plugin loaded while {scenario}")
     elif scenario in ("missing_backend", "missing_libjolt", "missing_provider"):
-        if "[physics_jolt] installed" in text or "world registered" in text:
+        if "[physics_jolt] installed" in native_text or "world registered" in native_text:
             errors.append(f"plugin installed despite {scenario}")
         if scenario == "missing_provider":
-            if "loaded module: physics.jolt" in text or "loaded module: sdk.physics_jolt" in text:
+            if ("loaded module: physics.jolt" in native_text
+                    or "loaded module: sdk.physics_jolt" in native_text):
                 errors.append("physics module/provider loaded despite missing provider")
         else:
-            if "backend missing" not in text:
+            if "backend missing" not in native_text:
                 errors.append("missing backend refusal was not logged")
     return errors
 
