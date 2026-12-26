@@ -424,26 +424,47 @@ namespace {
             }
             const auto activation = plugin_host.activate_native(
                     true, [](const PluginPackageSpec &, std::string &) { return false; });
-            bool dup_ok = !activation.ok && activation.loaded_order.empty();
+            bool dup_ok = true;
+            if (activation.ok) {
+                std::cerr << "duplicate-only provider case unexpectedly succeeded\n";
+                dup_ok = false;
+            }
+            if (!activation.loaded_order.empty()) {
+                std::cerr << "duplicate-only provider case reported loaded modules:";
+                for (const auto &id : activation.loaded_order) std::cerr << " " << id;
+                std::cerr << "\n";
+                dup_ok = false;
+            }
+            if (plugin_host.status("sim.consumer") != PluginStatus::Failed) {
+                std::cerr << "duplicate-only dependent consumer was not marked Failed\n";
+                dup_ok = false;
+            }
             const auto *runtime = host.runtime();
             if (runtime == nullptr) {
+                std::cerr << "module runtime missing after duplicate-only activation\n";
                 dup_ok = false;
             } else {
                 const auto provider_issue = runtime->excluded().find("sdk.sim_lagcomp");
                 if (provider_issue == runtime->excluded().end() ||
                     provider_issue->second.reason !=
                             native_sdk::host::AdmissionFailure::Rejected) {
+                    std::cerr << "duplicate-only provider module ID was not excluded as Rejected\n";
                     dup_ok = false;
                 }
                 const auto consumer_issue = runtime->excluded().find("sim.consumer");
                 if (consumer_issue == runtime->excluded().end() ||
                     consumer_issue->second.reason !=
                             native_sdk::host::AdmissionFailure::Unsatisfied) {
+                    std::cerr << "duplicate-only consumer was not excluded as Unsatisfied\n";
                     dup_ok = false;
                 }
             }
+            if (host.module_symbol("sdk.sim_lagcomp", "SimLagCompSdk::GetSimLagComp()") !=
+                nullptr) {
+                std::cerr << "duplicate-only provider export resolved despite rejection\n";
+                dup_ok = false;
+            }
             if (!dup_ok) {
-                std::cerr << "duplicate-only provider case did not fail with empty loaded_order\n";
                 ok = false;
             }
             (void) host.shutdown();

@@ -377,6 +377,11 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
         if (plan) {
             for (const auto &id : plan->startup_order()) result.loaded_order.push_back(id);
             for (const auto &module : plan->links().modules) {
+                // Only modules reachable from a surviving root are loaded. The link
+                // plan also carries unmapped virtual query consumers (the synthetic
+                // injector.host service lookup); reporting those when zero real
+                // roots survive would claim a load that never happened.
+                if (!plan->initial().contains(module.consumer)) continue;
                 if (std::ranges::find(result.loaded_order, module.consumer) == result.loaded_order.end())
                     result.loaded_order.push_back(module.consumer);
             }
