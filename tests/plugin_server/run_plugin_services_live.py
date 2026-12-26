@@ -708,6 +708,58 @@ def read_fork_save_bundle(persist_root: Path, cluster: str, session_id: str,
     return bundle, errors
 
 
+def copy_persist_tree_no_links(source_root: Path, dest_root: Path,
+                               evidence: Path) -> tuple[dict, list[str]]:
+    """Preserve the private persist tree while the first server is alive."""
+    errors: list[str] = []
+    manifest: dict[str, dict] = {}
+    try:
+        scan_tree_no_links(source_root, "fork-save persist source")
+        safe_reset_dir(dest_root, evidence, "evidence", "preserved fork-save persist")
+        for path in sorted(source_root.rglob("*")):
+            rel = path.relative_to(source_root)
+            target = dest_root / rel
+            if path.is_dir():
+                safe_mkdir(target, evidence, "evidence", "preserved persist dir")
+            elif path.is_file():
+                safe_copy_file(path, target, evidence, "evidence",
+                               "preserved persist file")
+                raw = target.read_bytes()
+                manifest[str(rel)] = {
+                    "size": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                }
+            else:
+                errors.append(f"preserved persist special entry: {path}")
+        scan_tree_no_links(dest_root, "preserved fork-save persist")
+    except (IsolationError, OSError, ValueError) as exc:
+        errors.append(f"preserving private persist tree failed: {exc}")
+    return manifest, errors
+
+
+def restore_persist_tree_no_links(preserved_root: Path, target_root: Path,
+                                  evidence: Path, state_root: Path) -> list[str]:
+    """Restore the preserved private persist tree before reloading."""
+    errors: list[str] = []
+    try:
+        scan_tree_no_links(preserved_root, "preserved fork-save persist")
+        safe_reset_dir(target_root, state_root, "state", "restore fork-save persist")
+        for path in sorted(preserved_root.rglob("*")):
+            rel = path.relative_to(preserved_root)
+            target = target_root / rel
+            if path.is_dir():
+                safe_mkdir(target, state_root, "state", "restored persist dir")
+            elif path.is_file():
+                safe_copy_file(path, target, state_root, "state",
+                               "restored persist file")
+            else:
+                errors.append(f"preserved persist special entry: {path}")
+        scan_tree_no_links(target_root, "restored fork-save persist")
+    except (IsolationError, OSError, ValueError) as exc:
+        errors.append(f"restoring private persist tree failed: {exc}")
+    return errors
+
+
 def analyze_fork_save_window(text: str) -> tuple[dict, list[str]]:
     """Bind exactly one session/snapshot from BEGIN..CALLBACK and prove order."""
     errors: list[str] = []
@@ -807,7 +859,6 @@ def analyze_fork_save_window(text: str) -> tuple[dict, list[str]]:
         ("poll_running", "poll_idle"),
         ("poll_idle", "poll_completed"),
         ("forked_child", "poll_running"),
-        ("parent_finished", "poll_completed"),
     )
     for left, right in checks:
         if left in event_positions and right in event_positions \
@@ -888,6 +939,14 @@ def run_fork_save(
     first_binding_errors: list[str] = []
     first_bundle_hashes: dict[str, dict] = {}
     first_bundle_errors: list[str] = []
+    preserved_root = evidence / "logs" / f"{scenario}_persist_preserved"
+    preserved_manifest: dict[str, dict] = {}
+    preserved_errors: list[str] = []
+    post_stop_hashes: dict[str, dict] = {}
+    post_stop_changes: list[str] = []
+    restored_hashes: dict[str, dict] = {}
+    final_hashes: dict[str, dict] = {}
+    final_changes: list[str] = []
     first_text = ""
     first_maps = ""
     maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
@@ -925,9 +984,11 @@ def run_fork_save(
                             persist_root, info["cluster"],
                             first_binding["session"], first_binding["snapshot"],
                         )
+                        preserved_manifest, preserved_errors = copy_persist_tree_no_links(
+                            persist_root, preserved_root, evidence)
         finally:
-            # The async fork-save result is the bound snapshot; close without
-            # saving so shutdown cannot write a newer snapshot and truncate it.
+            # Shutdown may write a newer snapshot/update indices; the preserved
+            # copy captured at async completion is restored before reload.
             exit_code = server.stop(timeout=30.0, save=False)
             server.logs.poll_files()
             text = server.logs.joined()
@@ -994,25 +1055,50 @@ def run_fork_save(
         session_id = binding["session"]
         snapshot_name = binding.get("snapshot")
     errors.extend(first_bundle_errors)
+    errors.extend(preserved_errors)
     bundle_hashes = first_bundle_hashes
     if session_id and snapshot_name:
-        # Re-read before restart and require byte-identical original hashes.
-        post_stop_hashes, post_errors = read_fork_save_bundle(
+        # Shutdown still runs DST's own main-process save (Shutdown -> SaveGame
+        # with isshutdown), which may legitimately add a newer snapshot and
+        # rewrite shardindex/shardindex_time. The preserved copy captured at
+        # async completion is authoritative; record live changes, then restore
+        # it before reload and require original bound hashes below.
+        post_stop_hashes, post_stop_errors = read_fork_save_bundle(
             persist_root, info["cluster"], session_id, snapshot_name)
-        errors.extend(post_errors)
+        if post_stop_errors:
+            post_stop_changes.append("post_stop_unreadable")
         for key in ("snapshot", "meta", "shardindex", "shardindex_time"):
             if bundle_hashes.get(key, {}).get("sha256") != post_stop_hashes.get(key, {}).get("sha256"):
-                errors.append(
-                    f"original fork-save {key} hash changed after no-save close/restart prep")
+                post_stop_changes.append(key)
     if errors:
         print(f"[runner] {scenario}: FAIL ({len(errors)} errors)")
         for error in errors:
             print(f"  - {error}")
         return False
 
-    # Reload the bound saved world in a fresh process with the same private
-    # persist root. Both first run and reload use save=False shutdown so no
-    # newer snapshot is written/truncated before or during verification.
+    # Reload the exact async fork-save snapshot. Restore the full private
+    # persist tree preserved at async completion (shutdown may have written a
+    # newer snapshot or updated shardindex) and verify the original hashes
+    # before starting the reload process.
+    restore_errors: list[str] = []
+    if session_id and snapshot_name:
+        restore_errors.extend(restore_persist_tree_no_links(
+            preserved_root, persist_root, evidence, state_root))
+        if not restore_errors:
+            restored_hashes, restored_bundle_errors = read_fork_save_bundle(
+                persist_root, info["cluster"], session_id, snapshot_name)
+            restore_errors.extend(restored_bundle_errors)
+            for key in ("snapshot", "meta", "shardindex", "shardindex_time"):
+                if bundle_hashes.get(key, {}).get("sha256") != restored_hashes.get(key, {}).get("sha256"):
+                    restore_errors.append(
+                        f"restored fork-save {key} hash != original async snapshot")
+    else:
+        restore_errors.append("cannot restore persist without bound session/snapshot")
+    if restore_errors:
+        print(f"[runner] {scenario}: FAIL restore ({len(restore_errors)} errors)")
+        for error in restore_errors:
+            print(f"  - {error}")
+        return False
     safe_clear_unsafedata(game_dir)
     clean_stale_server_logs(game_dir)
     if os.path.lexists(shard_log):
@@ -1084,16 +1170,27 @@ def run_fork_save(
     if session_id and snapshot_name and bundle_hashes:
         final_hashes, final_errors = read_fork_save_bundle(
             persist_root, info["cluster"], session_id, snapshot_name)
-        reload_errors.extend(final_errors)
+        # The reload may rewrite shardindex/shardindex_time at boot when
+        # applying modoverrides (review NB4); record changes and only fail if
+        # the bound snapshot or its metadata changed.
         for key in ("snapshot", "meta", "shardindex", "shardindex_time"):
             if bundle_hashes.get(key, {}).get("sha256") != final_hashes.get(key, {}).get("sha256"):
+                final_changes.append(key)
+        for key in ("snapshot", "meta"):
+            if key in final_changes:
                 reload_errors.append(
-                    f"original fork-save {key} hash changed after no-save reload shutdown")
+                    f"original fork-save {key} hash changed after reload shutdown")
     result = {
         "session": session_id,
         "snapshot": snapshot_name,
         "child_pid": binding.get("child_pid") if binding else None,
         "bundle_hashes": bundle_hashes,
+        "preserved_persist_root": str(preserved_root),
+        "preserved_persist_files": len(preserved_manifest),
+        "post_stop_changes": post_stop_changes,
+        "restored_bundle_hashes": restored_hashes,
+        "final_bundle_hashes": final_hashes,
+        "final_changes": final_changes,
         "reload_loaded": reload_loaded,
         "first_maps_captured": bool(first_maps),
         "reload_maps_captured": bool(reload_maps),

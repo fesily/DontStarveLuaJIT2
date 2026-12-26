@@ -1171,6 +1171,57 @@ class ForkSaveBindingTest(unittest.TestCase):
         _, errors = services.analyze_fork_save_window(text)
         self.assertTrue(any("exactly one Serializing world" in e for e in errors), errors)
 
+    def test_window_accepts_poll_completed_before_parent_finished(self) -> None:
+        text = (
+            "TOKEN SVC_WORLD_SESSION id=ABC123\n"
+            "TOKEN SVC_FORK_SAVE_BEGIN pre_poll=idle\n"
+            "[fork_save] forked child 4242 for save\n"
+            "[fork_save] SaveGame result: parent\n"
+            "[fork_save] parent: SaveGame deferred, waiting for child process\n"
+            "TOKEN SVC_POLL_STATUS status=running\n"
+            "TOKEN SVC_FORK_SAVE_RETURN ok=true poll=running err=none\n"
+            "Serializing world: session/ABC123/0000000003\n"
+            "[fork_save] child save complete, exiting\n"
+            "[fork_save] child 4242 exited with status 0\n"
+            "TOKEN SVC_POLL_STATUS status=idle\n"
+            "TOKEN SVC_POLL_COMPLETED status=idle\n"
+            "[fork_save] parent: child finished, running postsave\n"
+            "TOKEN SVC_FORK_SAVE_CALLBACK poll=idle done=true\n"
+        )
+        binding, errors = services.analyze_fork_save_window(text)
+        self.assertEqual(errors, [])
+        self.assertEqual(binding["snapshot"], "0000000003")
+
+    def test_preserve_restore_persist_tree_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            evidence = root / "evidence"
+            state = root / "state"
+            evidence.mkdir()
+            state.mkdir()
+            isolation.init_marker(evidence, "evidence", {"purpose": "unit"})
+            isolation.init_marker(state, "state", {"purpose": "unit"})
+            source = state / "persist"
+            (source / "DoNotStarveTogether" / "LiveForkSave" / "Master" / "save").mkdir(
+                parents=True)
+            snap = source / "DoNotStarveTogether" / "LiveForkSave" / "Master" / "save" / "0000000003"
+            snap.write_bytes(b"local savedata" + b"\x01" * 2048)
+            preserved = evidence / "logs" / "fork_save_persist_preserved"
+            manifest, errors = services.copy_persist_tree_no_links(
+                source, preserved, evidence)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(manifest), 1)
+            self.assertEqual(
+                manifest["DoNotStarveTogether/LiveForkSave/Master/save/0000000003"]["sha256"],
+                hashlib.sha256(snap.read_bytes()).hexdigest(),
+            )
+            snap.write_bytes(b"shutdown overwrote")
+            errors = services.restore_persist_tree_no_links(
+                preserved, source, evidence, state)
+            self.assertEqual(errors, [])
+            self.assertEqual(snap.read_bytes(),
+                             b"local savedata" + b"\x01" * 2048)
+
     def test_reload_wrong_same_session_snapshot_number_fails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
