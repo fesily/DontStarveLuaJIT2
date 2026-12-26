@@ -85,7 +85,19 @@ namespace native_sdk {
         std::vector<Position> hits;
         if (!resolver && !symbol) {
             try {
-                hits = scan(image, std::get<Pattern>(plan->origin));
+                const auto &pattern = std::get<Pattern>(plan->origin);
+                if (!callbacks.scan_ranges) {
+                    hits = scan(image, pattern);
+                } else {
+                    Position previous = 0;
+                    for (const auto &[begin, end] : *callbacks.scan_ranges) {
+                        if (begin < previous || begin >= end || end > image.size())
+                            return fail(ResolutionStatus::OutOfRange, "invalid scan range");
+                        for (auto offset : scan(image.subspan(begin, end - begin), pattern))
+                            hits.push_back(begin + offset);
+                        previous = end;
+                    }
+                }
             } catch (const std::invalid_argument &e) {
                 return fail(ResolutionStatus::InvalidPattern, e.what());
             }

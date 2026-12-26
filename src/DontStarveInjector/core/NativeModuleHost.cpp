@@ -303,6 +303,7 @@ std::string make_synthetic_descriptor(const std::string &id, const std::string &
 
 struct GameSections {
     std::vector<native_sdk::host::ImageRange> executable, readable, rodata;
+    std::vector<std::pair<std::size_t, std::size_t>> scan_ranges;
     std::vector<std::pair<std::size_t, std::size_t>> fde_ranges;
     std::string error;
 };
@@ -319,6 +320,30 @@ bool parse_game_elf_sections(const std::filesystem::path &path, std::size_t size
         ehdr.e_ident[EI_DATA] != ELFDATA2LSB || ehdr.e_shoff == 0 ||
         ehdr.e_shentsize != sizeof(Elf64_Shdr) || ehdr.e_shnum == 0) {
         out.error = "expected an ELF64 game image with section headers";
+        return false;
+    }
+    // The ELF address span can contain unmapped pages between PT_LOADs.
+    if (ehdr.e_phentsize != sizeof(Elf64_Phdr) || ehdr.e_phoff > bytes.size() ||
+        ehdr.e_phnum > (bytes.size() - ehdr.e_phoff) / sizeof(Elf64_Phdr)) {
+        out.error = "invalid game ELF program headers";
+        return false;
+    }
+    for (std::size_t i = 0; i < ehdr.e_phnum; ++i) {
+        Elf64_Phdr ph{};
+        std::memcpy(&ph, bytes.data() + ehdr.e_phoff + i * sizeof(ph), sizeof(ph));
+        if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_R) || !ph.p_memsz) continue;
+        if (ph.p_vaddr > size || ph.p_memsz > size - ph.p_vaddr) {
+            out.error = "readable game ELF segment outside image";
+            return false;
+        }
+        const auto end = ph.p_vaddr + ph.p_memsz;
+        if (!out.scan_ranges.empty() && ph.p_vaddr <= out.scan_ranges.back().second)
+            out.scan_ranges.back().second = std::max(out.scan_ranges.back().second, end);
+        else
+            out.scan_ranges.emplace_back(ph.p_vaddr, end);
+    }
+    if (out.scan_ranges.empty()) {
+        out.error = "no readable game ELF segments";
         return false;
     }
     const auto section_at = [&](std::uint16_t index, Elf64_Shdr &shdr) {
@@ -691,6 +716,7 @@ const char *resolve_dst_build_type_string() {
         reinterpret_cast<const std::uint8_t *>(range->base_address),
         static_cast<std::size_t>(range->size));
     native_sdk::Callbacks callbacks;
+    callbacks.scan_ranges = sections.scan_ranges;
     callbacks.transforms["LinuxFdeEntry"] = [&sections](native_sdk::Image,
                                                        native_sdk::Candidate candidate)
         -> std::optional<native_sdk::Position> {
@@ -847,6 +873,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
     // Native Provider callbacks: Linux FDE entry backtracking and the
     // FilteredLowest-style .rodata build-type verifier.
     auto &callbacks = config.backend.native.callbacks;
+    callbacks.scan_ranges = impl.game_sections.scan_ranges;
     callbacks.transforms["LinuxFdeEntry"] = [this](native_sdk::Image image, native_sdk::Candidate candidate)
         -> std::optional<native_sdk::Position> {
         auto &impl = *impl_;

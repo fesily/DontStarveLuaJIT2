@@ -24,6 +24,8 @@ namespace native_sdk {
         std::map<std::string, std::function<bool(Image, Candidate)>> filters;
         // Look up only in this image and return offsets from its first byte.
         std::function<std::vector<Position>(Image, std::string_view)> lookup_symbol{};
+        // Half-open readable runs in a sparse image. Unset for contiguous images.
+        std::optional<std::vector<std::pair<Position, Position>>> scan_ranges;
     };
 
     enum class ResolutionStatus {

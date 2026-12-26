@@ -5,6 +5,7 @@
 #include "NativeModuleHost.hpp"
 #include "PackagedModule.hpp"
 #include "PluginHost.hpp"
+#include "Resolution.hpp"
 
 #include <doctest/doctest.h>
 
@@ -34,6 +35,22 @@
 
 namespace fs = std::filesystem;
 using namespace ds::plugin;
+
+TEST_CASE("native SDK scans only readable runs and keeps image-relative offsets") {
+    const std::uint8_t bytes[] = {0xaa, 0xbb, 0xaa, 0xbb, 0xaa, 0xbb};
+    const native_sdk::BindingRule rule{"Run()", "linux", "fixture", 1,
+        native_sdk::Locator{native_sdk::Pattern{"AA BB"}, {}}};
+    native_sdk::Callbacks callbacks;
+    CHECK(native_sdk::resolve(rule, bytes, callbacks).raw_hits == 3);
+    auto &ranges = callbacks.scan_ranges.emplace();
+    CHECK(native_sdk::resolve(rule, bytes, callbacks).raw_hits == 0);
+    ranges = {{0, 1}, {4, 6}};
+    const auto result = native_sdk::resolve(rule, bytes, callbacks);
+    REQUIRE(result.target().has_value());
+    CHECK(*result.target() == 4);
+    ranges = {{0, 7}};
+    CHECK(native_sdk::resolve(rule, bytes, callbacks).status == native_sdk::ResolutionStatus::OutOfRange);
+}
 
 // PluginHost's NativeModuleHost dependency is only consulted for runtime()
 // / plan() / module_failed() / loaded_order() in the native SDK activation branch.
