@@ -15,7 +15,6 @@ from tempfile import mkdtemp
 from typing import Callable, Iterator
 
 from harness.cluster import (
-    client_mod_index_reset,
     remove_persist_tree,
     write_offline_cluster,
 )
@@ -212,12 +211,22 @@ def _validate_isolated_persist_root(persist_root: Path | None) -> Path:
     klei_root = os.environ.get("KLEI_ROOT", "").strip()
     if klei_root:
         forbidden.append(Path(klei_root))
+    case_insensitive = os.name == "nt" or sys.platform == "darwin"
     candidate = os.path.normcase(str(resolved))
+    if case_insensitive:
+        candidate = candidate.casefold()
     for root in forbidden:
-        forbidden_text = os.path.normcase(str(root.resolve(strict=False)))
+        resolved_forbidden = root.resolve(strict=False)
+        forbidden_text = os.path.normcase(str(resolved_forbidden))
+        if case_insensitive:
+            forbidden_text = forbidden_text.casefold()
         prefix = forbidden_text.rstrip(os.sep) + os.sep
         if candidate == forbidden_text or candidate.startswith(prefix):
             raise ValueError(f"start_client refuses real user Klei persistence root: {resolved}")
+        if resolved_forbidden.exists():
+            for path in (resolved, *resolved.parents):
+                if path.exists() and os.path.samefile(path, resolved_forbidden):
+                    raise ValueError(f"start_client refuses real user Klei persistence root: {resolved}")
     return resolved
 
 
@@ -361,7 +370,7 @@ class ClientExecutor:
 
 @contextmanager
 def client_executor(game: Path, *, loopback: bool) -> Iterator[ClientExecutor | None]:
-    with ExitStack() as cleanup, client_mod_index_reset():
+    with ExitStack() as cleanup:
         if not stage_inject_shell(game, restore=cleanup):
             yield None
             return

@@ -401,6 +401,111 @@ class ClientExecutorTest(unittest.TestCase):
                                 network.start_client(game, "", persist_root=candidate)
                 launch.assert_not_called()
 
+    def test_client_executor_leaves_real_klei_mod_index_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            klei_root = tmp / "klei"
+            save_dir = klei_root / "DoNotStarveTogether" / "123456" / "client_save"
+            save_dir.mkdir(parents=True)
+            index_files = {}
+            for name in ("boot_modindex", "modindex"):
+                path = save_dir / name
+                path.write_bytes(b"cached-index")
+                os.utime(path, (1_600_000_000, 1_600_000_000))
+                index_files[name] = path
+
+            with mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_root)}), \
+                    mock.patch.object(network, "stage_inject_shell", return_value=True), \
+                    mock.patch("harness.cluster.client_mod_index_reset",
+                               side_effect=AssertionError("must not reset real user Klei index")) as reset:
+                with network.client_executor(game, loopback=True) as executor:
+                    self.assertIsNotNone(executor)
+                    for path in index_files.values():
+                        self.assertEqual(path.read_bytes(), b"cached-index")
+                        self.assertEqual(int(path.stat().st_mtime), 1_600_000_000)
+                reset.assert_not_called()
+
+            for path in index_files.values():
+                self.assertEqual(path.read_bytes(), b"cached-index")
+                self.assertEqual(int(path.stat().st_mtime), 1_600_000_000)
+                self.assertFalse(path.with_name(path.name + ".harness-bak").exists())
+
+    def test_start_client_refuses_mixed_case_klei_aliases_on_case_insensitive_platforms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            home = tmp / "home"
+            home.mkdir()
+            klei_env = tmp / "env_klei"
+            cases = (
+                (home / "Documents" / "Klei", home / "DOCUMENTS" / "KLEI" / "DoNotStarveTogether" / "nested"),
+                (home / ".klei", home / ".KLEI" / "DoNotStarveTogether" / "nested"),
+                (home / "Library" / "Application Support" / "Klei",
+                 home / "LIBRARY" / "APPLICATION SUPPORT" / "KLEI" / "nested"),
+                (klei_env, tmp / "ENV_KLEI" / "nested"),
+            )
+            with mock.patch.object(network.Path, "home", return_value=home), \
+                    mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_env)}), \
+                    mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(network, "find_client_exe", return_value=exe), \
+                    mock.patch.object(network, "_launch") as launch:
+                for root, candidate in cases:
+                    for value in (root.parent / root.name.upper(), candidate):
+                        with self.subTest(candidate=value):
+                            with self.assertRaisesRegex(
+                                ValueError, "refuses real user Klei persistence root",
+                            ):
+                                network.start_client(game, "", persist_root=value)
+                launch.assert_not_called()
+
+    def test_start_client_refuses_directory_link_into_real_klei_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            game = tmp / "game"
+            (game / "bin64").mkdir(parents=True)
+            exe = game / "bin64" / "dontstarve_steam.exe"
+            exe.touch()
+            klei_root = tmp / "klei"
+            save_dir = klei_root / "DoNotStarveTogether" / "123456" / "client_save"
+            save_dir.mkdir(parents=True)
+            index_file = save_dir / "boot_modindex"
+            index_file.write_bytes(b"cached-index")
+            outside = tmp / "outside"
+            outside.mkdir()
+            link = outside / "klei_link"
+            try:
+                os.symlink(klei_root, link, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                result = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link), str(klei_root)],
+                    capture_output=True, text=True,
+                )
+                if result.returncode != 0 or not link.exists():
+                    self.skipTest(f"cannot create directory link: {result.stderr.strip()}")
+            try:
+                with mock.patch.dict(os.environ, {"KLEI_ROOT": str(klei_root)}), \
+                        mock.patch.object(network, "find_client_exe", return_value=exe), \
+                        mock.patch.object(network, "_launch") as launch:
+                    with self.assertRaisesRegex(
+                        ValueError, "refuses real user Klei persistence root",
+                    ):
+                        network.start_client(game, "", persist_root=link / "nested")
+                    launch.assert_not_called()
+                self.assertEqual(index_file.read_bytes(), b"cached-index")
+            finally:
+                try:
+                    link.unlink()
+                except OSError:
+                    try:
+                        os.rmdir(link)
+                    except OSError:
+                        pass
+
 
 class ShellRefreshTest(unittest.TestCase):
     def test_copy_if_different_skips_identical(self) -> None:
