@@ -2488,16 +2488,24 @@ void test_plugin_directory_backend_resolution() {
 #endif
 
     // Co-located backend loads from the plugin directory.
+#if defined(_WIN32)
     const fs::path pkg_a = base / "colocated" / "plugins" / "plugin_physics_jolt";
     CHECK(copy_test_file(backend_src, pkg_a / backend_src.filename()));
 #if defined(DS_TEST_REAL_JOLT)
     CHECK(copy_test_file(jolt_src, pkg_a / jolt_src.filename()));
 #endif
+    const fs::path colocated_module = pkg_a / module_name;
+#else
+    // A temp copy of libJolt.so has a different inode than the one linked into
+    // this process, so loading and dlclosing it corrupts the linked copy at
+    // exit. Load the staged sibling; test_physics_jolt_cold covers temp copies.
+    const fs::path colocated_module = backend_src.parent_path() / module_name;
+#endif
     {
         const DJApi *api = nullptr;
         void *handle = nullptr;
         std::string error;
-        CHECK(physics_jolt_plugin::LoadBackendBesidePluginModule(pkg_a / module_name, &api,
+        CHECK(physics_jolt_plugin::LoadBackendBesidePluginModule(colocated_module, &api,
                                                                  &handle, error));
         if (!api || !handle) {
             std::fprintf(stderr, "co-located backend failed: %s\n", error.c_str());
@@ -2506,6 +2514,29 @@ void test_plugin_directory_backend_resolution() {
         CHECK(handle != nullptr);
         close_backend_handle(handle);
     }
+#if !defined(_WIN32)
+    // A conflicting (different-inode) libJolt.so already loaded in this
+    // process is refused before any second mapping.
+    {
+        const fs::path pkg_conflict = base / "conflict" / "plugins" / "plugin_physics_jolt";
+        CHECK(copy_test_file(backend_src, pkg_conflict / backend_src.filename()));
+#if defined(DS_TEST_REAL_JOLT)
+        CHECK(copy_test_file(jolt_src, pkg_conflict / jolt_src.filename()));
+#else
+        // No real Jolt path known: copy the sibling the test process linked.
+        CHECK(copy_test_file(backend_src.parent_path() / "libJolt.so",
+                             pkg_conflict / "libJolt.so"));
+#endif
+        const DJApi *api = reinterpret_cast<const DJApi *>(0x1);
+        void *handle = reinterpret_cast<void *>(0x1);
+        std::string error;
+        CHECK(!physics_jolt_plugin::LoadBackendBesidePluginModule(
+            pkg_conflict / module_name, &api, &handle, error));
+        CHECK(api == nullptr);
+        CHECK(handle == nullptr);
+        CHECK(error.find("conflicting") != std::string::npos);
+    }
+#endif
 
     // Missing backend fails cleanly with null outputs and a diagnostic.
     {

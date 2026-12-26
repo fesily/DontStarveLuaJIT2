@@ -124,6 +124,29 @@ constexpr const char *kBackendFileName = "libdj_backend.so";
 constexpr const char *kJoltFileName = "libJolt.so";
 #endif
 
+#if defined(__linux__)
+struct LoadedJoltScan {
+    dev_t dev = 0;
+    ino_t ino = 0;
+    bool conflicting = false;
+};
+
+int scan_loaded_jolt(struct dl_phdr_info *info, size_t, void *data) {
+    auto *scan = static_cast<LoadedJoltScan *>(data);
+    if (!info->dlpi_name || info->dlpi_name[0] == '\0') return 0;
+    const std::string_view name(info->dlpi_name);
+    const size_t slash = name.find_last_of('/');
+    const std::string_view base = slash == std::string_view::npos ? name : name.substr(slash + 1);
+    if (base != kJoltFileName) return 0;
+    struct stat st{};
+    if (::stat(info->dlpi_name, &st) != 0 || st.st_dev != scan->dev || st.st_ino != scan->ino) {
+        scan->conflicting = true;
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 bool path_is_link(const std::filesystem::path& path) {
 #if defined(_WIN32)
     const DWORD attrs = GetFileAttributesW(path.c_str());
@@ -549,6 +572,7 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
     // libJolt is rejected outright and never resolved by pathname.
     UniqueFd jolt_fd{::openat(dir_fd.fd, kJoltFileName,
                               O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    struct stat jolt_st{};
     if (jolt_fd.fd < 0) {
         const int open_errno = errno;
         if (open_errno != ENOENT) {
@@ -569,7 +593,6 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
         }
 #  endif
     } else {
-        struct stat jolt_st{};
         if (::fstat(jolt_fd.fd, &jolt_st) != 0 || !S_ISREG(jolt_st.st_mode)) {
             error = "refusing non-regular co-located dependency: " +
                     ds::util::path_to_utf8(plugin_dir / std::filesystem::path(kJoltFileName));
@@ -580,14 +603,42 @@ bool LoadBackendFile(const std::filesystem::path& path, const DJApi** api_out,
     // Load both images through the kernel-pinned descriptors: no pathname
     // lookup happens between the openat verification and dlopen.
     if (jolt_fd.fd >= 0) {
-        const std::string jolt_proc = "/proc/self/fd/" + std::to_string(jolt_fd.fd);
-        void* jolt_raw = dlopen(jolt_proc.c_str(), RTLD_NOW | RTLD_GLOBAL);
-        if (!jolt_raw) {
-            const char* last = dlerror();
-            error = last ? last : "dlopen failed for co-located libJolt";
-            return false;
+        // A second libJolt.so with a different inode would interpose its
+        // symbols over the already-loaded copy and unmap them on dlclose.
+        void* existing_jolt = dlopen(kJoltFileName, RTLD_NOW | RTLD_NOLOAD);
+        if (existing_jolt != nullptr) {
+            LibraryGuard existing_guard(existing_jolt);
+            struct link_map* existing_map = nullptr;
+            struct stat existing_st{};
+            const bool inspected =
+                    dlinfo(existing_jolt, RTLD_DI_LINKMAP, &existing_map) == 0 &&
+                    existing_map != nullptr && existing_map->l_name != nullptr &&
+                    existing_map->l_name[0] != '\0' &&
+                    ::stat(existing_map->l_name, &existing_st) == 0;
+            if (!inspected || existing_st.st_dev != jolt_st.st_dev ||
+                existing_st.st_ino != jolt_st.st_ino) {
+                error = "refusing to load conflicting libJolt.so: another instance is already loaded in process";
+                return false;
+            }
+            // Same inode: reuse the loaded library and hold only the
+            // RTLD_NOLOAD refcount bump, released by UnloadBackendHandle.
+            jolt_guard.Reset(existing_guard.Release());
+        } else {
+            LoadedJoltScan scan{jolt_st.st_dev, jolt_st.st_ino, false};
+            ::dl_iterate_phdr(scan_loaded_jolt, &scan);
+            if (scan.conflicting) {
+                error = "refusing to load conflicting libJolt.so: another instance is already loaded in process";
+                return false;
+            }
+            const std::string jolt_proc = "/proc/self/fd/" + std::to_string(jolt_fd.fd);
+            void* jolt_raw = dlopen(jolt_proc.c_str(), RTLD_NOW | RTLD_GLOBAL);
+            if (!jolt_raw) {
+                const char* last = dlerror();
+                error = last ? last : "dlopen failed for co-located libJolt";
+                return false;
+            }
+            jolt_guard.Reset(jolt_raw);
         }
-        jolt_guard.Reset(jolt_raw);
     }
     const std::string backend_proc = "/proc/self/fd/" + std::to_string(backend_fd.fd);
     void* raw_handle = dlopen(backend_proc.c_str(), RTLD_NOW | RTLD_LOCAL);

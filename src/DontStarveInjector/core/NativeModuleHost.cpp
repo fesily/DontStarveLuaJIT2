@@ -517,6 +517,7 @@ struct NativeModuleHost::Impl {
     bool shut_down = false;
     std::thread::id startup_thread{};
     std::vector<std::string> mapped_order;
+    std::vector<std::string> loaded_order;
     std::vector<std::string> started_ids;
     std::unordered_set<std::string> linked_ids;
  
@@ -802,6 +803,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
     impl.module_paths.clear();
     impl.services.clear();
     impl.mapped_order.clear();
+    impl.loaded_order.clear();
     impl.started_ids.clear();
     impl.linked_ids.clear();
     impl.started = false;
@@ -1139,6 +1141,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
         std::fprintf(stderr, "[native-sdk] loaded module: %s\n", id.c_str());
     }
     if (!result.loaded_order.empty()) std::fflush(stderr);
+    impl.loaded_order = result.loaded_order;
     return result;
 }
 
@@ -1174,6 +1177,7 @@ bool NativeModuleHost::shutdown() {
     }
     impl.started_ids.clear();
     impl.linked_ids.clear();
+    impl.loaded_order.clear();
     impl.shut_down = true;
     impl.started = false;
     impl.services.clear();
@@ -1206,6 +1210,9 @@ bool NativeModuleHost::module_failed(std::string_view module_id) const {
 const native_sdk::host::ModuleRuntime *NativeModuleHost::runtime() const { return impl_->runtime.get(); }
 const native_sdk::host::ModulePlan *NativeModuleHost::plan() const {
     return impl_->runtime ? &impl_->runtime->plan() : nullptr;
+}
+const std::vector<std::string> &NativeModuleHost::loaded_order() const {
+    return impl_->loaded_order;
 }
 
 #else
@@ -1784,6 +1791,7 @@ struct NativeModuleHost::Impl {
     std::map<std::string, native_sdk::host::ModuleEntrypoints> entrypoints;
     std::map<std::string, std::uintptr_t> host_exports;
     std::vector<std::string> mapped_order;
+    std::vector<std::string> loaded_order;
     std::vector<std::string> started_ids;
     std::unordered_set<std::string> linked_ids;
     std::thread::id startup_thread{};
@@ -1975,6 +1983,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
     impl.services.clear();
     impl.entrypoints.clear();
     impl.mapped_order.clear();
+    impl.loaded_order.clear();
     impl.started_ids.clear();
     impl.linked_ids.clear();
     impl.started = false;
@@ -2248,6 +2257,7 @@ NativeModuleHostResult NativeModuleHost::start(const NativeHostOptions &options,
     for (const auto &id : result.loaded_order)
         std::fprintf(stderr, "[native-sdk] loaded module: %s\n", id.c_str());
     if (!result.loaded_order.empty()) std::fflush(stderr);
+    impl.loaded_order = result.loaded_order;
     return result;
 }
 
@@ -2279,6 +2289,7 @@ bool NativeModuleHost::shutdown() {
     }
     impl.started_ids.clear();
     impl.linked_ids.clear();
+    impl.loaded_order.clear();
     impl.started = false;
     impl.shut_down = true;
     impl.services.clear();
@@ -2310,6 +2321,9 @@ bool NativeModuleHost::module_failed(std::string_view module_id) const {
 const native_sdk::host::ModuleRuntime *NativeModuleHost::runtime() const { return impl_->runtime.get(); }
 const native_sdk::host::ModulePlan *NativeModuleHost::plan() const {
     return impl_->runtime ? &impl_->runtime->plan() : nullptr;
+}
+const std::vector<std::string> &NativeModuleHost::loaded_order() const {
+    return impl_->loaded_order;
 }
 
 #endif

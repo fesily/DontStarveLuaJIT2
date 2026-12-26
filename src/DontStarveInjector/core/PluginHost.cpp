@@ -362,8 +362,6 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
             }
             std::fflush(stderr);
         }
-        const auto *runtime = native_sdk_host_->runtime();
-        const auto *plan = native_sdk_host_->plan();
         for (const auto &id : roots) {
             auto &entry = entries_.at(id);
             const bool failed = native_sdk_host_->module_failed(id);
@@ -374,17 +372,10 @@ LoadResult PluginHost::activate_native(bool is_client, const NativeLoader &load)
                 entry.status = PluginStatus::Loaded;
             }
         }
-        if (plan) {
-            for (const auto &id : plan->startup_order()) result.loaded_order.push_back(id);
-            for (const auto &module : plan->links().modules) {
-                // Only modules reachable from a surviving root are loaded. The link
-                // plan also carries unmapped virtual query consumers (the synthetic
-                // injector.host service lookup); reporting those when zero real
-                // roots survive would claim a load that never happened.
-                if (!plan->initial().contains(module.consumer)) continue;
-                if (std::ranges::find(result.loaded_order, module.consumer) == result.loaded_order.end())
-                    result.loaded_order.push_back(module.consumer);
-            }
+        // Report the runtime's real mapped modules (dependency order, no
+        // synthetic query targets such as injector.host).
+        if (native_sdk_host_ && native_sdk_host_->runtime()) {
+            result.loaded_order = native_sdk_host_->loaded_order();
         } else if (native_sdk_host_) {
             for (const auto &id : roots) {
                 if (!native_sdk_host_->module_failed(id)) result.loaded_order.push_back(id);

@@ -36,7 +36,7 @@ namespace fs = std::filesystem;
 using namespace ds::plugin;
 
 // PluginHost's NativeModuleHost dependency is only consulted for runtime()
-// / plan() / module_failed() in the native SDK activation branch.
+// / plan() / module_failed() / loaded_order() in the native SDK activation branch.
 namespace ds::plugin {
     struct NativeModuleHost::Impl {};
     NativeModuleHost::NativeModuleHost() = default;
@@ -44,6 +44,10 @@ namespace ds::plugin {
     const native_sdk::host::ModuleRuntime *NativeModuleHost::runtime() const { return nullptr; }
     const native_sdk::host::ModulePlan *NativeModuleHost::plan() const { return nullptr; }
     bool NativeModuleHost::module_failed(std::string_view) const { return false; }
+    const std::vector<std::string> &NativeModuleHost::loaded_order() const {
+        static const std::vector<std::string> empty;
+        return empty;
+    }
 }// namespace ds::plugin
 
 namespace {

@@ -119,6 +119,7 @@ public:
     bool module_failed(std::string_view module_id) const;
     const native_sdk::host::ModuleRuntime *runtime() const;
     const native_sdk::host::ModulePlan *plan() const;
+    const std::vector<std::string> &loaded_order() const;
 
 private:
     std::unique_ptr<Impl> impl_;

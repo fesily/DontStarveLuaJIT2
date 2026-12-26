@@ -96,6 +96,20 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (argc >= 3 && std::string_view(argv[1]) == "--child-cold-load") {
+        const fs::path pkg = argv[2];
+        const DJApi* api = nullptr;
+        void* handle = nullptr;
+        std::string error;
+        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
+                pkg / "plugin_physics_jolt.so", &api, &handle, error);
+        if (!loaded || api == nullptr || handle == nullptr) {
+            std::fprintf(stderr, "child cold load failed: %s\n", error.c_str());
+            return 5;
+        }
+        close_backend(handle);
+        return 0;
+    }
 #else
     (void)argc;
     (void)argv;
@@ -274,7 +288,8 @@ int main(int argc, char** argv) {
         CHECK(!error.empty());
     }
 
-    // 3. Co-located libdj_backend.so + libJolt.so loads successfully.
+    // 3. Co-located libdj_backend.so + libJolt.so loads and unloads cleanly
+    //    in a freshly exec'd child; exit code proves no crash at process exit.
     {
         const fs::path pkg = base / "linux" / "plugins" / "plugin_physics_jolt";
         fs::create_directories(pkg, ec);
@@ -283,18 +298,29 @@ int main(int argc, char** argv) {
         CHECK(copy_test_file(fs::path{DS_TEST_REAL_JOLT}, pkg / "libJolt.so"));
 #endif
         CHECK(dlopen(backend_src.c_str(), RTLD_NOW | RTLD_NOLOAD) == nullptr);
-        const DJApi* api = nullptr;
-        void* handle = nullptr;
-        std::string error;
-        const bool loaded = physics_jolt_plugin::LoadBackendBesidePluginModule(
-                pkg / "plugin_physics_jolt.so", &api, &handle, error);
-        if (!loaded) {
-            std::fprintf(stderr, "cold linux load failed: %s\n", error.c_str());
+        const std::string exe = "/proc/self/exe";
+        const std::string pkg_arg = pkg.string();
+        const pid_t pid = ::fork();
+        CHECK(pid >= 0);
+        if (pid == 0) {
+            char* const child_argv[] = {const_cast<char*>(exe.c_str()),
+                                        const_cast<char*>("--child-cold-load"),
+                                        const_cast<char*>(pkg_arg.c_str()), nullptr};
+            ::execv(exe.c_str(), child_argv);
+            ::_exit(126);
         }
-        CHECK(loaded);
-        CHECK(api != nullptr);
-        CHECK(handle != nullptr);
-        close_backend(handle);
+        if (pid > 0) {
+            int status = 0;
+            const pid_t waited = ::waitpid(pid, &status, 0);
+            if (waited != pid) std::fprintf(stderr, "waitpid failed: %s\n", std::strerror(errno));
+            CHECK(waited == pid);
+            CHECK(WIFEXITED(status));
+            if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+                std::fprintf(stderr, "child cold-load check exited %d\n",
+                             WEXITSTATUS(status));
+            }
+            if (WIFEXITED(status)) CHECK(WEXITSTATUS(status) == 0);
+        }
     }
 #endif
     fs::remove_all(base, ec);
