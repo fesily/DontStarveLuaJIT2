@@ -2,22 +2,28 @@
 """Isolated server-only plugin service tests: external client ping + fork save.
 
 No host Steam/Steam IPC and no client launch happens here.  ``client_ping``
-starts an offline-LAN dedicated server on a fixed port (default 11998), prints
-``SVC_SERVER_READY port=<port> build=<version>`` and waits up to
-``--join-timeout`` (default 1800s) for an independently launched external
-client to connect.  It validates the same real player, >=3 native/wrapper RTT
-samples and error contrast server-side, then prints ``SVC_PING_STABLE`` /
+starts a fresh offline-LAN dedicated server on fixed UDP 10999 (the DST
+offline LAN-only range is 10998..11018), writes readiness JSON with a unique
+non-sensitive ``run_id``, prints ``SVC_SERVER_READY port=<port> build=<version>``
+and waits up to ``--join-timeout`` (default 1800s) for an independently
+launched external client to connect.  It validates the same real player in both
+``TheNet:GetClientTable`` and ``AllPlayers``, >=3 native/wrapper RTT samples
+and error contrast server-side, then prints only per-table SHA-256 userid
+summaries (``run_id:userid``, UTF-8, no newline), ``SVC_PING_STABLE`` /
 ``SVC_PING_ERROR_CONTRAST`` and keeps the server alive for ``--exit-grace``
-(default 60s) so the external client can leave normally.  External client
-evidence is paired separately and absence is never reported as a pass.
+(default 60s) so the external client can leave normally.  Raw userid values
+stay only in local raw server evidence; messages report hashes.  External
+client evidence is paired separately and absence is never reported as a pass.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import secrets
 import socket
 import sys
 import time
@@ -31,7 +37,6 @@ for _path in (TESTS_DIR, SELF):
         sys.path.insert(0, str(_path))
 
 from harness.cluster import write_offline_cluster  # noqa: E402
-from harness.ports import free_udp_port  # noqa: E402
 from isolation import (  # noqa: E402
     IsolationError,
     _raw_abs_no_symlinks,
@@ -62,6 +67,74 @@ MOD_FOLDER = "workshop-3444078585"
 PROBE_SERVICE = SELF / "service_probe"
 PROBE_STOCK = SELF / "probe_mod"
 ALL_SCENARIOS = ("client_ping", "fork_save")
+LAN_PORT_MIN = 10998
+LAN_PORT_MAX = 11018
+DEFAULT_FIXED_PORT = 10999
+
+
+def free_lan_udp_port() -> int:
+    """Pick a bindable UDP port in DST's offline LAN-only range."""
+    for port in range(LAN_PORT_MIN, LAN_PORT_MAX + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            try:
+                sock.bind(("0.0.0.0", port))
+            except OSError:
+                continue
+            return port
+    raise IsolationError(
+        f"no free UDP port in offline LAN range [{LAN_PORT_MIN}, {LAN_PORT_MAX}]"
+    )
+
+
+def userid_summary_hash(run_id: str, userid: str) -> str:
+    payload = f"{run_id}:{userid}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def parse_actual_lan_port(text: str) -> int | None:
+    matches = re.findall(r"Lan Server Started on port:\s*(\d+)", text)
+    if not matches:
+        return None
+    return int(matches[-1])
+
+
+def _process_socket_inodes(pid: int) -> set[str]:
+    inodes: set[str] = set()
+    fd_dir = Path(f"/proc/{pid}/fd")
+    for entry in fd_dir.iterdir():
+        try:
+            target = os.readlink(entry)
+        except OSError:
+            continue
+        if target.startswith("socket:[") and target.endswith("]"):
+            inodes.add(target[len("socket:["):-1])
+    return inodes
+
+
+def process_has_udp_port(pid: int, port: int, timeout: float = 10.0) -> bool:
+    """Verify the server process owns a UDP socket bound to ``port``."""
+    port_hex = f"{port:04X}"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            inodes = _process_socket_inodes(pid)
+            for table in ("udp", "udp6"):
+                path = Path(f"/proc/{pid}/net/{table}")
+                if not path.is_file():
+                    continue
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[1:]:
+                    fields = line.split()
+                    if len(fields) < 10:
+                        continue
+                    local = fields[1]
+                    local_port = local.rsplit(":", 1)[-1].upper()
+                    if local_port == port_hex and fields[9] in inodes:
+                        return True
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 def prepare_dist(source_dist: Path, work_root: Path, scenario: str,
@@ -190,7 +263,7 @@ def prepare_server_scenario(
     clean_stale_server_logs(game_dir)
     persist_root = server_root / "persist"
     safe_mkdir(persist_root, state_root, "state", "persist root")
-    actual_port = port if fixed_port else free_udp_port(port)
+    actual_port = port if fixed_port else free_lan_udp_port()
     shard_log = write_offline_cluster(persist_root, cluster, "Master", actual_port)
     cluster_ini = shard_log.parent.parent / "cluster.ini"
     safe_write_text(
@@ -242,6 +315,11 @@ def gate_launch(info: dict, *, scenario: str, game_dir: Path, evidence: Path,
 
 
 def require_fixed_udp_port(port: int) -> None:
+    if not LAN_PORT_MIN <= port <= LAN_PORT_MAX:
+        raise IsolationError(
+            f"fixed port {port} is outside DST offline LAN range "
+            f"[{LAN_PORT_MIN}, {LAN_PORT_MAX}] (no fallback)"
+        )
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
             sock.bind(("0.0.0.0", port))
@@ -258,11 +336,25 @@ def capture_maps(server, maps_path: Path, evidence: Path) -> str:
 
 
 def verify_client_ping_evidence(text: str, *, player: dict | None,
-                                stable: dict | None, contrast: dict | None,
-                                maps_text: str, info: dict, game_dir: Path) -> list[str]:
+                                sources: dict | None, stable: dict | None,
+                                contrast: dict | None, maps_text: str,
+                                info: dict, game_dir: Path) -> list[str]:
     errors: list[str] = []
     if player is None or not player.get("userid"):
         errors.append("missing SVC_PLAYER_VALID with userid")
+    if sources is None:
+        errors.append("missing SVC_PLAYER_SOURCES (clienttable/allplayers)")
+    else:
+        client_table = sources.get("clienttable", "")
+        all_players = sources.get("allplayers", "")
+        if not client_table or not all_players:
+            errors.append("missing exact userid from clienttable or AllPlayers")
+        elif client_table != all_players:
+            errors.append("clienttable userid != AllPlayers userid")
+        if sources.get("matched") != "true":
+            errors.append(f"SVC_PLAYER_SOURCES matched={sources.get('matched')!r}")
+        if player is not None and client_table != player.get("userid"):
+            errors.append("clienttable userid != SVC_PLAYER_VALID userid")
     ping_lines = re.findall(
         r"TOKEN SVC_PING_VALID userid=(\S+) native=(-?\d+) wrapper=(-?\d+) sample=(\d+)",
         text,
@@ -273,11 +365,11 @@ def verify_client_ping_evidence(text: str, *, player: dict | None,
         native = int(native_s)
         wrapper = int(wrapper_s)
         if native < 0 or native > 60000:
-            errors.append(f"valid ping out of range: {native} ms (userid={userid})")
+            errors.append(f"valid ping out of range: {native} ms")
         if wrapper != native:
-            errors.append(f"wrapper GetClientPing {wrapper} != native {native} for {userid}")
+            errors.append(f"wrapper GetClientPing {wrapper} != native {native}")
         if player is not None and userid != player.get("userid"):
-            errors.append(f"ping userid {userid} != player userid {player.get('userid')}")
+            errors.append("ping sample userid != player userid")
     if stable is None:
         errors.append("missing SVC_PING_STABLE")
     else:
@@ -286,11 +378,11 @@ def verify_client_ping_evidence(text: str, *, player: dict | None,
             low = int(stable.get("min", "-1"))
             high = int(stable.get("max", "-1"))
             if samples < 3 or low < 0 or high < low or high > 60000:
-                errors.append(f"bad SVC_PING_STABLE: {stable}")
+                errors.append("bad SVC_PING_STABLE sample range/count")
             if player is not None and stable.get("userid") != player.get("userid"):
-                errors.append(f"SVC_PING_STABLE userid mismatch: {stable}")
+                errors.append("SVC_PING_STABLE userid mismatch")
         except ValueError:
-            errors.append(f"non-integer SVC_PING_STABLE: {stable}")
+            errors.append("non-integer SVC_PING_STABLE")
     if contrast is None:
         errors.append("missing SVC_PING_ERROR_CONTRAST")
     else:
@@ -319,9 +411,10 @@ def run_client_ping(
     protected_snapshot: Path, log_level: str, port: int, join_timeout: float,
     exit_grace: float,
 ) -> bool:
-    print(f"[runner] ===== client_ping (server-only external client join; port={port}) =====",
-          flush=True)
     scenario = "client_ping"
+    run_id = "run_" + secrets.token_hex(8)
+    print(f"[runner] ===== {scenario} (server-only external client join; port={port} "
+          f"run_id={run_id}) =====", flush=True)
     try:
         require_fixed_udp_port(port)
         info = prepare_server_scenario(
@@ -335,7 +428,8 @@ def run_client_ping(
     errors: list[str] = []
     maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
     ready_path = evidence / "logs" / f"{scenario}_server_ready.json"
-    for path in (maps_path, ready_path):
+    result_path = evidence / "logs" / f"{scenario}_result.json"
+    for path in (maps_path, ready_path, result_path):
         if os.path.lexists(path):
             safe_unlink(path, evidence, "evidence", "stale result file")
     version_path = game_dir / "version.txt"
@@ -348,9 +442,22 @@ def run_client_ping(
         print(f"[runner] {scenario}: FAIL non-numeric game version: {build!r}")
         return False
     maps_text = ""
-    player = stable = contrast = None
+    player = stable = contrast = sources = None
     server_code = -1
     ready_printed = False
+    hashes: dict[str, str] = {}
+    summary: dict = {
+        "schema": 1,
+        "scenario": scenario,
+        "run_id": run_id,
+        "port": info["port"],
+        "build": build,
+        "cluster": info["cluster"],
+        "fresh_world": True,
+        "offline_lan_only": True,
+        "external_client_evidence_paired": False,
+        "server_side_passed": False,
+    }
     with ExitStack() as stack:
         stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
         stack.enter_context(stage_private_mod(game_dir, PROBE_SERVICE, "service_probe"))
@@ -362,18 +469,38 @@ def run_client_ping(
         try:
             if not server.wait_for("SVC_WORLD_READY", 240.0):
                 errors.append("dedicated server never became world ready")
+            elif not server.wait_for("Telling Client our new session identifier", 60.0):
+                errors.append("dedicated server never reached client-connectable session")
+            elif not server.wait_for("Lan Server Started on port", 60.0):
+                errors.append("dedicated server never announced actual LAN port")
             else:
-                if not server.wait_for("Telling Client our new session identifier", 60.0):
-                    errors.append("dedicated server never reached client-connectable session")
+                server.logs.poll_files()
+                current = server.logs.joined()
+                actual_port = parse_actual_lan_port(current)
+                if actual_port is None:
+                    errors.append("missing actual LAN server port in server log")
+                elif actual_port != info["port"]:
+                    errors.append(
+                        f"actual LAN server port mismatch: requested={info['port']} "
+                        f"actual={actual_port}"
+                    )
+                elif not process_has_udp_port(server.pid, info["port"], 10.0):
+                    errors.append(
+                        f"server process owns no UDP socket bound to port {info['port']}"
+                    )
                 else:
                     deadline_epoch = time.time() + join_timeout
                     deadline_utc = time.strftime(
                         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(deadline_epoch))
                     readiness = {
-                        "schema": 1,
+                        "schema": 2,
                         "status": "ready",
                         "scenario": scenario,
+                        "run_id": run_id,
                         "port": info["port"],
+                        "actual_log_port": actual_port,
+                        "process_udp_verified": True,
+                        "fresh_world": True,
                         "build": build,
                         "cluster": info["cluster"],
                         "offline_lan_only": True,
@@ -384,10 +511,13 @@ def run_client_ping(
                     safe_write_text(ready_path, evidence, "evidence",
                                     json.dumps(readiness, indent=2, sort_keys=True) + "\n",
                                     "server readiness")
+                    print(f"SVC_RUN_ID run_id={run_id}", flush=True)
                     print(f"SVC_SERVER_READY port={info['port']} build={build}", flush=True)
                     print(f"[client_ping] offline LAN ready; join_timeout={join_timeout:.0f}s "
-                          f"deadline={deadline_utc}", flush=True)
+                          f"deadline={deadline_utc} run_id={run_id}", flush=True)
                     ready_printed = True
+                    summary["actual_log_port"] = actual_port
+                    summary["process_udp_verified"] = True
                     try:
                         maps_text = capture_maps(server, maps_path, evidence)
                     except OSError as exc:
@@ -400,15 +530,49 @@ def run_client_ping(
                     else:
                         server.wait_for("TOKEN SVC_PING_ERROR_CONTRAST", 15.0)
                         server.logs.poll_files()
-                        current = server.logs.joined()
-                        prefix = "TOKEN "
-                        for line in current.splitlines():
-                            if prefix + "SVC_PING_STABLE" in line:
-                                body = line.split(prefix + "SVC_PING_STABLE", 1)[1].strip()
-                                print("SVC_PING_STABLE " + body, flush=True)
-                            if prefix + "SVC_PING_ERROR_CONTRAST" in line:
-                                body = line.split(prefix + "SVC_PING_ERROR_CONTRAST", 1)[1].strip()
-                                print("SVC_PING_ERROR_CONTRAST " + body, flush=True)
+                        live_text = server.logs.joined()
+                        live_sources = parse_token_fields(live_text, "SVC_PLAYER_SOURCES")
+                        live_stable = parse_token_fields(live_text, "SVC_PING_STABLE")
+                        live_contrast = parse_token_fields(live_text, "SVC_PING_ERROR_CONTRAST")
+                        if live_sources:
+                            client_table = live_sources.get("clienttable", "")
+                            all_players = live_sources.get("allplayers", "")
+                            if client_table and all_players and client_table == all_players:
+                                client_hash = userid_summary_hash(run_id, client_table)
+                                all_hash = userid_summary_hash(run_id, all_players)
+                                hashes = {
+                                    "userid_sha256": client_hash,
+                                    "clienttable_userid_sha256": client_hash,
+                                    "allplayers_userid_sha256": all_hash,
+                                }
+                                summary["hashes"] = hashes
+                                print(
+                                    f"SVC_USERID_HASH run_id={run_id} "
+                                    f"clienttable={hashes['clienttable_userid_sha256']} "
+                                    f"allplayers={hashes['allplayers_userid_sha256']} "
+                                    "matched=true",
+                                    flush=True,
+                                )
+                        if live_stable:
+                            print(
+                                "SVC_PING_STABLE "
+                                f"userid_hash={hashes.get('userid_sha256', 'unavailable')} "
+                                f"min={live_stable.get('min')} max={live_stable.get('max')} "
+                                f"samples={live_stable.get('samples')}",
+                                flush=True,
+                            )
+                        if live_contrast:
+                            contrast_keys = (
+                                "native_empty", "native_unknown", "wrapper_empty",
+                                "wrapper_nil", "ok",
+                            )
+                            print(
+                                "SVC_PING_ERROR_CONTRAST "
+                                + " ".join(
+                                    f"{key}={live_contrast.get(key)}" for key in contrast_keys
+                                ),
+                                flush=True,
+                            )
                         print(f"[client_ping] holding {exit_grace:.0f}s for external client exit",
                               flush=True)
                         grace_deadline = time.monotonic() + exit_grace
@@ -439,14 +603,45 @@ def run_client_ping(
     errors.extend(verify_common_service_tokens(text))
     errors.extend(verify_private_unsafedata(game_dir, info["dist"]))
     player = parse_token_fields(text, "SVC_PLAYER_VALID")
+    sources = parse_token_fields(text, "SVC_PLAYER_SOURCES")
     stable = parse_token_fields(text, "SVC_PING_STABLE")
     contrast = parse_token_fields(text, "SVC_PING_ERROR_CONTRAST")
     if not ready_printed:
         errors.append("SVC_SERVER_READY was not reached")
     errors.extend(verify_client_ping_evidence(
-        text, player=player, stable=stable, contrast=contrast,
+        text, player=player, sources=sources, stable=stable, contrast=contrast,
         maps_text=maps_text, info=info, game_dir=game_dir,
     ))
+    if sources:
+        client_table = sources.get("clienttable", "")
+        all_players = sources.get("allplayers", "")
+        if client_table and all_players and client_table == all_players:
+            client_hash = userid_summary_hash(run_id, client_table)
+            all_hash = userid_summary_hash(run_id, all_players)
+            hashes = {
+                "userid_sha256": client_hash,
+                "clienttable_userid_sha256": client_hash,
+                "allplayers_userid_sha256": all_hash,
+            }
+    summary.update({
+        "ready_printed": ready_printed,
+        "server_exit_code": server_code,
+        "server_side_passed": not errors,
+        "external_client_evidence_paired": False,
+        "hashes": hashes,
+        "ping_samples": len(re.findall(
+            r"TOKEN SVC_PING_VALID userid=\S+ native=-?\d+ wrapper=-?\d+ sample=\d+",
+            text,
+        )),
+        "stable_samples": stable.get("samples") if stable else None,
+        "stable_min": stable.get("min") if stable else None,
+        "stable_max": stable.get("max") if stable else None,
+        "contrast_ok": contrast.get("ok") if contrast else None,
+        "errors": list(errors),
+    })
+    safe_write_text(result_path, evidence, "evidence",
+                    json.dumps(summary, indent=2, sort_keys=True) + "\n",
+                    "client ping result")
     if errors:
         print(f"[runner] {scenario}: FAIL ({len(errors)} errors)")
         for error in errors:
@@ -455,8 +650,9 @@ def run_client_ping(
             print(f"[runner] {scenario}: external client evidence NOT paired; "
                   "do not report client_ping as passed", flush=True)
         return False
-    print(f"[runner] {scenario}: PASS external_client_paired=true exit={server_code} "
-          f"port={info['port']} build={build}", flush=True)
+    print(f"[runner] {scenario}: PASS server_side=true external_client_evidence=separate "
+          f"exit={server_code} port={info['port']} build={build} run_id={run_id} "
+          f"userid_sha256={hashes.get('userid_sha256', 'unavailable')}", flush=True)
     return True
 
 
@@ -712,16 +908,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-root", type=Path, required=True)
     ap.add_argument("--protected-snapshot", type=Path, required=True)
     ap.add_argument("--scenario", choices=("all",) + ALL_SCENARIOS, default="all")
-    ap.add_argument("--port", type=int, default=11998,
-                    help="fixed client_ping UDP port; conflict fails with no fallback")
+    ap.add_argument("--port", type=int, default=DEFAULT_FIXED_PORT,
+                    help="fixed client_ping UDP port in DST offline LAN range "
+                         f"[{LAN_PORT_MIN}, {LAN_PORT_MAX}]; conflict/mismatch fails with no fallback")
     ap.add_argument("--join-timeout", type=float, default=1800.0,
                     help="seconds to wait for the external client (client_ping)")
     ap.add_argument("--exit-grace", type=float, default=60.0,
                     help="seconds to keep the server alive after SVC_PING_STABLE")
     ap.add_argument("--log-level", default="info")
     args = ap.parse_args(argv)
-    if not 1 <= args.port <= 65535:
-        raise SystemExit(f"invalid --port: {args.port}")
+    if not LAN_PORT_MIN <= args.port <= LAN_PORT_MAX:
+        raise SystemExit(
+            f"invalid --port {args.port}: DST offline LAN-only servers require "
+            f"[{LAN_PORT_MIN}, {LAN_PORT_MAX}]"
+        )
     if args.join_timeout <= 0:
         raise SystemExit("--join-timeout must be positive")
     if args.exit_grace < 0:

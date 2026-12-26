@@ -7,6 +7,7 @@ local print = GLOBAL.print
 local pcall = GLOBAL.pcall
 local tostring = GLOBAL.tostring
 local string = GLOBAL.string
+local rawget = GLOBAL.rawget
 local COLLISION = GLOBAL.COLLISION
 
 local function token(name, body)

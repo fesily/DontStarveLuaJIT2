@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
 """Direct API Tick/pause/resume verification for a live dedicated server.
 
-The dedicated server console executes a small Lua query against TheSim/TheNet;
+The dedicated server console executes small Lua queries against TheSim/TheNet;
 the Python side measures the wall-clock hold externally and compares the tick
 values returned by the API.
+
+Dedicated-server pause semantics (DST 768999): ``TheNet:SetServerPaused`` is
+the client/admin global-pause path and is a no-op on an empty dedicated server
+with no admin client (``pause_when_empty`` only controls the automatic
+empty-server pause).  For the no-client dedicated Tick/pause/resume check this
+module uses the engine's direct simulation debug pause
+(``TheSim:IsDebugPaused`` / ``TheSim:ToggleDebugPause``), which freezes
+``TheSim:GetTick`` and can be resumed without a client.  The legacy probe token
+names ``LG_SIM_PAUSED`` / ``LG_SIM_RESUMED`` are kept as the observable markers;
+the external wall-clock Tick assertions are unchanged.
 """
 
 from __future__ import annotations
@@ -17,8 +27,12 @@ STATE_RE_TEMPLATE = (
     r"paused=(true|false) api_ok=(true|false)"
 )
 PAUSE_RE_TEMPLATE = (
-    r"\[lg_probe\] TOKEN LG_PAUSE_SET value={value} ok=(true|false)"
+    r"\[lg_probe\] TOKEN LG_PAUSE_SET value={value} ok=(true|false)(?: err=([^\r\n]*))?"
 )
+NET_PAUSE_RE_TEMPLATE = (
+    r"\[lg_probe\] TOKEN LG_NET_PAUSE value={value} ok=(true|false)(?: err=([^\r\n]*))?"
+)
+DIAG_RE = r"\[lg_probe\] TOKEN LG_PAUSE_DIAG ([^\r\n]*)"
 
 _state_seq = 0
 
@@ -52,11 +66,18 @@ def _wait_regex(server, pattern: str, timeout: float) -> re.Match | None:
 def query_state(server, prefix: str = "state", timeout: float = 10.0) -> dict | None:
     tag = _next_tag(prefix)
     code = (
-        'do local sim=rawget(_G,"TheSim"); local net=rawget(_G,"TheNet"); '
-        "local paused=false; local ok=pcall(function() paused=net:IsServerPaused() and true or false end); "
-        "local tick=-1; if sim then tick=sim:GetTick() end; "
-        f'print("[lg_probe] TOKEN LG_STATE tag={tag} tick=" .. tostring(tick) .. '
-        '" paused=" .. tostring(paused) .. " api_ok=" .. tostring(ok)) end'
+        'do local sim=rawget(_G,"TheSim"); '
+        "local dbg_ok,dbg_val=pcall(function() "
+        "return sim ~= nil and type(sim.IsDebugPaused)==\"function\" "
+        "and sim:IsDebugPaused() and true or false end); "
+        "local tick=-1; local tick_ok=false; "
+        "if sim ~= nil and type(sim.GetTick)==\"function\" then "
+        "tick_ok,tick=pcall(function() return sim:GetTick() end) end; "
+        "local paused=(dbg_ok and dbg_val) and true or false; "
+        "local api_ok=(dbg_ok and tick_ok) and true or false; "
+        "local tick_s=(type(tick)==\"number\") and tostring(tick) or \"-1\"; "
+        f'print("[lg_probe] TOKEN LG_STATE tag={tag} tick=" .. tick_s .. '
+        '" paused=" .. tostring(paused) .. " api_ok=" .. tostring(api_ok)) end'
     )
     server.send_lua(code)
     match = _wait_regex(server, STATE_RE_TEMPLATE.format(tag=re.escape(tag)), timeout)
@@ -89,17 +110,79 @@ def set_paused(server, paused: bool, timeout: float = 10.0) -> tuple[bool, str]:
     value = "true" if paused else "false"
     token = "LG_SIM_PAUSED" if paused else "LG_SIM_RESUMED"
     code = (
-        'do local net=rawget(_G,"TheNet"); '
-        f"local ok,err=pcall(function() net:SetServerPaused({value}) end); "
-        f'print("[lg_probe] TOKEN LG_PAUSE_SET value={value} ok=" .. tostring(ok) .. '
-        '" err=" .. tostring(err)) '
+        'do local sim=rawget(_G,"TheSim"); '
+        "local target=" + value + "; local ok=true; local err=\"\"; "
+        'if sim == nil or type(sim.IsDebugPaused) ~= "function" or '
+        'type(sim.ToggleDebugPause) ~= "function" then '
+        'ok=false; err="missing TheSim debug pause API"; '
+        "else "
+        "ok,err=pcall(function() "
+        "local before=sim:IsDebugPaused() and true or false; "
+        "if before ~= target then sim:ToggleDebugPause() end; "
+        "local after=sim:IsDebugPaused() and true or false; "
+        "if after ~= target then error(\"debug pause state did not become \" .. tostring(target)) end "
+        "end); "
+        "end; "
+        f'print("[lg_probe] TOKEN LG_PAUSE_SET value={value} ok=" .. '
+        'tostring(ok) .. " err=" .. tostring(err)) '
         f'if ok then print("[lg_probe] TOKEN {token} value={value}") end end'
     )
     server.send_lua(code)
     match = _wait_regex(server, PAUSE_RE_TEMPLATE.format(value=value), timeout)
     if match is None:
         return False, "timeout waiting for LG_PAUSE_SET"
-    return match.group(1) == "true", ""
+    return match.group(1) == "true", (match.group(2) or "")
+
+
+def set_net_server_paused(server, paused: bool, timeout: float = 10.0) -> tuple[bool, str]:
+    """Call the client/admin global pause API; diagnostic use only."""
+    value = "true" if paused else "false"
+    code = (
+        'do local net=rawget(_G,"TheNet"); '
+        f'local ok,err=pcall(function() net:SetServerPaused({value}) end); '
+        f'print("[lg_probe] TOKEN LG_NET_PAUSE value={value} ok=" .. tostring(ok) .. '
+        '" err=" .. tostring(err)) end'
+    )
+    server.send_lua(code)
+    match = _wait_regex(server, NET_PAUSE_RE_TEMPLATE.format(value=value), timeout)
+    if match is None:
+        return False, "timeout waiting for LG_NET_PAUSE"
+    return match.group(1) == "true", (match.group(2) or "")
+
+
+def collect_pause_diagnostics(server, timeout: float = 10.0) -> dict | None:
+    """Record real dedicated-server pause API capabilities (no pass verdict)."""
+    code = (
+        'do local sim=rawget(_G,"TheSim"); local net=rawget(_G,"TheNet"); '
+        'local function b(v) return v and "true" or "false" end; '
+        'local function avail(obj, name) return obj ~= nil and type(obj[name]) == "function" end; '
+        'local dbg_ok, dbg_val = pcall(function() return avail(sim,"IsDebugPaused") and sim:IsDebugPaused() end); '
+        'local net_ok, net_val = pcall(function() return avail(net,"IsServerPaused") and net:IsServerPaused() end); '
+        'local fields = { '
+        '"has_debug_pause=" .. b(avail(sim,"IsDebugPaused") and avail(sim,"ToggleDebugPause")), '
+        '"debug_paused=" .. b(dbg_ok and dbg_val), '
+        '"has_set_server_paused=" .. b(avail(net,"SetServerPaused")), '
+        '"has_is_server_paused=" .. b(avail(net,"IsServerPaused")), '
+        '"has_get_server_paused=" .. b(avail(net,"GetServerPaused")), '
+        '"server_paused=" .. b(net_ok and net_val), '
+        '"is_server=" .. b(net ~= nil and net.GetIsServer ~= nil and net:GetIsServer()), '
+        '"is_client=" .. b(net ~= nil and net.GetIsClient ~= nil and net:GetIsClient()), '
+        '"is_admin=" .. b(net ~= nil and net.GetIsServerAdmin ~= nil and net:GetIsServerAdmin()), '
+        '"is_dedicated=" .. b(net ~= nil and net.IsDedicated ~= nil and net:IsDedicated()), '
+        '"is_hosting=" .. b(net ~= nil and net.GetIsHosting ~= nil and net:GetIsHosting()) '
+        '}; '
+        'print("[lg_probe] TOKEN LG_PAUSE_DIAG " .. table.concat(fields, " ")) end'
+    )
+    server.send_lua(code)
+    match = _wait_regex(server, DIAG_RE, timeout)
+    if match is None:
+        return None
+    fields = {}
+    for part in match.group(1).split():
+        if "=" in part:
+            key, value = part.split("=", 1)
+            fields[key] = value
+    return fields
 
 
 def verify_tick_pause_cycle(
@@ -148,13 +231,13 @@ def verify_tick_pause_cycle(
 
     ok, err = set_paused(server, True, timeout)
     if not ok:
-        fail(f"SetServerPaused(true) failed: {err}")
+        fail(f"SetSimulationPaused(true) failed: {err}")
     paused_a = _wait_paused(server, True, "pause", timeout)
     if paused_a is None:
         fail("paused Tick query timed out")
         return errors
     if not paused_a["api_ok"] or not paused_a["paused"]:
-        fail(f"IsServerPaused() did not report true after pause: {paused_a}")
+        fail(f"pause query did not report true after pause: {paused_a}")
     frozen_tick = paused_a["tick"]
     pause_started = time.monotonic()
 
@@ -179,13 +262,13 @@ def verify_tick_pause_cycle(
 
     ok, err = set_paused(server, False, timeout)
     if not ok:
-        fail(f"SetServerPaused(false) failed: {err}")
+        fail(f"SetSimulationPaused(false) failed: {err}")
     resumed_a = _wait_paused(server, False, "resume", timeout)
     if resumed_a is None:
         fail("resumed Tick query timed out")
         return errors
     if not resumed_a["api_ok"] or resumed_a["paused"]:
-        fail(f"IsServerPaused() did not report false after resume: {resumed_a}")
+        fail(f"pause query did not report false after resume: {resumed_a}")
     r0 = time.monotonic()
     time.sleep(tick_window)
     resumed_b = query_state(server, "resume", timeout)

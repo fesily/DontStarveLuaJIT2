@@ -202,17 +202,24 @@ local function scan_clients()
         local userid = client and client.userid
         if type(userid) == "string" and userid ~= "" then
             local is_valid_player = false
+            local all_players_userid = ""
             if type(all_players) == "table" then
                 for j = 1, #all_players do
                     local player = all_players[j]
                     if player ~= nil and player.userid == userid then
                         is_valid_player = true
+                        all_players_userid = tostring(player.userid)
                     end
                 end
             end
             if is_valid_player then
                 if not state.player_valid_emitted then
                     state.player_valid_emitted = true
+                    token("SVC_PLAYER_SOURCES",
+                        "clienttable=" .. userid
+                        .. " allplayers=" .. all_players_userid
+                        .. " matched=" .. fmt_bool(
+                            userid == all_players_userid and all_players_userid ~= ""))
                     token("SVC_PLAYER_VALID", "userid=" .. userid)
                 end
                 local p_ok, native = pcall(ping, userid)

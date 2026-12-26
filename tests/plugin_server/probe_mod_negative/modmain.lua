@@ -24,10 +24,25 @@ end)
 AddSimPostInit(function()
     token("LG_WORLD_READY", "sim_post_init")
     local sim = rawget(_G, "TheSim")
-    local net = rawget(_G, "TheNet")
     local tick = "none"
     local paused = "unknown"
     local api_ok = true
+
+    -- Empty dedicated servers ignore client/admin SetServerPaused; the direct
+    -- simulation pause API is TheSim:ToggleDebugPause/IsDebugPaused.
+    if sim ~= nil and type(sim.IsDebugPaused) == "function"
+        and type(sim.ToggleDebugPause) == "function" then
+        local ok, err = pcall(function()
+            if not sim:IsDebugPaused() then
+                sim:ToggleDebugPause()
+            end
+        end)
+        token("LG_NEGATIVE_PAUSE", "method=debug_pause ok=" .. tostring(ok)
+            .. " err=" .. tostring(err))
+    else
+        token("LG_NEGATIVE_PAUSE", "method=missing ok=false err=missing_TheSim_debug_pause")
+    end
+
     if sim ~= nil and type(sim.GetTick) == "function" then
         local ok, value = pcall(function() return sim:GetTick() end)
         if ok then
@@ -40,8 +55,8 @@ AddSimPostInit(function()
         api_ok = false
         tick = "missing"
     end
-    if net ~= nil then
-        local ok, value = pcall(function() return net:IsServerPaused() end)
+    if sim ~= nil and type(sim.IsDebugPaused) == "function" then
+        local ok, value = pcall(function() return sim:IsDebugPaused() end)
         if ok then
             paused = tostring(value and true or false)
         else
@@ -51,10 +66,4 @@ AddSimPostInit(function()
         paused = "missing"
     end
     token("LG_API_READY", "tick=" .. tick .. " paused=" .. paused .. " api_ok=" .. tostring(api_ok))
-    if net ~= nil and type(net.SetServerPaused) == "function" then
-        local ok, err = pcall(function() net:SetServerPaused(true) end)
-        token("LG_NEGATIVE_PAUSE", "ok=" .. tostring(ok) .. " err=" .. tostring(err))
-    else
-        token("LG_NEGATIVE_PAUSE", "ok=false err=missing_SetServerPaused")
-    end
 end)

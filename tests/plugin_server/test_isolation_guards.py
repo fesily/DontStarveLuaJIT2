@@ -29,6 +29,7 @@ for _path in (TESTS_DIR, PLUGIN_SERVER):
 
 import isolation  # noqa: E402
 import preflight_isolation_check as gate  # noqa: E402
+import protected_snapshot as snapshot_tool  # noqa: E402
 import run_live_acceptance  # noqa: E402
 import run_plugin_services_live as services  # noqa: E402
 
@@ -449,8 +450,40 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind(("0.0.0.0", 0))
             port = sock.getsockname()[1]
+            # Outside the offline LAN range is rejected explicitly.
             with self.assertRaises(isolation.IsolationError):
-                services.require_fixed_udp_port(port)
+                services.require_fixed_udp_port(11998)
+            if not 10998 <= port <= 11018:
+                for candidate in range(10998, 11019):
+                    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    try:
+                        probe.bind(("0.0.0.0", candidate))
+                    except OSError:
+                        probe.close()
+                        continue
+                    with self.assertRaises(isolation.IsolationError):
+                        services.require_fixed_udp_port(candidate)
+                    probe.close()
+                    break
+
+    def test_userid_hash_lan_port_and_proc_udp_helpers(self) -> None:
+        import hashlib
+        self.assertEqual(
+            services.userid_summary_hash("run123", "76561198000000000"),
+            hashlib.sha256(b"run123:76561198000000000").hexdigest(),
+        )
+        self.assertEqual(
+            services.parse_actual_lan_port("[00:00:04]: Lan Server Started on port: 10999\n"),
+            10999,
+        )
+        self.assertIsNone(services.parse_actual_lan_port("no port line"))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("0.0.0.0", 0))
+            port = sock.getsockname()[1]
+            self.assertTrue(services.process_has_udp_port(os.getpid(), port, 1.0))
+            self.assertFalse(services.process_has_udp_port(os.getpid(), 0, 0.1))
+        chosen = services.free_lan_udp_port()
+        self.assertTrue(10998 <= chosen <= 11018)
 
     def test_prepare_private_sandbox_minimal_fake_game(self) -> None:
         import prepare_private_sandbox as prep
@@ -473,6 +506,155 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
         isolation.require_private_game(new_sb / "game")
         isolation.require_private_state(new_sb / "state")
         isolation.require_private_evidence(new_sb / "evidence")
+
+
+class ProtectedSnapshotToolTest(unittest.TestCase):
+    ACF_TEMPLATE = (
+        '"AppWorkshop"\n'
+        '{\n'
+        '\t"TimeLastAppRan"\t\t"{last_app}"\n'
+        '\t"TimeLastUpdated"\t\t"{last_updated}"\n'
+        '\t"WorkshopItemsInstalled"\n'
+        '\t{\n'
+        '\t\t"3444078585"\n'
+        '\t\t{\n'
+        '\t\t\t"manifest"\t\t"{manifest}"\n'
+        '\t\t\t"timeupdated"\t\t"2"\n'
+        '\t\t\t"size"\t\t"3"\n'
+        '\t\t}\n'
+        '\t}\n'
+        '\t"WorkshopItemDetails"\n'
+        '\t{\n'
+        '\t\t"3444078585"\n'
+        '\t\t{\n'
+        '\t\t\t"manifest"\t\t"{manifest}"\n'
+        '\t\t}\n'
+        '\t}\n'
+        '}\n'
+    )
+
+    def setUp(self) -> None:
+        tmp_obj = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_obj.cleanup)
+        self.tmp = Path(tmp_obj.name).resolve()
+        self.game = self.tmp / "game"
+        (self.game / "bin64").mkdir(parents=True)
+        (self.game / "version.txt").write_text("768999\n")
+        (self.game / "bin64" / "binary").write_bytes(b"game")
+        self.workshop = self.tmp / "workshop"
+        item = self.workshop / "3444078585"
+        item.mkdir(parents=True)
+        (item / "modmain.lua").write_text("return 1\n")
+        self.klei = self.tmp / "klei"
+        self.klei.mkdir()
+        (self.klei / "save.txt").write_text("save")
+        self.steam_home = self.tmp / "steam_home"
+        self.steam_home.mkdir()
+        (self.steam_home / "steam.pid").write_text("123")
+        self.steam_install = self.tmp / "steam_install"
+        for sub in ("logs", "userdata", "config"):
+            (self.steam_install / sub).mkdir(parents=True)
+        (self.steam_install / "logs" / "log.txt").write_text("log")
+        (self.steam_install / "userdata" / "local.vdf").write_text('"x" "1"\n')
+        (self.steam_install / "config" / "config.vdf").write_text('"x" "1"\n')
+        self.acf = self.tmp / "appworkshop_322330.acf"
+        self.write_acf()
+        self.manifest = self.tmp / "appmanifest_322330.acf"
+        self.manifest.write_text(
+            '"AppState"\n{\n\t"buildid"\t\t"768999"\n}\n'
+        )
+        self.args = SimpleNamespace(
+            real_game_dir=str(self.game),
+            workshop_content_dir=str(self.workshop),
+            klei_dir=str(self.klei),
+            workshop_item_rel="3444078585",
+            steam_home=str(self.steam_home),
+            steam_install_dir=str(self.steam_install),
+            appworkshop_acf=str(self.acf),
+            appmanifest_acf=str(self.manifest),
+            git_root=[],
+            sandbox=[],
+            tree=[],
+            file_section=[],
+        )
+
+    def write_acf(self, *, last_app: str = "1798028566",
+                  last_updated: str = "1798275281",
+                  manifest: str = "111") -> None:
+        text = (self.ACF_TEMPLATE
+                .replace("{last_app}", last_app)
+                .replace("{last_updated}", last_updated)
+                .replace("{manifest}", manifest))
+        self.acf.write_text(text)
+
+    def test_identical_snapshots_pass_with_no_drift(self) -> None:
+        base = snapshot_tool.build_snapshot(self.args)
+        new = snapshot_tool.build_snapshot(self.args)
+        report = snapshot_tool.compare_documents(base, new)
+        self.assertTrue(report["strict_zero_ok"], report["failures"])
+        self.assertFalse(report["steam_drift_detected"])
+        self.assertEqual(report["changed_sections"], {})
+        self.assertIn("acf_parsed", new["sections"])
+
+    def test_no_steam_portable_snapshot_has_no_false_acf_change(self) -> None:
+        args = copy.copy(self.args)
+        args.steam_home = None
+        args.steam_install_dir = None
+        args.appworkshop_acf = None
+        args.appmanifest_acf = None
+        base = snapshot_tool.build_snapshot(args)
+        new = snapshot_tool.build_snapshot(args)
+        report = snapshot_tool.compare_documents(base, new)
+        self.assertTrue(report["strict_zero_ok"], report["failures"])
+        self.assertEqual(report["changed_sections"], {})
+        self.assertNotIn("acf_parsed", new["sections"])
+
+    def test_non_steam_change_and_incomplete_snapshot_fail(self) -> None:
+        base = snapshot_tool.build_snapshot(self.args)
+        (self.game / "bin64" / "binary").write_bytes(b"changed")
+        new = snapshot_tool.build_snapshot(self.args)
+        report = snapshot_tool.compare_documents(base, new)
+        self.assertFalse(report["strict_zero_ok"])
+        self.assertTrue(any("real_game_full" in item for item in report["failures"]))
+        incomplete = copy.deepcopy(base)
+        incomplete["completed"] = False
+        with self.assertRaises(ValueError):
+            snapshot_tool.compare_documents(incomplete, new)
+        bad_args = copy.copy(self.args)
+        bad_args.klei_dir = str(self.tmp / "missing_klei")
+        with self.assertRaises(RuntimeError):
+            snapshot_tool.build_snapshot(bad_args)
+
+    def test_steam_log_drift_is_reported_not_hidden(self) -> None:
+        base = snapshot_tool.build_snapshot(self.args)
+        (self.steam_install / "logs" / "log.txt").write_text("log-changed")
+        new = snapshot_tool.build_snapshot(self.args)
+        report = snapshot_tool.compare_documents(base, new)
+        self.assertTrue(report["strict_zero_ok"], report["failures"])
+        self.assertTrue(report["steam_drift_detected"])
+        self.assertIn("steam_install_logs_full", report["changed_sections"])
+        self.assertIn("steam_install_logs_full", report["steam_drift"])
+        strict = snapshot_tool.compare_documents(base, new, require_steam_clean=True)
+        self.assertFalse(strict["strict_zero_ok"])
+
+    def test_acf_time_and_workshop_item_checks(self) -> None:
+        base = snapshot_tool.build_snapshot(self.args)
+        self.write_acf(last_updated="1798275299")
+        new = snapshot_tool.build_snapshot(self.args)
+        report = snapshot_tool.compare_documents(base, new)
+        self.assertTrue(report["strict_zero_ok"], report["failures"])
+        self.assertTrue(any(c.get("kind") == "acf_summary_changed"
+                            for c in report["acf_checks"]))
+        self.write_acf(manifest="222")
+        bad = snapshot_tool.build_snapshot(self.args)
+        report = snapshot_tool.compare_documents(base, bad)
+        self.assertFalse(report["strict_zero_ok"])
+        self.assertTrue(any("WorkshopItemsInstalled" in f for f in report["failures"]))
+        self.write_acf(last_app="1798028999")
+        bad2 = snapshot_tool.build_snapshot(self.args)
+        report = snapshot_tool.compare_documents(base, bad2)
+        self.assertFalse(report["strict_zero_ok"])
+        self.assertTrue(any("TimeLastAppRan" in f for f in report["failures"]))
 
 
 if __name__ == "__main__":

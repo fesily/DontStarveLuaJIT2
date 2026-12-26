@@ -62,7 +62,12 @@ from live_support import (  # noqa: E402
     verify_vm_replacement,
     write_launch_plan,
 )
-from sim_pause_checks import verify_tick_pause_cycle  # noqa: E402
+from sim_pause_checks import (  # noqa: E402
+    collect_pause_diagnostics,
+    query_state,
+    set_net_server_paused,
+    verify_tick_pause_cycle,
+)
 
 MOD_FOLDER = "workshop-3444078585"
 PROBE_JOLT = SELF / "physics_jolt_probe"
@@ -250,7 +255,7 @@ def gate_launch(info: dict, *, scenario: str, game_dir: Path, evidence: Path,
 
 def overrides_for(scenario: str, probe_folders: tuple[str, ...]) -> str:
     parts: list[str] = []
-    if scenario in ("live_10_sim_pause", "api_tick_negative"):
+    if scenario in ("live_10_sim_pause", "api_tick_negative", "live_10_pause_diagnostic"):
         parts.append(f'["{MOD_FOLDER}"] = {{ enabled = true }}')
     else:
         jolt = "false" if scenario == "live_02_jolt_disabled" else "true"
@@ -289,7 +294,9 @@ def scenario_plan(
     persist_root = scenario_root / "persist"
     safe_mkdir(persist_root, evidence, "evidence", "persist root")
     cluster = f"Live{index:02d}"
-    shard_log = write_offline_cluster(persist_root, cluster, "Master", free_udp_port(11998))
+    shard_log = write_offline_cluster(
+        persist_root, cluster, "Master", free_udp_port(10998, 20)
+    )
     cluster_ini = shard_log.parent.parent / "cluster.ini"
     safe_write_text(
         cluster_ini, evidence, "evidence",
@@ -610,6 +617,8 @@ def run_scenario(
                 except OSError as exc:
                     errors.append(f"maps capture failed: {exc}")
                 if scenario == "live_10_sim_pause":
+                    diag = collect_pause_diagnostics(server, timeout=10.0)
+                    print(f"[live_10] pause api diagnostic: {diag}", flush=True)
                     errors.extend(verify_tick_pause_cycle(
                         server,
                         hold_seconds=sim_hold,
@@ -796,7 +805,7 @@ def run_live_09(
         safe_mkdir(persist_root, evidence, "evidence", "persist root")
         cluster = "Live09" + case.replace("_", "").capitalize()
         shard_log = write_offline_cluster(
-            persist_root, cluster, "Master", free_udp_port(11998)
+            persist_root, cluster, "Master", free_udp_port(10998, 20)
         )
         cluster_ini = shard_log.parent.parent / "cluster.ini"
         safe_write_text(
@@ -956,8 +965,10 @@ def run_negative_api_tick(
             # Resume so the real server can shut down cleanly after the failed check.
             if server.alive():
                 server.send_lua(
-                    'do local net=rawget(_G,"TheNet"); if net then '
-                    'pcall(function() net:SetServerPaused(false) end) end end'
+                    'do local sim=rawget(_G,"TheSim"); '
+                    'if sim and type(sim.IsDebugPaused)=="function" '
+                    'and type(sim.ToggleDebugPause)=="function" and sim:IsDebugPaused() then '
+                    'pcall(function() sim:ToggleDebugPause() end) end end'
                 )
                 time.sleep(0.5)
             exit_code = server.stop(timeout=30.0)
@@ -1000,12 +1011,138 @@ def run_negative_api_tick(
     return not (bool(api_errors) or bool(engine_errors))
 
 
+def run_pause_diagnostic(
+    *,
+    game_dir: Path,
+    source_dist: Path,
+    work_root: Path,
+    evidence: Path,
+    protected_snapshot: Path,
+    log_level: str,
+    sim_hold: float,
+    tick_window: float,
+) -> bool:
+    """Independent diagnostic for real dedicated-server pause API semantics."""
+    scenario = "live_10_pause_diagnostic"
+    print(f"[pause-diag] ===== {scenario} =====", flush=True)
+    info = scenario_plan(
+        scenario, index=12, probe_folders=("plugin_lg_probe",), game_dir=game_dir,
+        source_dist=source_dist, work_root=work_root, evidence=evidence,
+        log_level=log_level,
+    )
+    maps_path = evidence / "logs" / f"{scenario}_proc_maps.txt"
+    diag_path = evidence / "logs" / f"{scenario}.json"
+    for path in (maps_path, diag_path):
+        if os.path.lexists(path):
+            safe_unlink(path, evidence, "evidence", "stale diagnostic file")
+    errors: list[str] = []
+    report: dict = {"scenario": scenario, "samples": {}, "events": []}
+    maps_text = ""
+    exit_code = -1
+    with ExitStack() as stack:
+        stack.enter_context(stage_private_mod(game_dir, info["dist"], MOD_FOLDER))
+        stack.enter_context(stage_private_mod(game_dir, PROBE_SIMPAUSE, "plugin_lg_probe"))
+        gate_launch(info, scenario=scenario, game_dir=game_dir, evidence=evidence,
+                    protected_snapshot=protected_snapshot)
+        server = launch_server(argv=info["argv"], cwd=game_dir / "bin64",
+                               env=info["env"])
+        try:
+            ready = server.wait_for("LG_WORLD_READY", 240.0)
+            report["world_ready"] = ready
+            if ready:
+                time.sleep(2.0)
+                try:
+                    maps_text = Path(f"/proc/{server.pid}/maps").read_text(encoding="utf-8")
+                    safe_write_text(maps_path, evidence, "evidence", maps_text,
+                                    "proc maps")
+                except OSError as exc:
+                    errors.append(f"maps capture failed: {exc}")
+                report["pause_diag_before"] = collect_pause_diagnostics(server, 10.0)
+                pre_a = query_state(server, "diagpre", 10.0)
+                time.sleep(tick_window)
+                pre_b = query_state(server, "diagpre", 10.0)
+                report["samples"]["pre_a"] = pre_a
+                report["samples"]["pre_b"] = pre_b
+                if pre_a is None or pre_b is None:
+                    errors.append("diagnostic pre-pause Tick query timed out")
+                elif not pre_a["api_ok"] or not pre_b["api_ok"] or pre_a["paused"]:
+                    errors.append(f"diagnostic pre-pause state invalid: {pre_a} / {pre_b}")
+                elif pre_b["tick"] <= pre_a["tick"]:
+                    errors.append(
+                        f"diagnostic Tick did not advance before pause: "
+                        f"{pre_a['tick']} -> {pre_b['tick']}"
+                    )
+                net_ok, net_err = set_net_server_paused(server, True, 10.0)
+                report["events"].append({
+                    "kind": "TheNet:SetServerPaused(true)",
+                    "ok": net_ok, "err": net_err,
+                })
+                time.sleep(1.0)
+                report["pause_diag_after_net_pause"] = collect_pause_diagnostics(server, 10.0)
+                net_a = query_state(server, "diagnet", 10.0)
+                time.sleep(1.0)
+                net_b = query_state(server, "diagnet", 10.0)
+                report["samples"]["after_net_pause_a"] = net_a
+                report["samples"]["after_net_pause_b"] = net_b
+                if net_a and net_b and net_b["tick"] > net_a["tick"]:
+                    report["events"].append({"kind": "TheNet pause did not freeze Tick"})
+                else:
+                    report["events"].append({"kind": "TheNet pause froze Tick"})
+                net_off_ok, net_off_err = set_net_server_paused(server, False, 10.0)
+                report["events"].append({
+                    "kind": "TheNet:SetServerPaused(false)",
+                    "ok": net_off_ok, "err": net_off_err,
+                })
+                time.sleep(0.5)
+                debug_errors = verify_tick_pause_cycle(
+                    server, hold_seconds=sim_hold, tick_window=tick_window,
+                    timeout=10.0,
+                )
+                report["debug_pause_errors"] = list(debug_errors)
+                errors.extend(debug_errors)
+            else:
+                errors.append("diagnostic world never became ready")
+        finally:
+            exit_code = server.stop(timeout=30.0)
+            server.logs.poll_files()
+            text = server.logs.joined()
+            report["server_exit_code"] = exit_code
+            safe_write_text(evidence / "logs" / f"{scenario}.log", evidence,
+                            "evidence", text + "\n", "server log")
+            if info["shard_log"].is_file():
+                safe_copy_file(info["shard_log"],
+                               evidence / "logs" / f"{scenario}.server_log.txt",
+                               evidence, "evidence", "shard log")
+            if not maps_text and maps_path.is_file():
+                maps_text = maps_path.read_text(encoding="utf-8")
+    if exit_code != 0:
+        errors.append(f"diagnostic server exit code={exit_code} (expected 0)")
+    if not maps_text:
+        errors.append("diagnostic proc maps not captured")
+    report["errors"] = errors
+    report["passed"] = not errors
+    safe_write_text(diag_path, evidence, "evidence",
+                    json.dumps(report, indent=2, sort_keys=True) + "\n",
+                    "pause diagnostic report")
+    print(f"[pause-diag] report={diag_path} passed={not errors}", flush=True)
+    for event in report["events"]:
+        print(f"[pause-diag] {event}", flush=True)
+    if errors:
+        for error in errors:
+            print(f"[pause-diag] FAIL: {error}")
+        return False
+    print("[pause-diag] PASS: tick advance + debug pause stability + resume verified")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("scenarios", nargs="*", default=[])
     ap.add_argument("--negative-api-tick", action="store_true",
                     help="real negative control: a pre-paused server must fail the API Tick check "
                          "(process exits nonzero)")
+    ap.add_argument("--pause-diagnostic", action="store_true",
+                    help="independent dedicated-server pause API diagnostic (no pass claim)")
     ap.add_argument("--game-dir", type=Path, required=True,
                     help="private external-link-free game copy")
     ap.add_argument("--dist-unpacked", type=Path, required=True,
@@ -1030,6 +1167,15 @@ def main(argv: list[str] | None = None) -> int:
             tick_window=args.tick_window,
         )
         print(f"[runner] negative-api-tick control: {'unexpected PASS' if ok else 'FAIL as expected (exit 1)'}")
+        return 0 if ok else 1
+    if args.pause_diagnostic:
+        ok = run_pause_diagnostic(
+            game_dir=game_dir, source_dist=source_dist, work_root=work_root,
+            evidence=evidence, protected_snapshot=protected_snapshot,
+            log_level=args.log_level, sim_hold=args.hold_seconds,
+            tick_window=args.tick_window,
+        )
+        print(f"[runner] pause-diagnostic: {'PASS' if ok else 'FAIL'}")
         return 0 if ok else 1
     selected = args.scenarios or ALL_SCENARIOS
     unknown = [s for s in selected if s not in ALL_SCENARIOS]
