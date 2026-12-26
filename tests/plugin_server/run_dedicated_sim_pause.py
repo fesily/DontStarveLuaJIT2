@@ -58,16 +58,8 @@ def stage_toolchain(game_dir: Path, cleanup: ExitStack) -> dict[str, str]:
         raise FileNotFoundError(source / "plugins")
     expected = manifest_sha256(source)
     dest = game_dir / "mods" / TOOLCHAIN
-    dest.mkdir()
-    created = dest.stat()
-
-    def remove_staged() -> None:
-        if dest.is_symlink() or not os.path.samestat(created, dest.stat()):
-            raise RuntimeError(f"staged mod was replaced: {dest}")
-        shutil.rmtree(dest)
-
-    cleanup.callback(remove_staged)
-    shutil.copytree(source, dest, dirs_exist_ok=True)
+    cleanup.enter_context(temporary_path(dest))
+    shutil.copytree(source, dest)
     if manifest_sha256(dest) != expected:
         raise RuntimeError("staged toolchain differs from the source package")
     env = {
@@ -297,9 +289,19 @@ def main(argv: list[str]) -> int:
                     if paths != {Path(extra_env[key])}:
                         print(f"[lg] unexpected {key} load paths: {paths}", file=sys.stderr)
                         return 1
-            stable_marker.parent.mkdir(parents=True, exist_ok=True)
-            stable_marker.write_text("1", encoding="utf-8")
-            print("[lg] LG_STABLE written")
+        log = server.logs.joined()
+        if server.exit_code() != 0 or any(pattern in log.lower() for pattern in FATAL_PATTERNS):
+            print(f"[lg] abnormal shutdown: exit={server.exit_code()}", file=sys.stderr)
+            return 1
+        if "]: Shutting down" not in log:
+            print("[lg] missing engine shutdown marker", file=sys.stderr)
+            return 1
+        if sys.platform.startswith("linux") and "[native-sdk] host shutdown complete: session closed" not in log:
+            print("[lg] missing native SDK shutdown marker", file=sys.stderr)
+            return 1
+        stable_marker.parent.mkdir(parents=True, exist_ok=True)
+        stable_marker.write_text("1", encoding="utf-8")
+        print("[lg] LG_STABLE written")
 
     print(f"[lg] PASS core profile scenario={args.scenario}")
     return 0

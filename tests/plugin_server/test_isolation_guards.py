@@ -272,6 +272,14 @@ def write_plan(path: Path, plan: dict) -> Path:
 
 
 class IsolationGuardBase(unittest.TestCase):
+    def fixture_link(self, target: Path, link: Path) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows symlink privilege unavailable")
+            raise
+
     def setUp(self) -> None:
         tmp_obj = tempfile.TemporaryDirectory()
         self.addCleanup(tmp_obj.cleanup)
@@ -356,7 +364,7 @@ class GatePositiveAndBypassTest(IsolationGuardBase):
         protected_dir = self.tmp / "steam_protected_referenced"
         snapshot = make_driftable_snapshot(
             self.tmp, protected_dir, entry_devino=(st.st_dev, st.st_ino))
-        os.symlink(private_dir, protected_dir / "alias-to-private")
+        self.fixture_link(private_dir, protected_dir / "alias-to-private")
         errors, info = self.verify_snapshot(plan, snapshot)
         self.assertTrue(any("still referenced by current protected scope" in e
                             for e in errors), errors)
@@ -479,13 +487,13 @@ class GatePositiveAndBypassTest(IsolationGuardBase):
         outside = self.tmp / "outside.txt"
         outside.write_text("outside")
         link = self.sb["game"] / "bin64" / "evil-link"
-        os.symlink(outside, link)
+        self.fixture_link(outside, link)
         errors = self.verify(make_plan(self.sb))
         self.assertTrue(any("symlink forbidden" in error for error in errors), errors)
         link.unlink()
         plan = make_plan(self.sb)
         staged = Path(plan["staged_dist"])
-        os.symlink(outside, staged / "evil-link")
+        self.fixture_link(outside, staged / "evil-link")
         errors = self.verify(plan)
         self.assertTrue(any("symlink forbidden" in error for error in errors), errors)
 
@@ -545,7 +553,7 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
         )
         # Symlinked game root is rejected before any clear/delete.
         link = self.tmp / "game-link"
-        os.symlink(self.sb["game"], link)
+        self.fixture_link(self.sb["game"], link)
         bad_link = copy.copy(args)
         bad_link.game_dir = link
         with self.assertRaises(SystemExit):
@@ -576,7 +584,7 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
         canary.write_text("keep")
         unsafed = self.sb["game"] / "data" / "unsafedata"
         unsafed.rmdir()
-        os.symlink(outside, unsafed)
+        self.fixture_link(outside, unsafed)
         with self.assertRaises(isolation.IsolationError):
             isolation.safe_clear_unsafedata(self.sb["game"])
         self.assertEqual(canary.read_text(), "keep")
@@ -593,7 +601,7 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
             isolation.safe_reset_dir(self.sb["state"], self.sb["state"], "state", "root")
         target = self.sb["state"] / "tree"
         target.mkdir()
-        os.symlink(canary_dir, target / "link")
+        self.fixture_link(canary_dir, target / "link")
         with self.assertRaises(isolation.IsolationError):
             isolation.safe_reset_dir(target, self.sb["state"], "state", "symlink tree")
         self.assertEqual(canary.read_text(), "keep")
@@ -674,6 +682,9 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
             stub.parent.mkdir(parents=True)
             stub.touch()
             dest = game / "mods" / pause.TOOLCHAIN
+            dest.mkdir()
+            original = dest / "original.txt"
+            original.write_text("keep")
             with patch.object(pause, "_real_injector", return_value=injector), ExitStack() as cleanup:
                 with self.assertRaises(FileNotFoundError):
                     pause.stage_toolchain(game, cleanup)
@@ -684,9 +695,9 @@ class RunnerSafetyRefusalTest(IsolationGuardBase):
                 self.assertEqual(env["DS_LUAJIT_INJECTOR"], str(dest / injector.name))
                 self.assertEqual(env["DS_LUAJIT_PLUGIN_DIR"], str(dest / "plugins"))
                 self.assertFalse(injector.samefile(dest / injector.name))
-                with self.assertRaises(FileExistsError):
-                    pause.stage_toolchain(game, cleanup)
-            self.assertFalse(dest.exists())
+                self.assertFalse(original.exists())
+            self.assertEqual(original.read_text(), "keep")
+            self.assertFalse((dest / injector.name).exists())
             self.assertTrue(injector.exists())
 
     def test_userid_hash_and_lan_port(self) -> None:
@@ -1186,8 +1197,8 @@ class GdbGateTest(IsolationGuardBase):
         plan, outdir, init_file, _ = self.make_gdb_plan()
         sysroot = Path(plan["gdb"]["sysroot"])
         (sysroot / "proc" / "self" / "fd" / "11").unlink()
-        (sysroot / "proc" / "self" / "fd" / "11").symlink_to(
-            Path(plan["staged_dist"]) / "plugins/plugin_physics_jolt/libdj_backend.so")
+        self.fixture_link(Path(plan["staged_dist"]) / "plugins/plugin_physics_jolt/libdj_backend.so",
+                          sysroot / "proc" / "self" / "fd" / "11")
         errors = self.verify(plan)
         self.assertTrue(any("symlink" in e for e in errors), errors)
         plan, outdir, init_file, _ = self.make_gdb_plan()
