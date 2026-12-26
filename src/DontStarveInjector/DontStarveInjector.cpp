@@ -205,6 +205,10 @@ namespace {
     }
 
 #if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    // Constant-initialized and trivially destructible so it stays valid when
+    // ELF fini() runs after spdlog's static registry/sinks are destroyed.
+    constinit std::atomic_bool native_module_shutdown_started{false};
+
     ds::plugin::NativeModuleHost &native_module_host() {
         // The host owns a thread-local ModuleSession and must outlive static
         // C++ destructors: ELF fini() runs after atexit handlers in the game
@@ -216,6 +220,7 @@ namespace {
     }
  
     void shutdown_native_module_host() {
+        native_module_shutdown_started.store(true, std::memory_order_release);
         (void) native_module_host().shutdown();
     }
 #endif
@@ -548,6 +553,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
         native_options.callbacks.log = [](int level, const char *message) {
             const char *text = message ? message : "";
             std::fprintf(stderr, "[native-sdk] %s\n", text);
+            if (native_module_shutdown_started.load(std::memory_order_acquire)) return;
             if (level >= 4) spdlog::error("[native-sdk] {}", text);
             else if (level == 3) spdlog::warn("[native-sdk] {}", text);
             else spdlog::info("[native-sdk] {}", text);
