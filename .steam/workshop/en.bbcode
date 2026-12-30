@@ -20,7 +20,7 @@ After a mod update (Workshop update / new package) re-run the installer so the s
 [b]Recommended Settings[/b]
 [list]
 [*] Client render frame rate set to 120 (the game cannot be run in offline mode; on Windows the desktop refresh rate must exceed 60fps)
-[*] Server: render frame rate set to 120 and add -tick_rate 60 to the command line
+[*] Server: render frame rate set to 120 and add -tick_rate 60 to the command line (note: causes character jitter; [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3822120076]this mod[/url] reportedly fixes it)
 [/list]
 
 [b]Features[/b]
@@ -70,5 +70,14 @@ Whether the mod is encrypted or not, an incompatibility is a bug - please report
 [/list]
 
 Linux users can use the GitHub package; the Workshop only provides the Windows version (macOS builds are no longer published since 2.9.1).
+
+[b]Recommended Plugins[/b]
+Note: these plugins may conflict with other mods or with each other; resolve any issues yourself. If you want to use several together, add and test them one at a time.
+[list]
+[*] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3844633071]DST Animation Frame Interpolation[/url]
+[*] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3856217184]FrameLab Server[/url]: Faster loading, physics and creature AI for hosts and dedicated servers (Win64)
+[*] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3856217180]FrameLab Client[/url]: Fast loading, cave transfers and R3 animation batching for clients (Win64)
+[*] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3858124859]Wild Render Acceleration (野生渲染加速)[/url]
+[/list]
 
 [url=https://github.com/fesily/DontStarveLuaJIT2]github[/url]
