@@ -759,6 +759,25 @@ static BOOL WINAPI SetCurrentDirectoryW_hook(LPCWSTR path) {
     return original_SetCurrentDirectoryW(path);
 }
 
+// kernel32!ExitProcess calls kernelbase!ExitProcess through its IAT on Win10+,
+// so hooking the kernelbase body catches both CRT exit() and direct ExitProcess.
+using ExitProcessFn = void(WINAPI *)(UINT);
+ExitProcessFn original_exit_process = nullptr;
+std::atomic_bool exit_process_cleanup_started{false};
+
+static void WINAPI ExitProcess_hook(UINT exit_code) {
+    bool expected = false;
+    if (exit_process_cleanup_started.compare_exchange_strong(expected, true)) {
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        // Runs before ExitProcess acquires the loader lock. NativeModuleHost
+        // requires the startup thread, which is where the game calls exit/ExitProcess.
+        shutdown_native_module_host();
+#endif
+        ds::alloc::set_shutting_down();
+    }
+    original_exit_process(exit_code);
+}
+
 DONTSTARVEINJECTOR_API bool HookStartupEntry() {
     static std::atomic_bool startup_hook_installed = false;
     bool expected = false;
@@ -779,13 +798,15 @@ DONTSTARVEINJECTOR_API bool HookStartupEntry() {
     (void) ds::alloc::install_early(alloc_shim_options());
 
     const auto kernel32 = GetModuleHandleW(L"kernel32.dll");
-    if (!kernel32) {
+    const auto kernelbase = GetModuleHandleW(L"kernelbase.dll");
+    if (!kernel32 || !kernelbase) {
         startup_hook_installed = false;
         return false;
     }
 
     const auto set_current_directory_w = GetProcAddress(kernel32, "SetCurrentDirectoryW");
-    if (!set_current_directory_w) {
+    const auto exit_process = GetProcAddress(kernelbase, "ExitProcess");
+    if (!set_current_directory_w || !exit_process) {
         startup_hook_installed = false;
         return false;
     }
@@ -796,13 +817,18 @@ DONTSTARVEINJECTOR_API bool HookStartupEntry() {
         set_current_directory_w,
         reinterpret_cast<void *>(&SetCurrentDirectoryW_hook),
         reinterpret_cast<void **>(&original_SetCurrentDirectoryW));
+    ds::gum::replace(
+        interceptor,
+        exit_process,
+        reinterpret_cast<void *>(&ExitProcess_hook),
+        reinterpret_cast<void **>(&original_exit_process));
 
-    return original_SetCurrentDirectoryW != nullptr;
+    return original_SetCurrentDirectoryW != nullptr && original_exit_process != nullptr;
 }
 
-// Pinning (GET_MODULE_HANDLE_EX_FLAG_PIN) makes DLL_PROCESS_DETACH mean process
-// exit, so this is the one point where a late module can still call the shim:
-// release stays disabled from here on instead of touching a dying allocator.
+// Injector.dll is pinned for the CRT shim, so the loader does NOT call this
+// DLL_PROCESS_DETACH on ExitProcess; ExitProcess_hook above does the normal
+// process-exit cleanup. Keep this for explicit FreeLibrary (non-detach process exit).
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_DETACH) {
 #if defined(DS_NATIVE_SDK_HOST_ENABLED)
