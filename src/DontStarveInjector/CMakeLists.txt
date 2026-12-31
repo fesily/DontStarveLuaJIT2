@@ -49,6 +49,10 @@ set(SOURCES
         core/EnabledDstMods.cpp
 )
 
+if(DS_NATIVE_SDK_HOST_ENABLED)
+    list(APPEND SOURCES core/NativeModuleHost.cpp core/NativeElfLoader.cpp)
+endif()
+
 # Allocator shim: one portable kernel plus the platform backend (core/alloc/).
 list(APPEND SOURCES core/alloc/AllocShim.cpp)
 if (WIN32)
@@ -133,6 +137,25 @@ endif ()
 
 add_library(Injector SHARED ${SOURCES})
 target_link_libraries(Injector PRIVATE ds_puc51_dump)
+if(DS_NATIVE_SDK_HOST_ENABLED)
+    target_compile_definitions(Injector PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1
+        NATIVE_SDK_BUILDING_INJECTORHOST=1)
+    if(WIN32 AND DEFINED DS_SDK_WINDOWS_STUB_DIR)
+        target_compile_definitions(Injector PRIVATE
+            "DS_NATIVE_SDK_STUB_DIR=\"${DS_SDK_WINDOWS_STUB_DIR}\"")
+    endif()
+    target_link_libraries(Injector PRIVATE ds_native_sdk_product native_sdk_framework native_sdk_runtime)
+    if(TARGET native_sdk_elf)
+        target_link_libraries(Injector PRIVATE native_sdk_elf)
+    endif()
+    if(TARGET native_sdk_gum_imports)
+        target_link_libraries(Injector PRIVATE native_sdk_gum_imports)
+    endif()
+    if(UNIX)
+        target_link_libraries(Injector PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    add_dependencies(Injector DstSDK ds_injector_host_contract)
+endif()
 if (MSVC)
     target_compile_definitions(Injector PRIVATE SUPPORT_PROGRESS)
 endif()
@@ -414,6 +437,15 @@ function(ds_add_dynamic_plugin name)
         ${PROJECT_SOURCE_DIR}/src/SignatureProvider)
     target_compile_features(${name} PRIVATE cxx_std_23)
     target_link_libraries(${name} PRIVATE Injector)
+    if(APPLE)
+        # Native SDK imports are bound by the host ELF/Mach-O runtime; keep
+        # unresolved SDK symbols linkable on macOS until the host patches them.
+        target_link_options(${name} PRIVATE "-Wl,-undefined,dynamic_lookup")
+    endif()
+    if (TARGET ds_native_sdk_product)
+        target_link_libraries(${name} PRIVATE ds_native_sdk_product)
+        target_compile_definitions(${name} PRIVATE DS_NATIVE_SDK_HOST_ENABLED=1)
+    endif()
     # Multi-config generators (Ninja Multi-Config / VS) need per-config props;
     # bare RUNTIME_OUTPUT_DIRECTORY alone can leave stale flat plugins/plugin_*.dll.
     # plugins/<name>/plugin.so → Mod/deps is $ORIGIN/../../deps (portable, no host paths).
@@ -460,6 +492,9 @@ add_subdirectory(plugins/plugin_jit_runtime)
 
 # Always-on / cross-platform plugins. Gum only for plugins that call gum/cs.
 add_subdirectory(plugins/plugin_dummy)
+if(TARGET sdk_physics_jolt)
+    add_subdirectory(plugins/plugin_physics_jolt)
+endif()
 add_subdirectory(plugins/plugin_save_fork)
 add_subdirectory(plugins/plugin_core_vm)
 target_link_libraries(plugin_core_vm PRIVATE Frida::Gum)
@@ -567,25 +602,30 @@ if (WIN32)
         "pdmutilities.*"
     )
     set(_ds_mod_deps_post_exclude
-        ".*[/\\\\][Ss]ystem32[/\\\\].*"
-        ".*[/\\\\][Ss]ysWOW64[/\\\\].*"
-        ".*[/\\\\]Windows[/\\\\]WinSxS[/\\\\].*"
-        ".*[/\\\\]MSVC[/\\\\].*"
-        "ucrtbase.*[.]dll"
-        "vcruntime.*[.]dll"
-        "msvcp.*[.]dll"
-        "concrt.*[.]dll"
-        "msvc.*[.]dll"
-        ".*[/\\\\]Injector[.]dll"
-        ".*[/\\\\]Winmm[.]dll"
-        ".*[/\\\\]plugin_.*[.]dll"
-        ".*[/\\\\]lua51.*[.]dll"
-        ".*[/\\\\]steam_api64[.]dll"
-        ".*[/\\\\]steam_api[.]dll"
-        ".*[/\\\\]vulkan-1[.]dll"
-        ".*[/\\\\]d3d9[.]dll"
-        ".*[/\\\\]d3d11[.]dll"
-        ".*[/\\\\]dxgi[.]dll"
+        ".*[/\\\\\\\\][Ss]ystem32[/\\\\\\\\].*"
+        ".*[/\\\\\\\\][Ss]ysWOW64[/\\\\\\\\].*"
+        ".*[/\\\\\\\\]Windows[/\\\\\\\\]WinSxS[/\\\\\\\\].*"
+        ".*[/\\\\\\\\]MSVC[/\\\\\\\\].*"
+        ".*[/\\\\\\\\]ucrtbase[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]vcruntime[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]msvcp[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]concrt[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]msvc[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]Injector[.]dll$"
+        ".*[/\\\\\\\\]Winmm[.]dll$"
+        ".*[/\\\\\\\\]plugin_[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]lua51[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]sdk_[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Dd][Jj]_[Bb]ackend[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Ll]ib[Dd][Jj]_[Bb]ackend[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Jj]olt[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\][Ll]ib[Jj]olt[^/\\\\\\\\]*[.]dll$"
+        ".*[/\\\\\\\\]steam_api64[.]dll$"
+        ".*[/\\\\\\\\]steam_api[.]dll$"
+        ".*[/\\\\\\\\]vulkan-1[.]dll$"
+        ".*[/\\\\\\\\]d3d9[.]dll$"
+        ".*[/\\\\\\\\]d3d11[.]dll$"
+        ".*[/\\\\\\\\]dxgi[.]dll$"
     )
 else()
     # Use [.] / [+] not backslash escapes — install(CODE) multi-layer quoting
@@ -611,6 +651,11 @@ else()
         ".*/libInjector[.]so.*"
         ".*/plugin_.*[.]so.*"
         ".*/liblua51.*[.]so.*"
+        ".*/sdk_.*[.]so.*"
+        ".*/[Ll]ib[Dd][Jj]_[Bb]ackend.*[.]so.*"
+        ".*/dj_backend.*[.]so.*"
+        ".*/[Ll]ib[Jj]olt.*[.]so.*"
+        ".*/Jolt.*[.]so.*"
     )
 endif()
 # Embed list into install(CODE) as separate quoted items (no "\\;" join).
@@ -701,7 +746,7 @@ install(CODE "
     list(REMOVE_DUPLICATES _ds_resolved)
     foreach(_ds_dep IN LISTS _ds_resolved)
         get_filename_component(_ds_name \"\${_ds_dep}\" NAME)
-        if(_ds_name MATCHES \"^(Injector|libInjector|plugin_.*|lua51.*|Winmm)([.](dll|so|dylib)).*\")
+        if(_ds_name MATCHES \"^(Injector|libInjector|plugin_.*|lua51.*|Winmm|sdk_.*|dj_backend|libdj_backend|Jolt|libJolt)([.](dll|so|dylib)).*\")
             continue()
         endif()
         file(INSTALL \"\${_ds_dep}\" DESTINATION \"\${_ds_out}\" FOLLOW_SYMLINK_CHAIN)
@@ -737,14 +782,14 @@ file(GET_RUNTIME_DEPENDENCIES
     ".*[\\\\/][Ss]ysWOW64[\\\\/].*"
     ".*[\\\\/]Windows[\\\\/]WinSxS[\\\\/].*"
     ".*[\\\\/]MSVC[\\\\/].*"
-    "ucrtbase.*\\.dll"
-    "vcruntime.*\\.dll"
-    "msvcp.*\\.dll"
-    "concrt.*\\.dll"
-    "msvc.*\\.dll"
-    ".*[\\\\/]steam_api64\\.dll"
-    ".*[\\\\/]steam_api\\.dll"
-    ".*[\\\\/]vulkan-1\\.dll"
+    ".*[\\\\/]ucrtbase[^/\\\\]*\\.dll$"
+    ".*[\\\\/]vcruntime[^/\\\\]*\\.dll$"
+    ".*[\\\\/]msvcp[^/\\\\]*\\.dll$"
+    ".*[\\\\/]concrt[^/\\\\]*\\.dll$"
+    ".*[\\\\/]msvc[^/\\\\]*\\.dll$"
+    ".*[\\\\/]steam_api64\\.dll$"
+    ".*[\\\\/]steam_api\\.dll$"
+    ".*[\\\\/]vulkan-1\\.dll$"
     ".*[\\\\/]d3d9\\.dll"
     ".*[\\\\/]d3d11\\.dll"
     ".*[\\\\/]dxgi\\.dll"
@@ -768,14 +813,25 @@ endforeach()
 list(REMOVE_DUPLICATES _resolved)
 foreach(_dep IN LISTS _resolved)
   get_filename_component(_name "${_dep}" NAME)
-  if(_name MATCHES "^(Injector|Winmm|plugin_.*|lua51.*)\\.dll$")
+  if(_name MATCHES "^(Injector|Winmm|plugin_.*|lua51.*|sdk_.*|dj_backend|libdj_backend|Jolt|libJolt)\\.dll$")
     continue()
   endif()
   execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_dep}" "${DS_OUT}/${_name}")
 endforeach()
+if(DEFINED DS_STUB_DIR AND IS_DIRECTORY "${DS_STUB_DIR}")
+  file(GLOB _stub_dlls "${DS_STUB_DIR}/*.dll")
+  foreach(_stub IN LISTS _stub_dlls)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_stub}" "${DS_OUT}/")
+  endforeach()
+endif()
 ]=])
     # Reuse install seed target list for build-tree stage (same import graph).
     set(_ds_stage_mod_deps_depends ${_ds_mod_deps_seed_targets})
+    set(_ds_stage_stub_args "")
+    if(TARGET ds_sdk_stub_DstSDK)
+        set(_ds_stage_stub_args "-D" "DS_STUB_DIR=$<TARGET_FILE_DIR:ds_sdk_stub_DstSDK>")
+        list(APPEND _ds_stage_mod_deps_depends ds_sdk_windows_contract_artifacts)
+    endif()
     set(_ds_stage_seeds "")
     foreach(_ds_seed_tgt IN LISTS _ds_mod_deps_seed_targets)
         if (_ds_stage_seeds)
@@ -786,6 +842,7 @@ endforeach()
     endforeach()
     add_custom_target(stage_mod_deps ALL
         COMMAND ${CMAKE_COMMAND}
+            ${_ds_stage_stub_args}
             -D "DS_SEEDS=${_ds_stage_seeds}"
             -D "DS_OUT=$<TARGET_FILE_DIR:Injector>/deps"
             -D "DS_DIRS=${_ds_mod_deps_search_dirs};$<TARGET_FILE_DIR:Injector>"

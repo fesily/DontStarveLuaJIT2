@@ -23,6 +23,9 @@ PAYLOAD = {
     "deps/lua51DS.pdb": "sym",
     "plugins/plugin_dummy/plugin_dummy.dll": "p",
     "plugins/plugin_dummy/modinfo.lua": "m",
+    "plugins/plugin_core_vm/sdk_core_vm.dll": "sdk-provider",
+    "plugins/plugin_physics_jolt/dj_backend.dll": "dj-backend",
+    "plugins/plugin_physics_jolt/Jolt.dll": "jolt",
     "bin64/windows/Winmm.dll": "shell",
     "signatures_client.json": "{}",
 }
@@ -38,6 +41,16 @@ class PublishedNameTest(unittest.TestCase):
             pp.published_name(Path("plugins/plugin_dummy/plugin_dummy.dll")),
             Path("plugins/plugin_dummy/plugin_dummy.dll.pkg"),
         )
+
+    def test_colocated_provider_and_private_deps(self) -> None:
+        for rel in (
+            "plugins/plugin_core_vm/sdk_core_vm.dll",
+            "plugins/plugin_physics_jolt/dj_backend.dll",
+            "plugins/plugin_physics_jolt/Jolt.dll",
+        ):
+            self.assertEqual(
+                pp.published_name(Path(rel)), Path(rel + ".pkg"), rel
+            )
 
     def test_shell_in_bin64_keeps_its_name(self) -> None:
         self.assertEqual(
@@ -63,7 +76,7 @@ class PackTreeTest(unittest.TestCase):
     def test_packs_mapped_modules_only(self) -> None:
         _td, root = self._make_tree()
         renamed = pp.pack_tree(root)
-        self.assertEqual(len(renamed), 3)
+        self.assertEqual(len(renamed), 6)
         names = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
         self.assertEqual(
             names,
@@ -75,13 +88,23 @@ class PackTreeTest(unittest.TestCase):
                     "deps/lua51DS.dll.pkg",
                     "deps/lua51DS.pdb",
                     "modinfo.lua",
+                    "plugins/plugin_core_vm/sdk_core_vm.dll.pkg",
                     "plugins/plugin_dummy/modinfo.lua",
                     "plugins/plugin_dummy/plugin_dummy.dll.pkg",
+                    "plugins/plugin_physics_jolt/Jolt.dll.pkg",
+                    "plugins/plugin_physics_jolt/dj_backend.dll.pkg",
                     "signatures_client.json",
                 ]
             ),
         )
         self.assertEqual((root / "deps/lua51DS.dll.pkg").read_text(), "vm")
+        self.assertEqual(
+            (root / "plugins/plugin_physics_jolt/dj_backend.dll.pkg").read_text(),
+            "dj-backend",
+        )
+        self.assertEqual(
+            (root / "plugins/plugin_core_vm/sdk_core_vm.dll.pkg").read_text(), "sdk-provider"
+        )
 
     def test_idempotent(self) -> None:
         _td, root = self._make_tree()
@@ -92,7 +115,7 @@ class PackTreeTest(unittest.TestCase):
     def test_dry_run_touches_nothing(self) -> None:
         _td, root = self._make_tree()
         renamed = pp.pack_tree(root, dry_run=True)
-        self.assertEqual(len(renamed), 3)
+        self.assertEqual(len(renamed), 6)
         self.assertTrue((root / "Injector.dll").is_file())
         self.assertFalse((root / "Injector.dll.pkg").exists())
 
@@ -110,7 +133,7 @@ class PackTreeTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertIn("renamed 3 module(s)", out.stdout)
+        self.assertIn("renamed 6 module(s)", out.stdout)
         self.assertTrue((root / "Injector.dll.pkg").is_file())
 
 

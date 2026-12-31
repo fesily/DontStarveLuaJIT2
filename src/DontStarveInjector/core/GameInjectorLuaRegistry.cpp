@@ -1,4 +1,5 @@
 #include "GameInjectorLuaRegistry.hpp"
+#include "PluginRegistryTransaction.hpp"
 
 #include <cstring>
 #include <mutex>
@@ -15,27 +16,21 @@ struct Entry {
     ds_plugin_invoke_fn invoke = nullptr;
 };
 
-std::mutex g_mu;
 std::vector<Entry> g_exports;
 
 } // namespace
 
 namespace ds::plugin {
 
-bool register_game_injector_export(const char *name, const GiType *types, size_t ntypes, void *fn,
-                                  ds_plugin_invoke_fn invoke) {
+namespace detail {
+bool register_game_injector_export_locked(const char *name, const GiType *types, size_t ntypes, void *fn,
+                                          ds_plugin_invoke_fn invoke) {
     if (!name || !name[0] || !fn || !types || ntypes < 1 || ntypes > kGiMaxTypes) {
         return false;
     }
-    // LuaCFunction must be alone.
-    if (types[0] == GiType::LuaCFunction && ntypes != 1) {
-        return false;
-    }
-    std::lock_guard lock(g_mu);
+    if (types[0] == GiType::LuaCFunction && ntypes != 1) return false;
     for (const auto &e : g_exports) {
-        if (e.name == name) {
-            return false;
-        }
+        if (e.name == name) return false;
     }
     Entry ent;
     ent.name = name;
@@ -47,11 +42,8 @@ bool register_game_injector_export(const char *name, const GiType *types, size_t
     return true;
 }
 
-bool unregister_game_injector_export(const char *name) {
-    if (name == nullptr || name[0] == '\0') {
-        return false;
-    }
-    std::lock_guard lock(g_mu);
+bool unregister_game_injector_export_locked(const char *name) {
+    if (name == nullptr || name[0] == '\0') return false;
     for (auto it = g_exports.begin(); it != g_exports.end(); ++it) {
         if (it->name == name) {
             g_exports.erase(it);
@@ -61,21 +53,32 @@ bool unregister_game_injector_export(const char *name) {
     return false;
 }
 
-bool game_injector_export_exists(const char *name) {
-    if (name == nullptr || name[0] == '\0') {
-        return false;
-    }
-    std::lock_guard lock(g_mu);
-    for (const auto &e : g_exports) {
-        if (e.name == name) {
-            return true;
-        }
-    }
+bool game_injector_export_exists_locked(const char *name) {
+    if (name == nullptr || name[0] == '\0') return false;
+    for (const auto &e : g_exports)
+        if (e.name == name) return true;
     return false;
+}
+} // namespace detail
+
+bool register_game_injector_export(const char *name, const GiType *types, size_t ntypes, void *fn,
+                                  ds_plugin_invoke_fn invoke) {
+    std::lock_guard lock(plugin_registry_transaction_mutex());
+    return detail::register_game_injector_export_locked(name, types, ntypes, fn, invoke);
+}
+
+bool unregister_game_injector_export(const char *name) {
+    std::lock_guard lock(plugin_registry_transaction_mutex());
+    return detail::unregister_game_injector_export_locked(name);
+}
+
+bool game_injector_export_exists(const char *name) {
+    std::lock_guard lock(plugin_registry_transaction_mutex());
+    return detail::game_injector_export_exists_locked(name);
 }
 
 int copy_game_injector_exports(GameInjectorExport *out, int max) {
-    std::lock_guard lock(g_mu);
+    std::lock_guard lock(plugin_registry_transaction_mutex());
     const int n = static_cast<int>(g_exports.size());
     if (!out || max <= 0) {
         return n;

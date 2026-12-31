@@ -21,7 +21,13 @@ target_link_libraries(signature_checker PRIVATE nlohmann_json::nlohmann_json)
 target_include_directories(signature_checker PUBLIC ${FUNCTION_RELOCATION_INCLUDE_DIR})
 target_link_libraries(signature_checker PRIVATE function_relocation_static)
 target_link_libraries(signature_checker PRIVATE ds_signature ds_signature_provider)
-target_include_directories(signature_checker PRIVATE ${DONTSTARVEINJECTOR_ROOT}/plugins/plugin_core_vm/signature_load)
+target_include_directories(signature_checker PRIVATE
+    ${DONTSTARVEINJECTOR_ROOT}/plugins/plugin_core_vm/signature_load
+    ${PROJECT_SOURCE_DIR}/tools/Creater)
+if (TARGET ds_native_sdk_product)
+    target_link_libraries(signature_checker PRIVATE ds_native_sdk_product native_sdk_runtime)
+    add_dependencies(signature_checker DstSDK)
+endif()
 target_link_libraries(signature_checker PRIVATE spdlog::spdlog)
 
 file(TO_NATIVE_PATH "${GAME_DIR}" GAMEDIR)

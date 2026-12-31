@@ -1,0 +1,7 @@
+{
+  "id": "test.service_probe",
+  "lua": {
+    "entry": "entry.lua",
+    "requires": ["DS_LUAJIT_net_client_ping", "DS_LUAJIT_fork_save_poll"]
+  }
+}

@@ -1,0 +1,10 @@
+#pragma once
+#include "NativeService.hpp"
+#include "@public_header@"
+
+namespace native_sdk::generated::@package@ {
+    struct Contract {
+        static constexpr auto id = "@package@";
+        static constexpr auto digest = "@contract@";
+    };
+}

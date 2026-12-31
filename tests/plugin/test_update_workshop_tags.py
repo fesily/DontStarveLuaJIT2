@@ -28,6 +28,14 @@ class PublishedNameTest(unittest.TestCase):
             Path("plugins/plugin_dummy/plugin_dummy.dll.pkg"),
         )
 
+    def test_colocated_provider_and_private_deps_are_packaged(self) -> None:
+        for rel in (
+            "plugins/plugin_core_vm/sdk_core_vm.dll",
+            "plugins/plugin_physics_jolt/dj_backend.dll",
+            "plugins/plugin_physics_jolt/Jolt.dll",
+        ):
+            self.assertEqual(wu.published_name(Path(rel)), Path(rel + ".pkg"))
+
     def test_shell_copied_into_bin64_is_not_packaged(self) -> None:
         self.assertEqual(
             wu.published_name(Path("bin64/windows/Winmm.dll")), Path("bin64/windows/Winmm.dll")
@@ -47,6 +55,9 @@ class StageContentTest(unittest.TestCase):
         "deps/zlib1.dll": "z",
         "plugins/plugin_dummy/plugin_dummy.dll": "p",
         "plugins/plugin_dummy/modinfo.lua": "m",
+        "plugins/plugin_core_vm/sdk_core_vm.dll": "sdk",
+        "plugins/plugin_physics_jolt/dj_backend.dll": "dj",
+        "plugins/plugin_physics_jolt/Jolt.dll": "jolt",
         "bin64/windows/Winmm.dll": "shell",
     }
 
@@ -74,13 +85,19 @@ class StageContentTest(unittest.TestCase):
                     "deps/lua51DS.dll.pkg",
                     "deps/zlib1.dll.pkg",
                     "modinfo.lua",
+                    "plugins/plugin_core_vm/sdk_core_vm.dll.pkg",
                     "plugins/plugin_dummy/modinfo.lua",
                     "plugins/plugin_dummy/plugin_dummy.dll.pkg",
+                    "plugins/plugin_physics_jolt/Jolt.dll.pkg",
+                    "plugins/plugin_physics_jolt/dj_backend.dll.pkg",
                 ]
             ),
         )
-        self.assertEqual(files, 7)  # the .pdb is filtered
+        self.assertEqual(files, 10)  # the .pdb is filtered
         self.assertEqual((dest / "deps/lua51DS.dll.pkg").read_text(), "vm")
+        self.assertEqual(
+            (dest / "plugins/plugin_physics_jolt/dj_backend.dll.pkg").read_text(), "dj"
+        )
 
     def test_no_filter_uploads_as_is(self) -> None:
         _files, staged, _dest = self._stage(use_filter=False)
@@ -89,9 +106,53 @@ class StageContentTest(unittest.TestCase):
 
     def test_source_side_twin_is_not_uploaded_twice(self) -> None:
         files, staged, dest = self._stage(extra={"deps/lua51DS.dll.pkg": "stale"})
-        self.assertEqual(files, 7)
+        self.assertEqual(files, 10)
         self.assertIn("deps/lua51DS.dll.pkg", staged)
         self.assertEqual((dest / "deps/lua51DS.dll.pkg").read_text(), "vm")
+
+    def test_legacy_sdk_directory_is_skipped(self) -> None:
+        files, staged, _dest = self._stage(
+            extra={
+                "sdk/sdk_core_vm.dll": "legacy-provider",
+                "sdk/sdk_old.dll.pkg": "legacy-provider-pkg",
+            }
+        )
+        self.assertEqual(files, 10)
+        self.assertFalse(any(name.startswith("sdk/") for name in staged), staged)
+
+    def test_retired_sdk_and_deps_layout_is_skipped(self) -> None:
+        files, staged, _dest = self._stage(
+            extra={
+                "sdk/sdk_core_vm.dll": "legacy-provider",
+                "sdk/sdk_physics_jolt.so.pkg": "legacy-provider-pkg",
+                "deps/dj_backend.dll": "legacy-backend",
+                "deps/dj_backend.dll.pkg": "legacy-backend-pkg",
+                "deps/libdj_backend.so": "legacy-backend-so",
+                "deps/libdj_backend.so.pkg": "legacy-backend-so-pkg",
+                "deps/Jolt.dll": "legacy-jolt",
+                "deps/Jolt.dll.pkg": "legacy-jolt-pkg",
+                "deps/jolt.dll.pkg": "legacy-jolt-case",
+                "deps/libJolt.so": "legacy-jolt-so",
+                "deps/libJolt.so.pkg": "legacy-jolt-so-pkg",
+            }
+        )
+        self.assertEqual(files, 10)
+        self.assertFalse(any(name.startswith("sdk/") for name in staged), staged)
+        for retired in (
+            "deps/dj_backend.dll",
+            "deps/dj_backend.dll.pkg",
+            "deps/libdj_backend.so",
+            "deps/libdj_backend.so.pkg",
+            "deps/Jolt.dll",
+            "deps/Jolt.dll.pkg",
+            "deps/jolt.dll.pkg",
+            "deps/libJolt.so",
+            "deps/libJolt.so.pkg",
+        ):
+            self.assertNotIn(retired, staged)
+        # Co-located copies inside the plugin package are the shipped payload.
+        self.assertIn("plugins/plugin_physics_jolt/dj_backend.dll.pkg", staged)
+        self.assertIn("plugins/plugin_physics_jolt/Jolt.dll.pkg", staged)
 
     def test_already_packed_tree_is_kept_as_payload(self) -> None:
         # Release zips ship "<name>.pkg" only: those files are the payload, not leftovers,

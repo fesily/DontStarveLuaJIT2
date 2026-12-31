@@ -5,7 +5,11 @@ local ctx = ...
 local getmetatable, assert, bit = GLOBAL.getmetatable, GLOBAL.assert, GLOBAL.bit
 local set_next_info = ctx.services:get("network.rpc.set_next_info")
 
-local net_mt = getmetatable(GLOBAL.TheNet).__index
+local TheNet = GLOBAL.rawget(GLOBAL, "TheNet")
+local net_mt = getmetatable(TheNet) and getmetatable(TheNet).__index
+if not net_mt then
+    return
+end
 local default_packetPriority = 1 -- PacketPriority::HIGH_PRIORITY
 local default_reliability = 3 -- PacketReliability::RELIABLE_ORDERED
 local old_SendRPCToServer = net_mt.SendRPCToServer

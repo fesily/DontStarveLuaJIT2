@@ -2,7 +2,7 @@
 #include "game/GameLuaContextImpl.hpp"
 #include "game/GameLuaInternal.hpp"
 #include "game/LuaModDump.hpp"
-#include "core/PluginServices.hpp"
+#include "InjectorHostSupport.hpp"
 #include "io/gameio.h"
 #include "lua_ds_pucdump.h"  /* host ABI only: no lua_State, no Proto */
 #include <spdlog/spdlog.h>
@@ -165,7 +165,7 @@ struct GameLuaContextJit : GameLuaContextImpl {
         if (LuaModule != nullptr) {
             auto *slot = reinterpret_cast<void **>(
                 find_export_by_name(LuaModule, "lj_ds_puc_dump"));
-            auto *dump = ds::plugin::request_service<lua_DsPucDumpFn>("ds_lua_puc51_dump");
+            auto *dump = ds::native_host::get_service<lua_DsPucDumpFn>("ds_lua_puc51_dump");
             if (slot == nullptr) {
                 spdlog::error("lj_ds_puc_dump slot not found in the loaded VM; "
                               "mod string.dump reports bridge unavailable");

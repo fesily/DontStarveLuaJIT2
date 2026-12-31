@@ -163,6 +163,7 @@ static WinCloneApi& clone_api() {
 
 static std::atomic<HANDLE> g_save_child_handle{nullptr};
 static std::atomic<ULONGLONG> g_save_child_started_at{0};
+static std::atomic<DWORD> g_save_child_pid{0};
 
 static void close_child_handle(HANDLE handle) {
     if (handle != nullptr) {
@@ -179,14 +180,17 @@ static void reap_children() {
     const DWORD wait_result = WaitForSingleObject(expected, 0);
     if (wait_result == WAIT_OBJECT_0) {
         DWORD exit_code = STILL_ACTIVE;
+        const DWORD pid = g_save_child_pid.load();
         if (GetExitCodeProcess(expected, &exit_code) != 0) {
-            spdlog::info("[fork_save] child {} exited with status {}",
-                         static_cast<const void*>(expected),
-                         exit_code);
+            spdlog::info("[fork_save] child pid={} exited with status {}", pid, exit_code);
+        } else {
+            spdlog::warn("[fork_save] child pid={} GetExitCodeProcess failed err={}",
+                         pid, static_cast<unsigned long>(GetLastError()));
         }
         close_child_handle(expected);
         g_save_child_handle.store(nullptr);
         g_save_child_started_at.store(0);
+        g_save_child_pid.store(0);
     }
 }
 
@@ -196,11 +200,17 @@ static void wait_for_previous_save() {
         return;
     }
 
-    spdlog::info("[fork_save] waiting for previous save child {}", static_cast<const void*>(expected));
+    const DWORD pid = g_save_child_pid.load();
+    spdlog::info("[fork_save] waiting for previous save child pid={}", pid);
     WaitForSingleObject(expected, INFINITE);
+    DWORD exit_code = STILL_ACTIVE;
+    if (GetExitCodeProcess(expected, &exit_code) != 0) {
+        spdlog::info("[fork_save] child pid={} exited with status {}", pid, exit_code);
+    }
     close_child_handle(expected);
     g_save_child_handle.store(nullptr);
     g_save_child_started_at.store(0);
+    g_save_child_pid.store(0);
 }
 
 static void kill_stale_child() {
@@ -224,13 +234,14 @@ static void kill_stale_child() {
         return;
     }
 
-    spdlog::warn("[fork_save] killing stale child {} after {} ms",
-                 static_cast<const void*>(expected),
+    spdlog::warn("[fork_save] killing stale child pid={} after {} ms",
+                 g_save_child_pid.load(),
                  runtime_ms);
     api.terminate(expected, STATUS_SUCCESS);
     close_child_handle(expected);
     g_save_child_handle.store(nullptr);
     g_save_child_started_at.store(0);
+    g_save_child_pid.store(0);
 }
 
 static const char *poll_child_status() {
@@ -293,7 +304,10 @@ DONTSTARVEINJECTOR_GAME_API const char *DS_LUAJIT_fork_save() {
     }
     g_save_child_handle.store(process_info.Process);
     g_save_child_started_at.store(GetTickCount64());
-    spdlog::info("[fork_save] forked child {} for save", static_cast<const void*>(process_info.Process));
+    const DWORD child_pid = GetProcessId(process_info.Process);
+    g_save_child_pid.store(child_pid);
+    spdlog::info("[fork_save] forked child pid={} handle={} for save",
+                 child_pid, static_cast<const void*>(process_info.Process));
     return "parent";
 #else
     return "unsupported";
@@ -310,7 +324,7 @@ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_fork_save_exit() {
         return;
     }
 
-    spdlog::info("[fork_save] child save complete, exiting");
+    spdlog::info("[fork_save] child pid={} save complete, exiting", static_cast<unsigned long>(GetCurrentProcessId()));
     api.terminate(GetCurrentProcess(), STATUS_SUCCESS);
 #endif
 }

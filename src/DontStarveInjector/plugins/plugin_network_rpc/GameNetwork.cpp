@@ -1,163 +1,132 @@
-#include "core/PluginServices.hpp"
-#include "core/PluginSdkInvoke.hpp"
 #include "gum_plugin_export.hpp"
 #include "GameNetwork.hpp"
 #include "frida-gum.h"
 #include "util/frida_gum_interceptor.hpp"
 #include "config/InjectorHostConfig.hpp"
-#include "NetworkRpcSignatures.hpp"
-#include "core/SignatureResolveApi.hpp"
-#include <disasm.h>
+#include "NetworkRpcSdk.hpp"
 #include <spdlog/spdlog.h>
 #include <plf_hive.h>
 #include <slikenet/RPC4Plugin.h>
-#include <slikenet/ReplicaManager3.h>
 #include <optional>
 #include <memory_resource>
 #include <cstdlib>
+#include <atomic>
+
+static NetworkRpcSdk::INetworkRpc *network_rpc_sdk() {
+    return NetworkRpcSdk::GetNetworkRpc();
+}
+
 struct EntityNetWorkExtension {
-    static constexpr auto vtb_length = 41;
-    static constexpr auto vtb_guard = 8;
-    int64_t hooked_vtb[vtb_length + vtb_guard];
+    // Generic storage cap; the real vtable length comes from NetworkRpcSdk::VtableLength().
+    static constexpr std::size_t kMaxVtableSlots = 64;
+    int64_t hooked_vtb[kMaxVtableSlots];
     struct EntityNetWorkExtensionVal {
         char channel;
     } extension_val;
-    static constexpr auto vtb_offset = 0x20;// offset of vtb in network object
     constexpr static auto LuaUdataTypeName = "Network";
-    constexpr static auto RakNetChannelCount = 32 - 1;// 0 is reserved for default channel, so we use 1-32 for channels
+    static constexpr auto RakNetChannelCount = 32 - 1;// 0 is reserved for default channel, so we use 1-32 for channels
+    static constexpr unsigned long long kUnassignedNetworkId = ~0ull;
     static void *get_vtb(void *network) {
-#ifdef _WIN32
-        // get vtb from network obj
-        return *(void **) ((uintptr_t) network + vtb_offset);
-#elif defined(__linux__)
-        return nullptr;
-#else
-        return nullptr;
-#endif
+        auto *sdk = network_rpc_sdk();
+        return sdk ? sdk->GetComponentVtable(network) : nullptr;
     }
     static void *get_vtb_replica3(void *replica3) {
-#ifdef _WIN32
-        // get vtb from network obj
-        return *(void **) ((uintptr_t) replica3);
-#elif defined(__linux__)
-        return nullptr;
-#else
-        return nullptr;
-#endif
+        auto *sdk = network_rpc_sdk();
+        return sdk ? sdk->GetReplica3Vtable(replica3) : nullptr;
     }
     static void set_vtb(void *network, void *vtb) {
-#ifdef _WIN32
-        // set vtb to network obj
-        *(void **) ((uintptr_t) network + vtb_offset) = vtb;
-#else
-#endif
+        if (auto *sdk = network_rpc_sdk()) sdk->SetComponentVtable(network, vtb);
     }
     static void set_vtb_replica3(void *replica3, void *vtb) {
-#ifdef _WIN32
-        // set vtb to network obj
-        *(void **) ((uintptr_t) replica3) = vtb;
-#else
-#endif
+        if (auto *sdk = network_rpc_sdk()) sdk->SetReplica3Vtable(replica3, vtb);
     }
 
     static void *original_network_vtb_ptr;
 
-    static bool initialize_virtual_table(void *rip_insn_address) {
-        auto insn = function_relocation::disasm::get_insn((void *) rip_insn_address, 32);
-
-        auto vtb_ptr = (void *) function_relocation::read_operand_rip_mem(*insn, insn->detail->x86.operands[1]);
-        if (!gum_memory_is_readable(vtb_ptr, vtb_length * sizeof(int64_t))) {
-            spdlog::error("EntityNetWorkExtension: initialize_virtual_table failed, cNetworkVtb_ptr is not readable");
+    static bool initialize_virtual_table() {
+        auto *sdk = network_rpc_sdk();
+        if (!sdk) return false;
+        auto *ptr = sdk->OriginalNetworkVtable();
+        if (!ptr) {
+            spdlog::error("EntityNetWorkExtension: original vtable unavailable");
             return false;
         }
-
-        auto ptr = (int64_t *) vtb_ptr;
-        while (*ptr != 0) {
-            GumPageProtection prot;
-            gum_memory_query_protection((void *) *ptr, &prot);
-            if (prot != GUM_PAGE_RX) {
-                spdlog::error("EntityNetWorkExtension: initialize_virtual_table failed, function memory is not RX");
-                return false;
-            }
-            ptr++;
-        }
-        if ((ptr - (int64_t *) vtb_ptr) != vtb_length) {
-            spdlog::error("EntityNetWorkExtension: vtb length is not 24, got {}", ptr - (int64_t *) vtb_ptr);
+        const auto length = sdk->VtableLength();
+        if (length == 0 || length > kMaxVtableSlots) {
+            spdlog::error("EntityNetWorkExtension: invalid vtable length {}", length);
             return false;
         }
-        original_network_vtb_ptr = vtb_ptr;
+        original_network_vtb_ptr = ptr;
         return true;
     }
 
     static EntityNetWorkExtension *getExtensionFromNetworkComponent(void *network) {
-        auto network_vtb_ptr = (int64_t *) original_network_vtb_ptr;
-        if (!network_vtb_ptr) {
+        auto *sdk = network_rpc_sdk();
+        if (!sdk || !original_network_vtb_ptr) {
             return nullptr;
         }
-        auto current_vtb = (int64_t *) get_vtb(network);
-
-        // check deconstructed ptr
-        if (*network_vtb_ptr == *current_vtb) {
+        auto *current_vtb = get_vtb(network);
+        if (!current_vtb || !sdk->IsHookedVtable(current_vtb)) {
             return nullptr;
         }
         return reinterpret_cast<EntityNetWorkExtension *>(current_vtb);
     }
     static EntityNetWorkExtension *getExtensionFromReplica3(void *replica3) {
-        auto network_vtb_ptr = (int64_t *) original_network_vtb_ptr;
-        if (!network_vtb_ptr) {
+        auto *sdk = network_rpc_sdk();
+        if (!sdk || !original_network_vtb_ptr) {
             return nullptr;
         }
-        auto current_vtb = (int64_t *) get_vtb_replica3(replica3);
-        // check deconstructed ptr
-        if (*network_vtb_ptr == *current_vtb) {
+        auto *current_vtb = get_vtb_replica3(replica3);
+        if (!current_vtb || !sdk->IsHookedVtable(current_vtb)) {
             return nullptr;
         }
         return reinterpret_cast<EntityNetWorkExtension *>(current_vtb);
     }
-    //
-    /* lua code
-    function EntityNetWorkExtension.RegisterEntity(networkid, network)
-        entity.networkentityexternsion = EntityNetWorkExtension.registerEntity(network, networkid)
-    end
-    */
-    static EntityNetWorkExtensionVal *registerEntityNetworkComponent(void *networkcomponent, SLNet::NetworkID networkid) {
-        auto replica3 = (SLNet::Replica3 *) ((uint64_t) networkcomponent + vtb_offset);
+    static EntityNetWorkExtensionVal *registerEntityNetworkComponent(void *networkcomponent,
+                                                                     unsigned long long networkid) {
+        auto *sdk = network_rpc_sdk();
+        if (!sdk) return nullptr;
+        auto *replica3 = sdk->Replica3Subobject(networkcomponent);
         return registerReplica3(replica3, networkid);
     }
-    static EntityNetWorkExtensionVal *registerReplica3(SLNet::Replica3 *replica3, SLNet::NetworkID networkid = SLNet::UNASSIGNED_NETWORK_ID) {
+    static EntityNetWorkExtensionVal *registerReplica3(
+        void *replica3, unsigned long long networkid = kUnassignedNetworkId) {
+        auto *sdk = network_rpc_sdk();
         auto network_vtb_ptr = (int64_t *) original_network_vtb_ptr;
-        if (!network_vtb_ptr) {
+        if (!sdk || !network_vtb_ptr) {
             spdlog::error("EntityNetWorkExtension: registerEntity failed, vtb failed");
             return 0;
         }
-        auto current_vtb = (int64_t *) get_vtb_replica3(replica3);
-        if (*network_vtb_ptr != *current_vtb) {
+        const auto vtb_length = sdk->VtableLength();
+        if (vtb_length == 0 || vtb_length > kMaxVtableSlots) return nullptr;
+        auto *current_vtb = get_vtb_replica3(replica3);
+        if (!current_vtb || sdk->IsHookedVtable(current_vtb)) {
             return nullptr;
         }
-        if (networkid != SLNet::UNASSIGNED_NETWORK_ID) {
-            assert(replica3->GetNetworkID() == networkid);
+        const unsigned long long actual_network_id = sdk->Replica3NetworkId(replica3);
+        if (networkid != kUnassignedNetworkId) {
+            assert(actual_network_id == networkid);
         } else {
-            networkid = replica3->GetNetworkID();
+            networkid = actual_network_id;
         }
-
-        // hook network vtb
 
         auto userdata = getHive().emplace();
 
         memset(userdata->hooked_vtb, 0xCC, sizeof(userdata->hooked_vtb));
         memcpy(userdata->hooked_vtb, network_vtb_ptr, vtb_length * sizeof(int64_t));
-        // replace vtb deconstructed ptr
-
-        userdata->hooked_vtb[0] = (int64_t) +[](void *replica3, char a2) {
-            auto vtb_ptr = (void **) original_network_vtb_ptr;
-            auto userdata = EntityNetWorkExtension::getExtensionFromReplica3(replica3);
-            getHive().erase(getHive().get_iterator(userdata));
+        auto *original_dtor = sdk->DestructorVtableSlot(network_vtb_ptr);
+        if (!original_dtor) return nullptr;
+        sdk->SetDestructorVtableSlot(userdata->hooked_vtb, +[](void *replica3, char a2) {
+            auto *sdk = network_rpc_sdk();
+            auto *vtb_ptr = sdk ? sdk->OriginalNetworkVtable() : nullptr;
+            auto *userdata = EntityNetWorkExtension::getExtensionFromReplica3(replica3);
+            if (userdata) getHive().erase(getHive().get_iterator(userdata));
             set_vtb_replica3(replica3, vtb_ptr);
-            auto old_deconstructed_ptr = (void *(*) (void *, char) ) vtb_ptr[0];
-            return old_deconstructed_ptr(replica3, a2);
-        };
+            auto *old_destructor = sdk ? sdk->DestructorVtableSlot(vtb_ptr) : nullptr;
+            if (old_destructor)
+                return reinterpret_cast<void (*)(void *, char)>(old_destructor)(replica3, a2);
+        });
 
-        // hash networkid to (1, RakNetChannelCount)
         userdata->extension_val.channel = (networkid % RakNetChannelCount) + 1;
         set_vtb_replica3(replica3, userdata->hooked_vtb);
         return &(userdata->extension_val);
@@ -179,15 +148,16 @@ DONTSTARVEINJECTOR_GAME_API EntityNetWorkExtension::EntityNetWorkExtensionVal *D
         spdlog::error("EntityNetWorkExtension: registerEntity failed, network is null");
         return 0;
     }
-    auto networkComponentLuaProxy = *(int64_t ***) networkComponentLuaProxyPtr;
-    if (!networkComponentLuaProxy) {
+    auto *sdk = network_rpc_sdk();
+    if (!sdk) return 0;
+    auto *component = sdk->UnwrapNetworkComponentFromLuaProxy(networkComponentLuaProxyPtr);
+    if (!component) {
         spdlog::error("EntityNetWorkExtension: registerEntity failed, network is null");
         return 0;
     }
-    return EntityNetWorkExtension::registerEntityNetworkComponent(*(networkComponentLuaProxy + 1), networkid);
+    return EntityNetWorkExtension::registerEntityNetworkComponent(
+        component, static_cast<unsigned long long>(networkid));
 }
-
-static_assert(sizeof(SLNet::RPC4) == 392);
 
 static std::optional<PacketPriority> next_packetPriority;
 static std::optional<PacketReliability> next_reliability;
@@ -218,6 +188,19 @@ static void ResetNextRpcInfo(GumInvocationContext *context) {
     next_reliability.reset();
     next_orderingChannel.reset();
 
+    const auto old_prio = reinterpret_cast<intptr_t>(gum_invocation_context_get_nth_argument(context, 3));
+    const auto old_rel = reinterpret_cast<intptr_t>(gum_invocation_context_get_nth_argument(context, 4));
+    const auto old_ch = reinterpret_cast<intptr_t>(gum_invocation_context_get_nth_argument(context, 5));
+    if (packetPriority && reliability) {
+        static std::atomic<unsigned> s_logged{0};
+        if (s_logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+            spdlog::info("[network.rpc] override applied priority {}->{} reliability {}->{} channel {}->{}",
+                         static_cast<int>(old_prio), static_cast<int>(*packetPriority),
+                         static_cast<int>(old_rel), static_cast<int>(*reliability),
+                         static_cast<int>(old_ch & 0xff),
+                         orderingChannel ? static_cast<int>(*orderingChannel) : -1);
+        }
+    }
     if (packetPriority) {
         gum_invocation_context_replace_nth_argument(context, 3, (gpointer) (size_t) *packetPriority);
     }
@@ -233,91 +216,34 @@ static void ResetNextRpcInfo(GumInvocationContext *context) {
 static void GameWatcherEntityNetwork(GumInterceptor *interceptor) {
 }
 
-namespace SLNet {
-    struct SerializeParameters1 {
-        /// Write your output for serialization here
-        /// If nothing is written, the serialization will not occur
-        /// Write to any or all of the NUM_OUTPUT_BITSTREAM_CHANNELS channels available. Channels can hold independent data
-        SLNet::BitStream outputBitstream[1];
-
-        /// Last bitstream we sent for this replica to this system.
-        /// Read, but DO NOT MODIFY
-        SLNet::BitStream *lastSentBitstream[1];
-
-        /// Set to non-zero to transmit a timestamp with this message.
-        /// Defaults to 0
-        /// Use SLNet::GetTime() for this
-        SLNet::Time messageTimestamp;
-
-        /// Passed to RakPeerInterface::Send(). Defaults to ReplicaManager3::SetDefaultPacketPriority().
-        /// Passed to RakPeerInterface::Send(). Defaults to ReplicaManager3::SetDefaultPacketReliability().
-        /// Passed to RakPeerInterface::Send(). Defaults to ReplicaManager3::SetDefaultOrderingChannel().
-        PRO pro[1];
-
-        /// Passed to RakPeerInterface::Send().
-        SLNet::Connection_RM3 *destinationConnection;
-
-        /// For prior serializations this tick, for the same connection, how many bits have we written so far?
-        /// Use this to limit how many objects you send to update per-tick if desired
-        BitSize_t bitsWrittenSoFar;
-
-        /// When this object was last serialized to the connection
-        /// 0 means never
-        SLNet::Time whenLastSerialized;
-
-        /// Current time, in milliseconds.
-        /// curTime - whenLastSerialized is how long it has been since this object was last sent
-        SLNet::Time curTime;
-    };
-
-    /// \ingroup REPLICA_MANAGER_GROUP3
-    struct DeserializeParameters1 {
-        SLNet::BitStream serializationBitstream[1];
-        bool bitstreamWrittenTo[1];
-        SLNet::Time timeStamp;
-        SLNet::Connection_RM3 *sourceConnection;
-    };
-}// namespace SLNet
-
 NetworkRpcStart GameNetWorkHookRpc4() {
 #ifdef _WIN32
     auto interceptor = InjectorCtx::instance()->GetGumInterceptor();
-    // Definitions live in NetworkRpcSignatures.cpp; this function only installs
-    // the probes. Each entry is resolved independently so one stale literal names
-    // itself instead of short-circuiting the rest of the gates.
-    ds::sig::ResolveReport rpc4_signal{};
-    ds::sig::ResolveReport component_serialize{};
-    ds::sig::ResolveReport ordered_streams{};
-    ds::sig::ResolveReport component_ctor{};
-    const auto resolve_unique = [](const char *name, ds::sig::ResolveReport &result) {
-        if (ds::sig::host_resolve_hook(name, &result)) {
-            return true;
-        }
-        spdlog::error("[network.rpc] required signature {} has {} matches: {}",
-                      name, result.raw_hit_count, result.detail);
-        return false;
-    };
-    const bool has_rpc4 = resolve_unique("network.rpc.rpc4_signal", rpc4_signal);
-    const bool has_serialize = resolve_unique("network.rpc.component_serialize", component_serialize);
-    const bool has_ordered_streams = resolve_unique("network.rpc.ordered_streams", ordered_streams);
-    const bool has_component_ctor = resolve_unique("network.rpc.component_ctor", component_ctor);
-    if (!(has_rpc4 && has_serialize && has_ordered_streams && has_component_ctor) ||
-        !EntityNetWorkExtension::initialize_virtual_table((void *) component_ctor.target_va)) {
+    auto *sdk = network_rpc_sdk();
+    if (!sdk) return NetworkRpcStart::Failed;
+    const auto rpc4_signal = sdk->Rpc4SignalAddress();
+    const auto component_serialize = sdk->ComponentSerializeAddress();
+    const auto ordered_streams = sdk->OrderedStreamsAddress();
+    if (!rpc4_signal || !component_serialize || !ordered_streams ||
+        !EntityNetWorkExtension::initialize_virtual_table()) {
+        spdlog::error("[network.rpc] required SDK anchors unavailable");
         return NetworkRpcStart::Failed;
     }
+    spdlog::info("[network.rpc] native hooks attached rpc4_signal=0x{:x} component_serialize=0x{:x} ordered_streams=0x{:x}",
+                 static_cast<unsigned long long>(rpc4_signal),
+                 static_cast<unsigned long long>(component_serialize),
+                 static_cast<unsigned long long>(ordered_streams));
 
     auto reset_listener = gum_make_probe_listener(
         +[](GumInvocationContext *context, gpointer) { ResetNextRpcInfo(context); }, nullptr, nullptr);
     auto serialize_listener = gum_make_probe_listener(
         +[](GumInvocationContext *context, gpointer) {
-            // TODO: check this entity is player entity 
-            // rdi + 134 reliability
-            // rdi + 135 channel
-            auto sp = (SLNet::SerializeParameters1 *) context->cpu_context->rdi;
-
-            // rsi -> cNetWorkComponent
-            auto replica3 = (SLNet::Replica3 *) context->cpu_context->rsi;
-            auto extension = EntityNetWorkExtension::getExtensionFromReplica3((void*)replica3);
+            auto *sdk = network_rpc_sdk();
+            if (!sdk) return;
+            auto *sp = sdk->SerializeParametersFromContext(context->cpu_context);
+            auto *replica3 = sdk->Replica3FromSerializeContext(context->cpu_context);
+            if (!sp || !replica3) return;
+            auto *extension = EntityNetWorkExtension::getExtensionFromReplica3(replica3);
             EntityNetWorkExtension::EntityNetWorkExtensionVal *entityNetworkExtensionVal;
             if (!extension) {
                 entityNetworkExtensionVal = EntityNetWorkExtension::registerReplica3(replica3);
@@ -325,8 +251,8 @@ NetworkRpcStart GameNetWorkHookRpc4() {
                 entityNetworkExtensionVal = &extension->extension_val;
             }
             if (entityNetworkExtensionVal) {
-                assert(sp->pro->sendReceipt == 0);
-                sp->pro->orderingChannel = entityNetworkExtensionVal->channel;
+                assert(sdk->SerializeParametersSendReceipt(sp) == 0);
+                sdk->SetSerializeParametersOrderingChannel(sp, entityNetworkExtensionVal->channel);
             }
         }, nullptr, nullptr);
     // gum_interceptor_attach() takes the listener as `transfer none`: the
@@ -334,7 +260,7 @@ NetworkRpcStart GameNetWorkHookRpc4() {
     // the probe listener before the first invocation, so the first packets after
     // a client joined dispatched through freed memory (0xC0000005 inside gum).
     // Both listeners live for the process; the hooks are never uninstalled.
-    const auto reset_result = ds::gum::attach(interceptor, (void *) rpc4_signal.target_va, reset_listener);
+    const auto reset_result = ds::gum::attach(interceptor, reinterpret_cast<void *>(rpc4_signal), reset_listener);
     if (reset_result != GUM_ATTACH_OK) {
         g_object_unref(reset_listener);
         g_object_unref(serialize_listener);
@@ -342,7 +268,7 @@ NetworkRpcStart GameNetWorkHookRpc4() {
         return NetworkRpcStart::Failed;
     }
     const auto serialize_result =
-        ds::gum::attach(interceptor, (void *) component_serialize.target_va, serialize_listener);
+        ds::gum::attach(interceptor, reinterpret_cast<void *>(component_serialize), serialize_listener);
     if (serialize_result != GUM_ATTACH_OK) {
         g_object_unref(serialize_listener);
         spdlog::error("[network.rpc] entity serialization hook attachment failed ({}) after RPC4::Signal",
@@ -353,14 +279,4 @@ NetworkRpcStart GameNetWorkHookRpc4() {
 #else
     return NetworkRpcStart::Failed;
 #endif
-}
-
-bool RegisterNetworkRpcHostServices(const ds_plugin_registration_v1 &registration) {
-    // The signature and invoke trampoline both come from the C++ pointers, so the
-    // exposed services match their real ABI (USERDATA/I64, VOID + OptI32 x3). A
-    // non-lua_CFunction service cannot be exposed to Lua without that trampoline.
-    return ds::plugin::sdk::provide(registration, "network.rpc.register_entity",
-                                    &DS_LUAJIT_EntityNetWorkExtension_Register) &&
-           ds::plugin::sdk::provide(registration, "network.rpc.set_next_info",
-                                    &DS_LUAJIT_SetNextRpcInfo_C);
 }

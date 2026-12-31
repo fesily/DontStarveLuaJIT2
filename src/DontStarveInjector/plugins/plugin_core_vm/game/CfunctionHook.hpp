@@ -77,9 +77,8 @@ private:
     };
 
     // Where a plain C closure keeps its implementation pointer, or 0 when the layout was not
-    // recognized.
+    // recognized. The SDK provider owns the closure-header scan and raw field access.
     static size_t calibrate_implementation_field(LuaApis &api, lua_State *L);
-    static void write_implementation(void *object, size_t offset, lua_CFunction fn);
 
     static std::array<Slot, kSlots> slots_;
 

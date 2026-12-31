@@ -2,6 +2,7 @@
   "id": "network.sim",
   "native": {
     "entry": "plugin_network_sim",
+    "providers": ["sdk_network_sim"],
     "enabled_by": "EnableNetSim",
     "provides": [
       { "id": "DS_LUAJIT_net_sim_enable", "expose_to_lua": true },

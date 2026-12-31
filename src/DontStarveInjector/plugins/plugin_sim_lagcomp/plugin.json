@@ -2,6 +2,7 @@
   "id": "sim.lagcomp",
   "native": {
     "entry": "plugin_sim_lagcomp",
+    "providers": ["sdk_sim_lagcomp"],
     "enabled_by": "EnableLagCompensation",
     "requires": ["ds_core_vm_get_game_lua_context"],
     "provides": [

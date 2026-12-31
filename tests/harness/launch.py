@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from contextlib import suppress
 from pathlib import Path
 from threading import Thread
@@ -49,6 +50,9 @@ class DedicatedProc:
             raise RuntimeError(f"dedicated server binary not found under {game_dir}")
 
         env = os.environ.copy()
+        if sys.platform.startswith("linux"):
+            # Offline shards must not start the desktop Steam IPC worker.
+            env["HOME"] = str(persist_root.resolve())
         env.update(build_inject_env(game_dir, extra_env))
         env["force_enable_mods"] = force_mods
 

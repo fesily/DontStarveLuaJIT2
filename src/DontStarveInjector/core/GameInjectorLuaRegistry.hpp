@@ -33,6 +33,14 @@ enum class GiType : uint8_t {
 
 inline constexpr size_t kGiMaxTypes = 1 + 8; // ret + up to 8 args
 
+struct NativeModuleServicePublication {
+    const char *name = nullptr;
+    const GiType *types = nullptr;
+    size_t count = 0;
+    void *fn = nullptr;
+    ds_plugin_invoke_fn invoke = nullptr;
+};
+
 struct GameInjectorExport {
     const char *name = nullptr;
     GiType types[kGiMaxTypes]{};
@@ -52,6 +60,14 @@ bool game_injector_export_exists(const char *name);
 
 // Snapshot for core.vm (name/types point into registry storage until process exit).
 int copy_game_injector_exports(GameInjectorExport *out, int max);
+
+namespace detail {
+// Caller must hold plugin_registry_transaction_mutex().
+bool register_game_injector_export_locked(const char *name, const GiType *types, size_t ntypes, void *fn,
+                                          ds_plugin_invoke_fn invoke);
+bool unregister_game_injector_export_locked(const char *name);
+bool game_injector_export_exists_locked(const char *name);
+} // namespace detail
 
 // Helper for brace-init at call sites: register_game_injector_export(host, "x", {GiType::I32, GiType::I32, GiType::I32}, fn)
 template <size_t N>

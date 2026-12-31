@@ -13,7 +13,7 @@ sys.path.insert(0, str(TESTS_DIR))
 from harness.cluster import remove_persist_tree
 from harness.game_dir import find_client_exe, resolve_game_dir
 from harness.inject_env import stage_inject_shell
-from harness.mods import injected_mod
+from harness.mods import injected_mod, set_native_module_id
 from harness.network import ensure_steam_appid, start_client
 from harness.skip import map_exit, skip_code
 
@@ -34,6 +34,7 @@ def main(injector, core_vm, vm, fixture):
             mod = work / name
             mod.mkdir()
             shutil.copy2(fixture, mod)
+            set_native_module_id(mod / fixture.name, "probe." + name)
             (mod / "modinfo.lua").write_text(f'''
 name = "{name}"
 description = "Native startup probe"

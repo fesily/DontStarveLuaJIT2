@@ -8,6 +8,7 @@
 #include "UniqueSignature.hpp"
 #include "ProviderDesc.hpp"
 #include "signature_providers.hpp"
+#include "dst_anchor.hpp"
 
 #include <elf.h>
 #include <sys/mman.h>
@@ -207,10 +208,14 @@ int main(int argc, char **argv) {
         // Provider patterns first: the same definitions the runtime resolves.
         uintptr_t base = 0;
         for (const auto &entry : linux_entries()) {
-            const auto address = verify_pattern(game, *entry.def);
-            if (std::string_view{entry.def->name} == "core.vm.lua_module") base = address;
+            (void) verify_pattern(game, *entry.def);
         }
-        if (base == 0) throw std::runtime_error("core.vm.lua_module did not resolve");
+        std::string anchor_detail;
+        base = ds::tool::resolve_dst_lua_module(game.module,
+                                                 game.module.details.range.base_address,
+                                                 game.module.details.range.size,
+                                                 anchor_detail);
+        if (base == 0) throw std::runtime_error("core.vm.lua_module did not resolve: " + anchor_detail);
         const auto scan_range = function_relocation::signature_search_range(game.module, base);
         train.analyze();
         game.analyze();

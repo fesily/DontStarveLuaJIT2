@@ -1,29 +1,25 @@
-#include "core/PluginSdkBindings.hpp"
-#include "VbpoolSignatures.hpp"
-#include "ctx.hpp"
+#include "InjectorHostSupport.hpp"
+#include "NativeModule.hpp"
+#include "NativeModuleDescriptor.hpp"
+#include "DstSdkDigest.hpp"
+#include "InjectorHostDigest.hpp"
 
 extern "C" void DS_LUAJIT_set_vbpool_enabled(bool enable);
 
-namespace {
-int start(const ds_plugin_start_context_v1 *ctx, void *, const char **detail) {
-    if (ctx->is_client) {
-        if (!function_relocation::init_ctx()) {
-            *detail = "render.vbpool: function relocation setup failed";
-            return DS_PLUGIN_FAILED;
-        }
+DS_NATIVE_MODULE_DESCRIPTOR_2("render.vbpool", "1.0.0",
+                              "DstSDK", DST_SDK_CONTRACT_DIGEST,
+                              "InjectorHost", DS_INJECTOR_HOST_CONTRACT_DIGEST);
+
+NATIVE_MODULE_INITIALIZE {
+    if (!ds::native_host::bind_host()) return false;
+    using ds::native_host::provide;
+    if (!provide("DS_LUAJIT_set_vbpool_enabled", &DS_LUAJIT_set_vbpool_enabled)) return false;
+    if (ds::native_host::is_client()) {
         DS_LUAJIT_set_vbpool_enabled(true);
     }
-    return DS_PLUGIN_STARTED;
-}
+    return true;
 }
 
-extern "C" DS_PLUGIN_EXPORT int ds_plugin_register_v1(const ds_plugin_registration_v1 *sdk) {
-    using namespace ds::plugin::sdk;
-#if defined(DS_SIG_HAVE_RENDER_VBPOOL)
-    if (!add_signatures(*sdk, ds::render_vbpool::signature_provider())) {
-        return 0;
-    }
-#endif
-    return provide(*sdk, "DS_LUAJIT_set_vbpool_enabled", &DS_LUAJIT_set_vbpool_enabled) &&
-           sdk->set_start(sdk->context, &start, nullptr);
+NATIVE_MODULE_SHUTDOWN {
+    ds::native_host::clear_host();
 }

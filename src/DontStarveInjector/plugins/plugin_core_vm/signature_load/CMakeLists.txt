@@ -1,13 +1,12 @@
 # ds_signature — signature scan/load static library for core.vm + tools.
 # Owns: DontStarveSignature (Lua matcher/generator), SignatureJson (Lua DB),
-# CoreVmSignatures (core.vm provider definitions + read-only decoders),
-# Progress (MSVC UI).
+# Progress (MSVC UI). Fixed engine anchors/decoders now live in the Native SDK
+# base contract and CoreVmSdk provider.
 # Consumers link this STATIC lib; do not compile these TUs into other targets twice.
 
 set(DS_SIGNATURE_SOURCES
     DontStarveSignature.cpp
     SignatureJson.cpp
-    CoreVmSignatures.cpp
 )
 if (MSVC)
     list(APPEND DS_SIGNATURE_SOURCES Progress.cpp)
@@ -20,6 +19,7 @@ target_compile_features(ds_signature PUBLIC cxx_std_23)
 target_include_directories(ds_signature
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
     PRIVATE
         ${DONTSTARVEINJECTOR_ROOT}
         ${DONTSTARVEINJECTOR_UTIL_DIR}
@@ -36,8 +36,8 @@ target_link_libraries(ds_signature
     PUBLIC
         nlohmann_json::nlohmann_json
         spdlog::spdlog
-        # CoreVmSignatures.cpp builds the core.vm provider table through the
-        # shared scan/cache primitives; consumers of ds_signature get them too.
+        # DontStarveSignature/SignatureJson use the shared scan/cache primitives;
+        # consumers of ds_signature get them too.
         ds_signature_provider
         range-v3::meta range-v3::concepts range-v3::range-v3
 )

@@ -221,6 +221,100 @@ TEST_CASE("test_external_plugin_modinfo/enabled_mod_table_rejects_bad_chunks") {
 
 // --- Shared manifest contract: identity, native face, one gate, one role gate -----
 
+TEST_CASE("test_external_plugin_modinfo/native_providers_valid") {
+    {
+        PluginModinfo info;
+        PluginServiceManifest manifest;
+        std::string error;
+        REQUIRE(parse_service_manifest(
+            R"({"id":"example.p","native":{"entry":"plugin_x"}})", info, manifest, error));
+        REQUIRE(info.native.has_value());
+        CHECK(info.native->providers.empty());
+    }
+    {
+        PluginModinfo info;
+        PluginServiceManifest manifest;
+        std::string error;
+        REQUIRE(parse_service_manifest(
+            R"({"id":"example.p","native":{"entry":"plugin_x","providers":[]}})",
+            info, manifest, error));
+        REQUIRE(info.native.has_value());
+        CHECK(info.native->providers.empty());
+    }
+    {
+        PluginModinfo info;
+        PluginServiceManifest manifest;
+        std::string error;
+        REQUIRE(parse_service_manifest(
+            R"({"id":"example.p","native":{"entry":"plugin_x","providers":["sdk_core_vm"]}})",
+            info, manifest, error));
+        REQUIRE(info.native.has_value());
+        REQUIRE_EQ(info.native->providers.size(), 1);
+        CHECK_EQ(info.native->providers[0], "sdk_core_vm");
+    }
+    {
+        PluginModinfo info;
+        PluginServiceManifest manifest;
+        std::string error;
+        REQUIRE(parse_service_manifest(
+            R"({"id":"example.p","native":{"entry":"plugin_x","providers":["sdk_a","sdk_b"]}})",
+            info, manifest, error));
+        REQUIRE(info.native.has_value());
+        REQUIRE_EQ(info.native->providers.size(), 2);
+        CHECK_EQ(info.native->providers[0], "sdk_a");
+        CHECK_EQ(info.native->providers[1], "sdk_b");
+    }
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_providers_rejected") {
+    const auto reject = [](const std::string &providers, const std::string &needle) {
+        PluginModinfo info;
+        PluginServiceManifest manifest;
+        std::string error;
+        const std::string json = R"({"id":"example.bad","native":{"entry":"plugin_x","providers":)" +
+                                 providers + "}}";
+        CHECK_MESSAGE(!parse_service_manifest(json, info, manifest, error),
+                      "accepted providers: " << providers);
+        CHECK_MESSAGE(error.find(needle) != std::string::npos,
+                      "providers " << providers << " error: " << error);
+    };
+    reject(R"("sdk_x")", "must be an array");
+    reject(R"([1])", "must be strings");
+    reject(R"(["sdk_a","sdk_a"])", "duplicate");
+    reject(R"(["plugin_x"])", "must not equal native.entry");
+    reject(R"(["../x"])", "invalid provider module name");
+    reject(R"(["/abs"])", "invalid provider module name");
+    reject(R"(["a/b"])", "invalid provider module name");
+    reject(R"(["a\\b"])", "invalid provider module name");
+    reject(R"(["C:x"])", "invalid provider module name");
+    reject(R"(["sdk_x.dll"])", "invalid provider module name");
+    reject(R"(["sdk_x.so"])", "invalid provider module name");
+    reject(R"(["sdk_x.dylib"])", "invalid provider module name");
+    reject(R"(["sdk_x.pkg"])", "invalid provider module name");
+    reject(R"(["sdk_x.DLL"])", "invalid provider module name");
+    reject(R"([""])", "invalid provider module name");
+    reject(R"(["sdk_x."])", "invalid provider module name");
+    reject(R"(["."])", "invalid provider module name");
+}
+
+TEST_CASE("test_external_plugin_modinfo/native_providers_skipped_when_native_disallowed") {
+    PluginModinfo lua_only;
+    PluginServiceManifest lua_manifest;
+    std::string error;
+    REQUIRE(parse_service_manifest(
+        R"({"id":"example.lua","lua":{"entry":"main.lua"}})", lua_only, lua_manifest, error));
+    CHECK_FALSE(lua_only.native.has_value());
+
+    PluginModinfo info;
+    PluginServiceManifest manifest;
+    REQUIRE(parse_service_manifest(
+        R"({"id":"example.dual","native":{"entry":"plugin_x","providers":["../bad"]},"lua":{"entry":"main.lua"}})",
+        info, manifest, error, false));
+    CHECK_FALSE(info.native.has_value());
+    REQUIRE(manifest.lua_entry.has_value());
+    CHECK_EQ(*manifest.lua_entry, "main.lua");
+}
+
 TEST_CASE("test_external_plugin_modinfo/io2_is_reserved_for_the_host") {
     PluginModinfo info;
     PluginServiceManifest manifest;

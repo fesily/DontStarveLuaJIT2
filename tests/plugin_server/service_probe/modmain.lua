@@ -1,0 +1,1 @@
+-- Test-only modmain for the service probe plugin. The Lua face is entry.lua.

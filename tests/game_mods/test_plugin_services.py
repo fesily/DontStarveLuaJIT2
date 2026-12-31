@@ -9,6 +9,7 @@ TESTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS_DIR))
 
 from harness.executor import dedicated_executor, run_dedicated_case
+from harness.mods import set_native_module_id
 
 
 def main(injector, core_vm, vm, fixture):
@@ -100,6 +101,7 @@ print("[probe] failed provider leaked")
             native = work / folder
             native.mkdir()
             shutil.copy2(fixture, native)
+            set_native_module_id(native / fixture.name, "probe." + name)
             (native / "modinfo.lua").write_text(f'''
 name = "{folder}"
 description = "Native service test"

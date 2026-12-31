@@ -111,7 +111,17 @@ EXCLUDE_NAME_PATTERNS = ("*.pdb", "*.lib", "*.exp", "*.ilk", "*.so", "*.so.*", "
                          # dev-only copy of the LuaJIT DLL used to dodge file locks
                          # (GAME_LUA_MODULE_NAME=lua51DS_fresh.dll, docs/engine-execerror-slots.md)
                          "*_fresh.dll")
-EXCLUDE_PATH_PREFIXES = ("bin64/osx", "bin64/linux", "plugins/update_pending")
+EXCLUDE_PATH_PREFIXES = ("bin64/osx", "bin64/linux", "plugins/update_pending", "sdk")
+# Retired private-dep filenames under deps/ (old layout): never publish them.
+# Co-located copies inside plugins/<pkg>/ stay payload.
+_LEGACY_PRIVATE_DEP_STEMS = ("dj_backend", "libdj_backend", "jolt", "libjolt")
+_LEGACY_PRIVATE_DEP_SUFFIXES = (".dll", ".so", ".dylib")
+EXCLUDE_DEP_NAMES = frozenset(
+    f"{stem}{suffix}{twin}"
+    for stem in _LEGACY_PRIVATE_DEP_STEMS
+    for suffix in _LEGACY_PRIVATE_DEP_SUFFIXES
+    for twin in ("", ".pkg")
+)
 
 # Source-side leftovers of the packaged layout: never upload a materialize temp, and never
 # re-package a ".pkg" that sits next to its canonical file (that pair is a staging leftover;
@@ -230,6 +240,8 @@ def should_skip(rel: pathlib.Path, extra: tuple[str, ...] = (), root: pathlib.Pa
         return True
     posix = rel.as_posix()
     if any(posix == prefix or posix.startswith(prefix + "/") for prefix in EXCLUDE_PATH_PREFIXES):
+        return True
+    if rel.parent == pathlib.Path("deps") and rel.name.lower() in EXCLUDE_DEP_NAMES:
         return True
     for pattern in extra:
         if fnmatch.fnmatch(posix, pattern) or fnmatch.fnmatch(rel.name, pattern):

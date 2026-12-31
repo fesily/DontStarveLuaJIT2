@@ -1,11 +1,11 @@
 # HWBuffer pool (Path A M-R2).
 ds_add_dynamic_plugin(plugin_render_vbpool
     plugin_render_vbpool.cpp
-    GameRenderHook.cpp
-    VbpoolSignatures.cpp)
+    GameRenderHook.cpp)
+ds_sdk_link_contracts(plugin_render_vbpool DstSDK InjectorHost)
+
 target_link_libraries(plugin_render_vbpool PRIVATE
     spdlog::spdlog
-    ds_signature_provider
     function_relocation)
 target_compile_definitions(plugin_render_vbpool PRIVATE
     SPDLOG_COMPILED_LIB

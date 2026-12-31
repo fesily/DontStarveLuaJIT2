@@ -10,12 +10,18 @@
 #include "GiTypeTraits.hpp"
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace ds::plugin {
 
 bool register_service(std::string_view name, const GiType *types, size_t ntypes, void *fn);
+// Atomically publish all native services and optional Lua exports under one
+// transaction lock. Readers observe either the complete batch or none of it.
+bool commit_native_module_publications(const std::vector<NativeModuleServicePublication> &publications,
+                                       const std::vector<std::string> &lua_exports);
 // Registry cleanup for tests.
 bool unregister_service(std::string_view name);
 void *lookup_service(std::string_view name);

@@ -1,12 +1,11 @@
 #include "GameOpenGl.hpp"
-#include "AngleConfig.hpp"
+#include "InjectorHostSupport.hpp"
 #include "util/PathText.hpp"
 
 #ifdef _WIN32
 
 #include "DstAngleBackend.hpp"
 #include "config/InjectorHostConfig.hpp"
-#include "config/ResolvedConfig.hpp"
 #include "core/PluginPath.hpp"
 #include "util/module.hpp"
 
@@ -140,12 +139,11 @@ namespace {
     static bool IsVulkanPlatformRequested() {
         static bool result = []() {
             DstAngleBackend backend = DstAngleBackend::Auto;
-            (void) ds::config::ensure_resolved();
-            if (auto *rc = ds::config::current()) {
-                backend = from_string(ds::render_angle::angle_backend(*rc));
+            if (const char *configured = ds::native_host::get_string("AngleBackend");
+                configured && *configured) {
+                backend = from_string(configured);
                 if (backend == DstAngleBackend::Unknown) {
-                    spdlog::warn("unknown AngleBackend '{}', defaulting to auto",
-                                 ds::render_angle::angle_backend(*rc));
+                    spdlog::warn("unknown AngleBackend '{}', defaulting to auto", configured);
                     backend = DstAngleBackend::Auto;
                 }
             }
@@ -668,15 +666,12 @@ DONTSTARVEINJECTOR_GAME_API void InitGameOpenGl() {
     if (g_angle_egl_initialized) {
         return;
     }
-    if (!InjectorCtx::instance()->DontStarveInjectorIsClient) {
+    if (!ds::native_host::is_client()) {
         return;
     }
-    (void) ds::config::ensure_resolved();
-    std::string_view angle_backend = "auto";
-    const bool has_rc = ds::config::current() != nullptr;
-    if (auto *rc = ds::config::current()) {
-        angle_backend = ds::render_angle::angle_backend(*rc);
-    }
+    const char *configured = ds::native_host::get_string("AngleBackend");
+    const bool has_rc = configured && *configured;
+    const std::string_view angle_backend = has_rc ? std::string_view{configured} : std::string_view{"auto"};
     const auto backend = from_string(angle_backend);
     if (!has_rc || backend == DstAngleBackend::Auto) {
         return;

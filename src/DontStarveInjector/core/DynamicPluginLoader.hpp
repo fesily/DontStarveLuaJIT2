@@ -28,6 +28,13 @@ public:
                           std::string *skip_reason = nullptr,
                           void **published_handle = nullptr);
 
+    // Native SDK v6 modules are discovered, admitted and started by the
+    // NativeModuleHost attached to PluginHost. The loader owns no handles for
+    // them; the runtime keeps them resident for the process lifetime.
+    bool load_sdk_modules(PluginHost &host, bool is_client,
+                          const std::vector<std::filesystem::path> &files,
+                          const std::set<std::string> &roots, std::string *detail = nullptr);
+
     static std::vector<std::filesystem::path> default_search_dirs();
 
 private:

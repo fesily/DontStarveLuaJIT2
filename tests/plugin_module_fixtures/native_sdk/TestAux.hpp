@@ -1,0 +1,3 @@
+namespace TestAux {
+    int AuxValue();
+}

@@ -1,11 +1,14 @@
 #pragma once
 
+#include "ExternalPackFs.hpp"
 #include "PluginModinfo.hpp"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <set>
+#include <string>
 
 namespace ds::plugin {
 
@@ -15,6 +18,31 @@ struct PluginServiceManifest {
     std::optional<std::string> native_entry;
     std::optional<std::string> lua_entry;
 };
+
+// Declared provider module names are bare filenames (the runtime appends the
+// platform extension): one safe path component, no module/package extension and
+// never a trailing dot (Windows strips trailing dots).
+inline bool provider_module_name_is_safe(std::string_view name) {
+    if (name.empty() || !plugin_id_is_safe(name) ||
+        !external_pack_name_is_single_component(name)) {
+        return false;
+    }
+    if (name.back() == '.') {
+        return false;
+    }
+    std::string lower(name);
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    for (const std::string_view ext : {std::string_view{".dll"}, std::string_view{".so"},
+                                       std::string_view{".dylib"}, std::string_view{".pkg"}}) {
+        if (lower.size() >= ext.size() &&
+            lower.compare(lower.size() - ext.size(), ext.size(), ext) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
 
 inline bool parse_service_manifest(std::string_view bytes, PluginModinfo &info,
                                   PluginServiceManifest &manifest, std::string &error,
@@ -66,6 +94,31 @@ inline bool parse_service_manifest(std::string_view bytes, PluginModinfo &info,
                 if (row.is_object() && row.value("expose_to_lua", false)) {
                     info.native->provides_lua_services.push_back(row.at("id").get<std::string>());
                 }
+            }
+            if (native.contains("providers")) {
+                const auto &rows = native.at("providers");
+                if (!rows.is_array()) {
+                    throw std::invalid_argument{"native.providers must be an array"};
+                }
+                std::set<std::string> seen;
+                std::vector<std::string> providers;
+                for (const auto &row : rows) {
+                    if (!row.is_string()) {
+                        throw std::invalid_argument{"native.providers entries must be strings"};
+                    }
+                    auto name = row.get<std::string>();
+                    if (!provider_module_name_is_safe(name)) {
+                        throw std::invalid_argument{"invalid provider module name: " + name};
+                    }
+                    if (name == *manifest.native_entry) {
+                        throw std::invalid_argument{"provider must not equal native.entry: " + name};
+                    }
+                    if (!seen.insert(name).second) {
+                        throw std::invalid_argument{"duplicate provider module name: " + name};
+                    }
+                    providers.push_back(std::move(name));
+                }
+                info.native->providers = std::move(providers);
             }
             if (root.contains("lua") && !native.contains("enabled_by")) {
                 throw std::invalid_argument{"dual-entry package requires enabled_by"};

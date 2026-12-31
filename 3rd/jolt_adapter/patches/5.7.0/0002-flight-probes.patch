@@ -1,0 +1,59 @@
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index fc5d853..36a6112 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -3,7 +3,7 @@
+ // SPDX-License-Identifier: MIT
+ 
+ #include <Jolt/Jolt.h>
+-#include "warm_clear.hpp"
++#include "flight_probe.hpp"
+ 
+ #include <Jolt/Physics/Constraints/ContactConstraintManager.h>
+ #include <Jolt/Physics/Constraints/CalculateSolverSteps.h>
+@@ -1623,7 +1623,8 @@ void ContactConstraintManager::sWarmStartConstraint(ContactConstraintBase &ioCon
+ 	for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
+ 	{
+ 		const float history = constraint.mContactPoints[i].mNonPenetrationConstraint.GetTotalLambda();
+-		point_ratios[i] = dj_clear100(dj_contact_risk(history, original_ratio, inv_a, inv_b), original_ratio);
++		point_ratios[i] = dj_warm_start_ratio(constraint.mBody1->GetUserData(), constraint.mBody2->GetUserData(),
++			history, original_ratio, inv_a, inv_b);
+ 		inWarmStartImpulseRatio = std::min(inWarmStartImpulseRatio, point_ratios[i]);
+ 	}
+ 
+@@ -1852,6 +1853,13 @@ void ContactConstraintManager::sStoreAppliedImpulses(ContactConstraintBase &ioCo
+ 		const WorldContactPoint<Type1, Type2> &wcp = constraint.mContactPoints[i];
+ 		CachedContactPoint &ccp = cached_manifold.mContactPoints[i];
+ 		ccp.mNonPenetrationLambda = wcp.mNonPenetrationConstraint.GetTotalLambda();
++		auto n = constraint.GetWorldSpaceNormal();
++		auto p = constraint.mBody1->GetCenterOfMassTransform() * Vec3::sLoadFloat3Unsafe(ccp.mPosition1);
++		auto q = constraint.mBody2->GetCenterOfMassTransform() * Vec3::sLoadFloat3Unsafe(ccp.mPosition2);
++		dj_probe({constraint.mBody1->GetUserData(), constraint.mBody2->GetUserData(),
++			{n.GetX(), n.GetY(), n.GetZ()}, {p.GetX(), p.GetY(), p.GetZ()}, (p - q).Dot(n),
++			ccp.mNonPenetrationLambda, i == 0 ? constraint.mFrictionConstraint1.GetTotalLambda() : 0.0f,
++			i == 0 ? constraint.mFrictionConstraint2.GetTotalLambda() : 0.0f});
+ 	}
+ 
+ 	cached_manifold.mFrictionLambda[0] = constraint.mFrictionConstraint1.GetTotalLambda();
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 6cf2b07..215ea12 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: MIT
+ 
+ #include <Jolt/Jolt.h>
++#include "flight_probe.hpp"
+ 
+ #include <Jolt/Physics/PhysicsSystem.h>
+ #include <Jolt/Physics/PhysicsSettings.h>
+@@ -1630,6 +1631,9 @@ void PhysicsSystem::JobIntegrateVelocity(const PhysicsUpdateContext *ioContext,
+ 			// Clamp velocities (not for kinematic bodies)
+ 			if (body.IsDynamic())
+ 			{
++				auto raw = mp->GetLinearVelocity();
++				if (!(raw.LengthSq() < 40000))
++					dj_probe({body.GetUserData(), 0, {raw.GetX(), raw.GetY(), raw.GetZ()}});
+ 				mp->ClampLinearVelocity();
+ 				mp->ClampAngularVelocity();
+ 			}

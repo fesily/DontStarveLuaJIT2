@@ -11,6 +11,21 @@ from harness.resources import temporary_path
 
 _COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
+_NATIVE_SDK_DESCRIPTOR_MAGIC = b"NATSDK\x06\x70\x80\x01\x00"
+
+
+def set_native_module_id(path: Path, module_id: str) -> None:
+    """Rewrite the Native SDK v6 descriptor module ID in a copied fixture DLL."""
+    data = bytearray(path.read_bytes())
+    first = data.find(_NATIVE_SDK_DESCRIPTOR_MAGIC)
+    if first < 0 or data.find(_NATIVE_SDK_DESCRIPTOR_MAGIC, first + 1) >= 0:
+        raise RuntimeError(f"{path}: expected one Native SDK v6 descriptor")
+    encoded = module_id.encode("ascii")
+    if not 0 < len(encoded) <= 63:
+        raise ValueError(f"invalid native module ID: {module_id!r}")
+    data[first + 16:first + 80] = encoded.ljust(64, b"\0")
+    path.write_bytes(data)
+
 # Launch parameters a fixture mod may read. The engine's ``os`` table has no
 # ``getenv`` (engine parity), so mods cannot read the process environment; the
 # harness hands them a generated Lua table instead.

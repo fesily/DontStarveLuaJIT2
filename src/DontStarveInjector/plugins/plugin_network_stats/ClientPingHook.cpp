@@ -1,29 +1,13 @@
 // ClientPingHook.cpp — per-client RTT probe for network.stats.
 //
-// Strategy
-//   * Anchor cNetworkClientObject2::UpdateNetStats by byte signature (never by
-//     a fixed address), then derive all offsets with ClientPingDecode.
-//   * Attach one invocation listener: on_enter binds the call to a client table
-//     row by reading the client's userid (cPlayerListingData string), on_leave
-//     reads the engine's own stats ring. The ring's newest slot is exactly the
-//     RTT the engine resolved through the peer this tick (both measured
-//     platforms store the clamped query result there), so the probe is a pure
-//     read-only observer — no engine function is replaced or called.
-//   * The only value kept per client is that RTT, keyed by userid.
-//
-// Fail closed at every step: anchor miss / decode failure / attach failure =>
-// feature disabled, the export answers -1, engine behaviour untouched.
-
+// The SDK provider owns the anchor, the update-layout decoder and the userid /
+// ring readers. This business plugin owns only the Gum invocation listener,
+// the 64-slot client table and the lookup export.
 #include "ClientPingHook.hpp"
 
-#include "ClientPingDecode.hpp"
-
+#include "NetworkStatsSdk.hpp"
 #include "config/InjectorHostConfig.hpp"
 #include "util/frida_gum_interceptor.hpp"
-
-#include "NetStatsSignatures.hpp"
-#include "core/SignatureResolveApi.hpp"
-#include "ctx.hpp"
 
 #include <frida-gum.h>
 #include <spdlog/spdlog.h>
@@ -34,30 +18,25 @@
 #include <mutex>
 #include <string>
 
-#if defined(_M_X64) || defined(__x86_64__)
-
 namespace ds::net_stats {
 
 namespace {
 
-constexpr int32_t kPingClampMax = 99999; // engine clamp constant (invalid marker)
-
 struct ClientEntry {
-    char    userid[64]{};
+    char userid[64]{};
     int32_t ping_ms = -1;
-    bool    used = false;
-    bool    announced = false; // evidence line emitted for this entry
+    bool used = false;
+    bool announced = false;
 };
 
 struct State {
     bool installed = false;
     std::atomic<bool> disabled{true};
     uintptr_t anchor = 0;
-    NetStatsLayout layout{};
 };
 
 State g_state;
-std::mutex g_mu; // guards the client table + install-time meta fields
+std::mutex g_mu;
 
 ClientEntry g_entries[kClientPingMaxClients];
 std::string g_reason;
@@ -66,17 +45,13 @@ bool g_userid_failure_reported = false;
 
 ClientEntry *find_by_userid_locked(const char *userid) {
     for (auto &e : g_entries) {
-        if (e.used && std::strcmp(e.userid, userid) == 0) {
-            return &e;
-        }
+        if (e.used && std::strcmp(e.userid, userid) == 0) return &e;
     }
     return nullptr;
 }
 
 ClientEntry *upsert_locked(const char *userid) {
-    if (ClientEntry *e = find_by_userid_locked(userid)) {
-        return e;
-    }
+    if (ClientEntry *e = find_by_userid_locked(userid)) return e;
     for (auto &e : g_entries) {
         if (!e.used) {
             e = ClientEntry{};
@@ -93,99 +68,12 @@ ClientEntry *upsert_locked(const char *userid) {
     return nullptr;
 }
 
-// ---------------------------------------------------------------------------
-// userid reading: cPlayerListingData starts with the userid std::string.
-// Both STL layouts are tried; a candidate is only accepted when it passes the
-// printable + NUL-terminated validation. Without a userid there is no key to
-// publish under, so the tick is skipped.
-// ---------------------------------------------------------------------------
-bool validate_userid(const char *data, uint64_t len, char out[64]) {
-    if (len == 0 || len > 63) {
-        return false;
-    }
-    if (!gum_memory_is_readable(static_cast<gconstpointer>(data), static_cast<gsize>(len) + 1)) {
-        return false;
-    }
-    for (uint64_t i = 0; i < len; ++i) {
-        const unsigned char c = static_cast<unsigned char>(data[i]);
-        if (c < 0x20 || c > 0x7E) {
-            return false;
-        }
-    }
-    if (data[len] != '\0') {
-        return false;
-    }
-    std::memcpy(out, data, static_cast<size_t>(len));
-    out[len] = '\0';
-    return true;
-}
-
-bool try_read_msvc_string(const uint8_t *s, char out[64]) {
-    // MSVC std::string (32B): { union { char buf[16]; char* ptr; }; size_t size; size_t capacity; }
-    uint64_t size = 0;
-    uint64_t cap = 0;
-    std::memcpy(&size, s + 0x10, sizeof(size));
-    std::memcpy(&cap, s + 0x18, sizeof(cap));
-    if (cap >= 16) {
-        char *data = nullptr;
-        std::memcpy(&data, s, sizeof(data));
-        return data && validate_userid(data, size, out);
-    }
-    return validate_userid(reinterpret_cast<const char *>(s), size, out);
-}
-
-bool try_read_libcpp_string(const uint8_t *s, char out[64]) {
-    // libc++ std::string: byte0 bit0 = is_long; long: {char* data; size_t size;}
-    if ((s[0] & 1) != 0) {
-        char *data = nullptr;
-        uint64_t size = 0;
-        std::memcpy(&data, s, sizeof(data));
-        std::memcpy(&size, s + 8, sizeof(size));
-        return data && validate_userid(data, size, out);
-    }
-    const uint64_t size = static_cast<uint64_t>(s[0] >> 1);
-    return validate_userid(reinterpret_cast<const char *>(s) + 1, size, out);
-}
-
-// The userid std::string sits at the listing base (engine: c_str(this+0x1c0)).
-// The trusted self object was observed with the string object 8 bytes later, so
-// both offsets are probed with both STL layouts; every candidate must pass the
-// printable + NUL-terminated validation. The accepted shape is logged once.
-bool try_read_userid(const uint8_t *listing, char out[64]) {
-    struct Candidate {
-        uint32_t off;
-        bool msvc;
-    };
-    static const Candidate kCandidates[] = {{0, true}, {0, false}, {8, true}, {8, false}};
-    for (const auto &cand : kCandidates) {
-        const uint8_t *s = listing + cand.off;
-        if (cand.msvc ? try_read_msvc_string(s, out) : try_read_libcpp_string(s, out)) {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true)) {
-                std::fprintf(stderr, "[net.stats] userid layout: off=+%u %s\n", cand.off,
-                             cand.msvc ? "msvc" : "libcpp");
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
-// One grep-able evidence line per client (first non-negative RTT).
 void announce_locked(ClientEntry &e) {
-    if (e.ping_ms < 0 || e.announced) {
-        return;
-    }
+    if (e.ping_ms < 0 || e.announced) return;
     e.announced = true;
     std::fprintf(stderr, "[net.stats] client=%s ping=%dms\n", e.userid, e.ping_ms);
 }
 
-// ---------------------------------------------------------------------------
-// Hook callbacks (gum C-API listener; the InvocationListenerProxy helper in
-// util/ is not usable with this gum version — GUM_INVOCATION_LISTENER does not
-// exist there). The enter callback resolves the row and hands it to the leave
-// callback through the invocation data, so no object identity is re-read.
-// ---------------------------------------------------------------------------
 struct InvocationSlot {
     gpointer obj = nullptr;
     ClientEntry *entry = nullptr;
@@ -199,19 +87,17 @@ void on_enter_cb(GumInvocationContext *ctx, gpointer) {
         slot->obj = obj;
         slot->entry = nullptr;
     }
-    if (!slot || !obj || g_state.disabled.load(std::memory_order_relaxed)) {
-        return;
-    }
+    auto *sdk = NetworkStatsSdk::GetNetworkStats();
+    if (!slot || !obj || !sdk || g_state.disabled.load(std::memory_order_relaxed)) return;
 
     char userid[64] = {};
-    if (!try_read_userid(static_cast<const uint8_t *>(obj) + g_state.layout.listingOff, userid)) {
+    if (!sdk->ReadUserId(obj, userid, sizeof(userid))) {
         if (!g_userid_failure_reported) {
             g_userid_failure_reported = true;
             std::fprintf(stderr, "[net.stats] userid read failed — client skipped until readable\n");
         }
         return;
     }
-
     std::lock_guard lock(g_mu);
     slot->entry = upsert_locked(userid);
 }
@@ -219,41 +105,20 @@ void on_enter_cb(GumInvocationContext *ctx, gpointer) {
 void on_leave_cb(GumInvocationContext *ctx, gpointer) {
     auto *slot = static_cast<InvocationSlot *>(
         gum_invocation_context_get_listener_invocation_data(ctx, sizeof(InvocationSlot)));
-    if (!slot || !slot->entry || g_state.disabled.load(std::memory_order_relaxed)) {
+    auto *sdk = NetworkStatsSdk::GetNetworkStats();
+    if (!slot || !slot->entry || !slot->obj || !sdk ||
+        g_state.disabled.load(std::memory_order_relaxed))
         return;
-    }
-
-    const auto &l = g_state.layout;
-    const uint8_t *base = static_cast<const uint8_t *>(slot->obj);
-    void *ring = nullptr;
-    std::memcpy(&ring, base + l.ringPtrOff, sizeof(ring));
-    if (!ring) {
-        return;
-    }
-    const int8_t idx = *reinterpret_cast<const int8_t *>(base + l.indexOff);
-    const uint32_t idx_u =
-        (idx >= 0 && static_cast<uint32_t>(idx) < l.ringWindow) ? static_cast<uint32_t>(idx) : 0;
-
-    uint32_t raw = 0;
-    std::memcpy(&raw, static_cast<const uint8_t *>(ring) + static_cast<size_t>(idx_u) * l.ringStride,
-                sizeof(raw));
-
-    // The engine stores the clamped RTT query result in the newest slot; the
-    // clamp sentinel means "no usable sample".
+    const int rtt = sdk->ReadRttMs(slot->obj);
     std::lock_guard lock(g_mu);
-    slot->entry->ping_ms = raw >= static_cast<uint32_t>(kPingClampMax) ? -1 : static_cast<int32_t>(raw);
+    slot->entry->ping_ms = rtt;
     announce_locked(*slot->entry);
 }
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// install
-// ---------------------------------------------------------------------------
 bool install() {
-    if (g_state.installed) {
-        return !g_state.disabled.load();
-    }
+    if (g_state.installed) return !g_state.disabled.load();
     g_state.installed = true;
 
     auto set_disabled = [](std::string reason) {
@@ -264,47 +129,21 @@ bool install() {
         g_state.disabled.store(true);
     };
 
-    if (!InjectorCtx::instance()) {
-        set_disabled("injector context unavailable");
+    auto *sdk = NetworkStatsSdk::GetNetworkStats();
+    if (!sdk) {
+        set_disabled("network stats SDK unavailable");
         return false;
     }
-
-    // The anchor, its candidate literals, the combined-hit rule and the layout
-    // decode all live in NetStatsSignatures.cpp; the manager answers with either a
-    // resolved address (the verifier already ran) or a status.
-    ds::sig::ResolveReport anchor_report{};
-    if (!ds::sig::host_resolve_hook("network.stats.update_net_stats", &anchor_report) ||
-        anchor_report.target_va == 0) {
-        std::fprintf(stderr, "[net.stats] anchor miss (%s) — disabled\n", anchor_report.detail);
-        spdlog::error("[net.stats] anchor miss ({}) — disabled", anchor_report.detail);
-        if (anchor_report.status == ds::sig::ResolveStatus::NotApplicable ||
-            anchor_report.status == ds::sig::ResolveStatus::Unsupported) {
-            set_disabled("unsupported platform");
-        } else {
-            set_disabled("anchor miss");
-        }
+    const uintptr_t anchor = sdk->UpdateNetStatsAddress();
+    if (!anchor) {
+        std::fprintf(stderr, "[net.stats] anchor/decode unavailable — disabled\n");
+        spdlog::error("[net.stats] anchor/decode unavailable — disabled");
+        set_disabled("anchor or decode failed");
         return false;
     }
-    const uintptr_t anchor = anchor_report.target_va;
+    g_state.anchor = anchor;
 
-    const auto layout = decode_net_stats(anchor);
-    if (!layout) {
-        const std::string &reason = layout.error();
-        std::fprintf(stderr, "[net.stats] decode failed (%s) at 0x%llx — disabled\n", reason.c_str(),
-                     static_cast<unsigned long long>(anchor));
-        spdlog::error("[net.stats] decode failed ({}) at 0x{:x} — disabled", reason, anchor);
-        set_disabled("decode: " + reason);
-        return false;
-    }
-
-    {
-        std::lock_guard lock(g_mu);
-        g_state.layout = *layout;
-        g_state.anchor = anchor;
-        g_reason.clear();
-    }
-
-    auto *interceptor = InjectorCtx::instance()->GetGumInterceptor();
+    auto *interceptor = InjectorCtx::instance() ? InjectorCtx::instance()->GetGumInterceptor() : nullptr;
     if (!interceptor) {
         set_disabled("gum interceptor unavailable");
         return false;
@@ -318,40 +157,20 @@ bool install() {
     if (rc != GUM_ATTACH_OK) {
         std::fprintf(stderr, "[net.stats] attach failed (rc=%d) at 0x%llx — disabled\n",
                      static_cast<int>(rc), static_cast<unsigned long long>(anchor));
-        spdlog::error("[net.stats] attach failed (rc={}) at 0x{:x} — disabled", static_cast<int>(rc),
-                      anchor);
+        spdlog::error("[net.stats] attach failed (rc={}) at 0x{:x} — disabled", static_cast<int>(rc), anchor);
         set_disabled("attach failed");
         return false;
     }
-
     g_state.disabled.store(false);
-    std::fprintf(stderr, "[net.stats] anchor=0x%llx listing=+0x%x ring=+0x%x/+0x%x n=%u stride=%u\n",
-                 static_cast<unsigned long long>(anchor), layout->listingOff, layout->ringPtrOff,
-                 layout->indexOff, layout->ringWindow, layout->ringStride);
+    std::fprintf(stderr, "[net.stats] anchor=0x%llx\n", static_cast<unsigned long long>(anchor));
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Read-side API
-// ---------------------------------------------------------------------------
 int32_t client_ping_lookup(const char *userid) {
-    if (!userid || userid[0] == '\0') {
-        return -1;
-    }
+    if (!userid || userid[0] == '\0') return -1;
     std::lock_guard lock(g_mu);
     const ClientEntry *e = find_by_userid_locked(userid);
     return e ? e->ping_ms : -1;
 }
 
 } // namespace ds::net_stats
-
-#else // !x86-64: link-compatible no-op face.
-
-namespace ds::net_stats {
-
-bool install() { return false; }
-int32_t client_ping_lookup(const char *) { return -1; }
-
-} // namespace ds::net_stats
-
-#endif

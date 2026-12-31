@@ -42,6 +42,7 @@ struct PluginManifest {
     std::vector<std::string> requires_services;
     std::vector<std::string> provides_services;
     std::vector<std::string> provides_lua_services;
+    std::vector<std::string> providers;
 };
 
 } // namespace ds::plugin

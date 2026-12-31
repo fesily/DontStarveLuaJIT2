@@ -17,6 +17,9 @@
 #include "config/ConfigSchema.hpp"
 #include "config/ResolvedConfig.hpp"
 #include "core/DynamicPluginLoader.hpp"
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#  include "core/NativeModuleHost.hpp"
+#endif
 #include "core/CoreVmBootstrap.hpp"
 #include "core/LuaPucDumpService.hpp"
 #include "core/PluginServices.hpp"
@@ -200,6 +203,27 @@ namespace {
         static ds::plugin::DynamicPluginLoader loader;
         return loader;
     }
+
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    // Constant-initialized and trivially destructible so it stays valid when
+    // ELF fini() runs after spdlog's static registry/sinks are destroyed.
+    constinit std::atomic_bool native_module_shutdown_started{false};
+
+    ds::plugin::NativeModuleHost &native_module_host() {
+        // The host owns a thread-local ModuleSession and must outlive static
+        // C++ destructors: ELF fini() runs after atexit handlers in the game
+        // process, so a function-local static would be destroyed before fini()
+        // can shut the session down. Keep the process-lifetime host immortal
+        // and shut it down explicitly in fini()/DllMain.
+        static auto *host = new ds::plugin::NativeModuleHost();
+        return *host;
+    }
+ 
+    void shutdown_native_module_host() {
+        native_module_shutdown_started.store(true, std::memory_order_release);
+        (void) native_module_host().shutdown();
+    }
+#endif
 
     // DS_ALLOC_SHIM_STATS: own/foreign counters plus the allocator's own stats.
     // mi_option_show_stats is never used: it would LoadLibrary("psapi.dll") during
@@ -472,7 +496,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
             }
         });
 
-        ConfigView plugin_cfg;
+        static ConfigView plugin_cfg;
         if (auto *rc = ds::config::current()) {
             plugin_cfg = BuildConfigView(option_schema, rc->view);
         }
@@ -520,15 +544,54 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
             spdlog::error("cannot register service ds_lua_puc51_dump (PUC 5.1 mod string.dump unavailable)");
         }
 
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        auto &native_sdk_host = native_module_host();
+        NativeHostOptions native_options;
+        native_options.is_client = isClient;
+        native_options.config = &plugin_cfg;
+        native_options.module_configs = host.native_sdk_module_configs();
+        native_options.callbacks.log = [](int level, const char *message) {
+            const char *text = message ? message : "";
+            std::fprintf(stderr, "[native-sdk] %s\n", text);
+            if (native_module_shutdown_started.load(std::memory_order_acquire)) return;
+            if (level >= 4) spdlog::error("[native-sdk] {}", text);
+            else if (level == 3) spdlog::warn("[native-sdk] {}", text);
+            else spdlog::info("[native-sdk] {}", text);
+        };
+        if (auto *main_module = gum_process_get_main_module()) {
+            if (auto *range = gum_module_get_range(main_module)) {
+                native_options.game.base = reinterpret_cast<std::uint8_t *>(range->base_address);
+                native_options.game.size = static_cast<std::size_t>(range->size);
+            }
+            if (const char *game_path = gum_module_get_path(main_module); game_path && *game_path) {
+                native_options.game.path = game_path;
+            }
+        }
+        if (native_options.game.path.empty()) {
+            native_options.game.path = ds::util::path_to_native_lossy(getExePath());
+        }
+        native_sdk_host.set_default_options(std::move(native_options));
+        native_sdk_host.attach(host);
+#endif
+
         void *core_vm_handle = nullptr;
         (void)host.activate_native(isClient, [&](const PluginPackageSpec &spec, std::string &error) {
             return loader.load_module_path(host, spec, &error,
                 spec.info.plugin_id == "core.vm" ? &core_vm_handle : nullptr);
         });
 
-        const auto run_fn = host.status("core.vm") == PluginStatus::Loaded
-            ? ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle)
-            : nullptr;
+        ds::core_vm::RunSigReplaceFn run_fn = nullptr;
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        if (host.status("core.vm") == PluginStatus::Loaded && host.native_sdk_host()) {
+            run_fn = reinterpret_cast<ds::core_vm::RunSigReplaceFn>(
+                host.native_sdk_host()->module_symbol("core.vm",
+                                                      "ds_core_vm_run_signature_and_replace"));
+        }
+#else
+        if (host.status("core.vm") == PluginStatus::Loaded) {
+            run_fn = ds::core_vm::run_signature_and_replace_from_handle(core_vm_handle);
+        }
+#endif
         ds::core_vm::BootstrapArgs args{};
         args.is_client = isClient;
         args.plugin_host = &host;
@@ -644,6 +707,9 @@ __attribute__((constructor)) void init() {
 
 __attribute__((destructor)) void fini() {
     ds::alloc::set_shutting_down();
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    shutdown_native_module_host();
+#endif
     if (!gum_initialized) {
         return;
     }
@@ -693,6 +759,25 @@ static BOOL WINAPI SetCurrentDirectoryW_hook(LPCWSTR path) {
     return original_SetCurrentDirectoryW(path);
 }
 
+// kernel32!ExitProcess calls kernelbase!ExitProcess through its IAT on Win10+,
+// so hooking the kernelbase body catches both CRT exit() and direct ExitProcess.
+using ExitProcessFn = void(WINAPI *)(UINT);
+ExitProcessFn original_exit_process = nullptr;
+std::atomic_bool exit_process_cleanup_started{false};
+
+static void WINAPI ExitProcess_hook(UINT exit_code) {
+    bool expected = false;
+    if (exit_process_cleanup_started.compare_exchange_strong(expected, true)) {
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        // Runs before ExitProcess acquires the loader lock. NativeModuleHost
+        // requires the startup thread, which is where the game calls exit/ExitProcess.
+        shutdown_native_module_host();
+#endif
+        ds::alloc::set_shutting_down();
+    }
+    original_exit_process(exit_code);
+}
+
 DONTSTARVEINJECTOR_API bool HookStartupEntry() {
     static std::atomic_bool startup_hook_installed = false;
     bool expected = false;
@@ -713,13 +798,15 @@ DONTSTARVEINJECTOR_API bool HookStartupEntry() {
     (void) ds::alloc::install_early(alloc_shim_options());
 
     const auto kernel32 = GetModuleHandleW(L"kernel32.dll");
-    if (!kernel32) {
+    const auto kernelbase = GetModuleHandleW(L"kernelbase.dll");
+    if (!kernel32 || !kernelbase) {
         startup_hook_installed = false;
         return false;
     }
 
     const auto set_current_directory_w = GetProcAddress(kernel32, "SetCurrentDirectoryW");
-    if (!set_current_directory_w) {
+    const auto exit_process = GetProcAddress(kernelbase, "ExitProcess");
+    if (!set_current_directory_w || !exit_process) {
         startup_hook_installed = false;
         return false;
     }
@@ -730,15 +817,23 @@ DONTSTARVEINJECTOR_API bool HookStartupEntry() {
         set_current_directory_w,
         reinterpret_cast<void *>(&SetCurrentDirectoryW_hook),
         reinterpret_cast<void **>(&original_SetCurrentDirectoryW));
+    ds::gum::replace(
+        interceptor,
+        exit_process,
+        reinterpret_cast<void *>(&ExitProcess_hook),
+        reinterpret_cast<void **>(&original_exit_process));
 
-    return original_SetCurrentDirectoryW != nullptr;
+    return original_SetCurrentDirectoryW != nullptr && original_exit_process != nullptr;
 }
 
-// Pinning (GET_MODULE_HANDLE_EX_FLAG_PIN) makes DLL_PROCESS_DETACH mean process
-// exit, so this is the one point where a late module can still call the shim:
-// release stays disabled from here on instead of touching a dying allocator.
+// Injector.dll is pinned for the CRT shim, so the loader does NOT call this
+// DLL_PROCESS_DETACH on ExitProcess; ExitProcess_hook above does the normal
+// process-exit cleanup. Keep this for explicit FreeLibrary (non-detach process exit).
 BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_DETACH) {
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+        shutdown_native_module_host();
+#endif
         ds::alloc::set_shutting_down();
     }
     return TRUE;

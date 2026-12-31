@@ -15,7 +15,6 @@ from tempfile import mkdtemp
 from typing import Callable, Iterator
 
 from harness.cluster import (
-    client_mod_index_reset,
     remove_persist_tree,
     write_offline_cluster,
 )
@@ -31,7 +30,7 @@ TOKEN_PREFIX = "[lc_probe] TOKEN "
 FATAL_PATTERNS = ("Access violation", "EXCEPTION_ACCESS_VIOLATION", "Fatal Error", "pure virtual")
 INJECT_LOG_MARKERS = {
     "LG_CLIENT_INJECT_OK": ("[core.vm]", "signature + ReplaceLuaModule OK"),
-    "LG_CLIENT_PLUGINS_OK": ("[DynamicPluginLoader] loaded:", "plugin_core_vm"),
+    "LG_CLIENT_PLUGINS_OK": ("[native-sdk] loaded module:", "core.vm"),
 }
 
 
@@ -184,6 +183,8 @@ def start_dedicated(
         "-conf_dir", "DoNotStarveTogether", "-cluster", cluster, "-shard", "Master",
         "-backup_log_count", "3", "-backup_log_period", "0", "-sigprefix", "DST_Master",
     ]
+    if sys.platform.startswith("linux"):
+        extra_env = {"HOME": str(persist_root.resolve()), **(extra_env or {})}
     return _launch("dedicated", command, game_dir, extra_env, on_observe, subprocess.PIPE)
 
 
@@ -198,6 +199,37 @@ def ensure_steam_appid(game_dir: Path, cleanup: ExitStack | None = None) -> None
         safe_print(f"[lc] wrote {appid}")
     except OSError as exc:
         print(f"[lc] WARN: cannot write {appid}: {exc}", file=sys.stderr)
+
+
+def _validate_isolated_persist_root(persist_root: Path | None) -> Path:
+    if persist_root is None or str(persist_root).strip() == "":
+        raise ValueError("start_client requires an explicit isolated persist_root")
+    resolved = Path(persist_root).resolve(strict=False)
+    forbidden = [
+        Path.home() / "Documents" / "Klei",
+        Path.home() / ".klei",
+        Path.home() / "Library" / "Application Support" / "Klei",
+    ]
+    klei_root = os.environ.get("KLEI_ROOT", "").strip()
+    if klei_root:
+        forbidden.append(Path(klei_root))
+    case_insensitive = os.name == "nt" or sys.platform == "darwin"
+    candidate = os.path.normcase(str(resolved))
+    if case_insensitive:
+        candidate = candidate.casefold()
+    for root in forbidden:
+        resolved_forbidden = root.resolve(strict=False)
+        forbidden_text = os.path.normcase(str(resolved_forbidden))
+        if case_insensitive:
+            forbidden_text = forbidden_text.casefold()
+        prefix = forbidden_text.rstrip(os.sep) + os.sep
+        if candidate == forbidden_text or candidate.startswith(prefix):
+            raise ValueError(f"start_client refuses real user Klei persistence root: {resolved}")
+        if resolved_forbidden.exists():
+            for path in (resolved, *resolved.parents):
+                if path.exists() and os.path.samefile(path, resolved_forbidden):
+                    raise ValueError(f"start_client refuses real user Klei persistence root: {resolved}")
+    return resolved
 
 
 def _stage_fixture_params(game_dir: Path, force_mods: str, extra_env: dict | None) -> None:
@@ -221,11 +253,11 @@ def start_client(
     exe = find_client_exe(game_dir)
     if exe is None:
         raise FileNotFoundError(f"DST client binary not found under {game_dir}")
+    persist_root = _validate_isolated_persist_root(persist_root)
     ensure_steam_appid(game_dir)
     _stage_fixture_params(game_dir, force_mods, extra_env)
     command = [str(exe.resolve()), "-debug_random_data", "-offline", f"-force_enable_mods={force_mods}"]
-    if persist_root is not None:
-        command.extend(["-persistent_storage_root", str(persist_root)])
+    command.extend(["-persistent_storage_root", str(persist_root)])
     return _launch(name, command, game_dir, extra_env, on_observe, subprocess.DEVNULL,
                    configure_injector=configure_injector)
 
@@ -280,8 +312,17 @@ class ClientExecutor:
         self._cleanup.callback(server.stop, graceful_lua="c_shutdown(true)")
         return server, port
 
-    def client(self, force_mods: str, extra_env: dict) -> LogProcess:
-        client = start_client(self.game, force_mods, extra_env)
+    def client(
+        self, force_mods: str, extra_env: dict | None = None, *,
+        persist_root: Path | None = None,
+    ) -> LogProcess:
+        if persist_root is None:
+            persist_root = Path(mkdtemp(prefix="ds_client_"))
+            self._cleanup.callback(remove_persist_tree, persist_root)
+        persist_root = _validate_isolated_persist_root(persist_root)
+        client = start_client(
+            self.game, force_mods, extra_env, persist_root=persist_root,
+        )
         self._cleanup.callback(client.stop)
         return client
 
@@ -321,7 +362,7 @@ class ClientExecutor:
 
 @contextmanager
 def client_executor(game: Path, *, loopback: bool) -> Iterator[ClientExecutor | None]:
-    with ExitStack() as cleanup, client_mod_index_reset():
+    with ExitStack() as cleanup:
         if not stage_inject_shell(game, restore=cleanup):
             yield None
             return

@@ -18,9 +18,11 @@ import argparse
 import pathlib
 import sys
 
-# Loadable modules live at the mod root, under deps/ and under plugins/<stem>/. A module
-# under bin64/ (the injection shell) is copied into the game folder by install.bat and is
-# never mapped from the mod tree, so it keeps its name.
+# Loadable modules live at the mod root, under deps/ (shared runtimes/VM) and under
+# plugins/<pkg>/ (plugin entries, co-located SDK providers such as sdk_*.dll, and
+# plugin-private dependencies such as plugin_physics_jolt/{dj_backend,Jolt}.dll).
+# A module under bin64/ (the injection shell) is copied into the game folder by
+# install.bat and is never mapped from the mod tree, so it keeps its name.
 PACKAGED_SUFFIX = ".pkg"
 LOADED_MODULE_PARENTS = ("deps", "plugins")
 MODULE_SUFFIXES = (".dll",)

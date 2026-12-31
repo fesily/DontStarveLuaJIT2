@@ -44,9 +44,14 @@ EXPORTS
     cs_support
     cs_version
     cs_vsnprintf
+    g_ascii_strcasecmp
+    g_bytes_new_static
+    g_bytes_unref
+    g_compute_checksum_for_bytes
     g_error_free
     g_free
     g_object_unref
+    g_strcmp0
     gum_address_get_type
     gum_address_spec_is_satisfied_by
     gum_api_resolver_enumerate_matches
@@ -503,6 +508,11 @@ EXPORTS
     gum_kernel_try_mprotect
     gum_kernel_write
     gum_load_symbols
+    gum_macho_module_enumerate_exports
+    gum_macho_module_enumerate_sections
+    gum_macho_module_enumerate_symbols
+    gum_macho_module_new_from_blob
+    gum_macho_module_new_from_file
     gum_make_call_listener
     gum_make_probe_listener
     gum_malloc
@@ -686,6 +696,12 @@ EXPORTS
     gum_page_protection_from_windows
     gum_page_protection_to_windows
     gum_panic
+    gum_pe_module_enumerate_exports
+    gum_pe_module_enumerate_imports
+    gum_pe_module_enumerate_sections
+    gum_pe_module_get_machine
+    gum_pe_module_new_from_blob
+    gum_pe_module_new_from_file
     gum_peek_private_memory_usage
     gum_prepare_to_fork
     gum_probe_listener_get_type

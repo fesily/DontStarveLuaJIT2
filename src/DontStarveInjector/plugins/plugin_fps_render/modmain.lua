@@ -15,6 +15,12 @@ if not targetfps then
     return
 end
 if ctx.services:get("DS_LUAJIT_set_target_fps")(targetfps, 1) > 0 then
-    print("Reset fps by SetNetbookMode", targetfps)
-    TheSim:SetNetbookMode(false)
+    local sim = rawget(GLOBAL, "TheSim")
+    if sim and type(sim.SetNetbookMode) == "function" then
+        print("Reset fps by SetNetbookMode", targetfps)
+        sim:SetNetbookMode(false)
+        print("fps.render: SetNetbookMode(false) applied", targetfps)
+    else
+        print("fps.render: TheSim unavailable in this phase; target fps set without SetNetbookMode")
+    end
 end

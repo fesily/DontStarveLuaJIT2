@@ -4,7 +4,7 @@
 local ctx = ...
 local client_ping = ctx.services:get("DS_LUAJIT_net_client_ping")
 
-local net = TheNet
+local net = GLOBAL.rawget(GLOBAL, "TheNet")
 local net_mt = net and getmetatable(net) and getmetatable(net).__index
 if not net_mt then
     return

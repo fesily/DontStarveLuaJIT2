@@ -1,18 +1,14 @@
 #pragma once
-// core.vm service discovery helpers for peer plugins.
+// core.vm service discovery helpers for peer plugins, routed through the
+// typed InjectorHost extension contract (native_sdk::query<IInjectorHost>()).
 #include "GameLua.hpp"
-#include "core/PluginServices.hpp"
+#include "InjectorHostSupport.hpp"
 
 #include <atomic>
 
 namespace ds::core_vm {
 
 inline constexpr const char *kGetGameLuaContextService = "ds_core_vm_get_game_lua_context";
-
-// Schema must match plugin_core_vm registration (LightUserdata = pointer-sized return).
-inline constexpr ds::plugin::ServiceDesc<GameLuaContext &(*)()>
-    kGetGameLuaContext{kGetGameLuaContextService};
-
 using GetGameLuaContextFn = GameLuaContext &(*)();
 
 inline std::atomic<GetGameLuaContextFn> &game_lua_context_fn_cache() {
@@ -25,7 +21,7 @@ inline bool BindGameLuaContextService() {
         (void) fn;
         return true;
     }
-    auto *fn = kGetGameLuaContext.request();
+    auto *fn = ds::native_host::get_service<GetGameLuaContextFn>(kGetGameLuaContextService);
     if (!fn) {
         return false;
     }

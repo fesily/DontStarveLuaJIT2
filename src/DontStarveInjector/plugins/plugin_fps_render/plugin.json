@@ -2,6 +2,7 @@
   "id": "fps.render",
   "native": {
     "entry": "plugin_fps_render",
+    "providers": ["sdk_fps_render"],
     "enabled_by": "EnableRenderFps",
     "provides": [
       "DS_LUAJIT_get_frame_time_s",

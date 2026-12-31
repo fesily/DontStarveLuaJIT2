@@ -105,8 +105,10 @@ REM a runtime derivative that the loader re-materializes from the twin before
 REM LoadLibrary and refreshes by PE stamp. A leftover canonical file can still be
 REM a stale build (older package, interrupted copy, manual drop), so every
 REM install drops the ones that have a twin - ONLY those: a .dll without a .pkg
-REM twin is the real module in a source/build layout and must survive. bin64\ is
-REM skipped too; its shell ships as a plain .dll and is the copy source above.
+REM twin is the real module in a source/build layout and must survive. The
+REM recursive scan covers plugin entries, co-located providers (sdk_*.dll) and
+REM plugin-private deps (dj_backend.dll / Jolt.dll in plugins\plugin_*\ too).
+REM bin64\ is skipped too; its shell ships as a plain .dll and is the copy source above.
 REM Best effort: a file another process still maps only warns.
 set "pkg_mirrors_removed=0"
 set "pkg_mirrors_busy=0"
@@ -132,9 +134,9 @@ goto clean_stale_crt
 
 :clean_stale_crt
 REM A runtime dll at the mod root (Injector's DLL_LOAD_DIR), under deps\ or in a
-REM plugin directory (USER_DIRS) is found before the application directory and
-REM would map a second CRT copy next to bin64's set. bin64\ is the only place
-REM that keeps them.
+REM plugin package directory (USER_DIRS, including co-located providers/private
+REM deps) is found before the application directory and would map a second CRT
+REM copy next to bin64's set. bin64\ is the only place that keeps them.
 set "stale_crt=0"
 for %%F in ("%mod_root%\msvcp140*.dll" "%mod_root%\vcruntime140*.dll" "%mod_root%\concrt140*.dll") do (
     if exist "%%~fF" (

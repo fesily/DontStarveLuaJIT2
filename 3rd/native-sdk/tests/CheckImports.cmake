@@ -1,0 +1,6 @@
+execute_process(COMMAND "${NM}" -u "${PLUGIN}" OUTPUT_VARIABLE symbols COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "dst_sdk_v[0-9]+_[a-zA-Z0-9_]+|_ZNK?3dst[0-9]+sdk_v[0-9]+[a-zA-Z0-9_]+" imports "${symbols}")
+if(symbols MATCHES "BindingRuntime")
+    message(FATAL_ERROR "Plugin unexpectedly imports BindingRuntime")
+endif()
+execute_process(COMMAND "${HOST}" "${PLUGIN}" ${imports} COMMAND_ERROR_IS_FATAL ANY)

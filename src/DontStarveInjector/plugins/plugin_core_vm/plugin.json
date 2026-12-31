@@ -2,6 +2,7 @@
   "id": "core.vm",
   "native": {
     "entry": "plugin_core_vm",
+    "providers": ["sdk_core_vm"],
     "provides": ["ds_core_vm_get_game_lua_context", "ds_register_lua_event_listener"]
   }
 }

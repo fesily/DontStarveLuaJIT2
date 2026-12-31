@@ -2,6 +2,8 @@
 ds_add_dynamic_plugin(plugin_sim_lagcomp
     plugin_sim_lagcomp.cpp
     GameSimHook.cpp)
+ds_sdk_link_contracts(plugin_sim_lagcomp DstSDK InjectorHost SimLagCompSdk)
+
 target_link_libraries(plugin_sim_lagcomp PRIVATE
     spdlog::spdlog)
 # GameSimHook includes GameLua.hpp → frida-gum.h; Gum via Frida::Gum shared.

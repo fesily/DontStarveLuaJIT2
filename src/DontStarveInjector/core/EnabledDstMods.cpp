@@ -2,13 +2,15 @@
 
 #include "ExternalPackFs.hpp"
 #include "PluginModinfo.hpp"
-#include "SignatureResolveApi.hpp"
 #include "config/InjectorHostConfig.hpp"
 #include "config/path/ConfigPaths.hpp"
 #include "sdk/steam/Workshop.hpp"
 #include "util/GamePaths.hpp"
 #include "util/PathText.hpp"
 #include "util/PersistentString.hpp"
+#if defined(DS_NATIVE_SDK_HOST_ENABLED)
+#  include "NativeModuleHost.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -126,17 +128,12 @@ bool engine_reports_dev_build() {
 #if defined(DS_PLUGIN_HOST_STATIC)
     return false;
 #else
-#  if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
-    ds::sig::ResolveReport report{};
-    if (!ds::sig::host_resolve("core.vm.build_type", &report) || report.target_va == 0) {
-        return false;
-    }
-    using GetBuildTypeFn = const char *(*)(void *);
-    const auto getter = reinterpret_cast<GetBuildTypeFn>(report.target_va);
-    const char *engine_value = getter(nullptr);
+#  if defined(DS_NATIVE_SDK_HOST_ENABLED)
+    const char *engine_value = ds::plugin::resolve_dst_build_type_string();
     return engine_value != nullptr && std::string_view{engine_value} == "dev";
 #  else
-    // macOS has no core.vm.build_type accessor; the flag is injector-side only.
+    // Non-Linux host builds do not carry the Native SDK provider runtime yet;
+    // AppVersionDevPatch remains the injector-side source for the dev branch.
     return false;
 #  endif
 #endif
