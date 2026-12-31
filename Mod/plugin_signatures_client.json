@@ -152,9 +152,9 @@
     },
     "windows-x64": {
       "module": {
-        "digest": "f6572bd333156944",
+        "digest": "bbea8bc9c7de69dc",
         "size": 7856128,
-        "version": "768999"
+        "version": "770015"
       },
       "owners": {
         "core.vm": {
@@ -290,10 +290,10 @@
               "pattern_offset": -36,
               "platform_mask": 1,
               "raw_hit_rvas": [
-                1652068
+                1658276
               ],
               "resolve_kind": 0,
-              "target_rva": 1652032
+              "target_rva": 1658240
             }
           }
         },
