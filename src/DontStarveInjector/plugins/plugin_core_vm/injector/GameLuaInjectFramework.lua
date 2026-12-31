@@ -54,7 +54,21 @@ _M.inject_module_text("mods", function()
         local previous = batch
         local current = { owners = {} }
         batch = current
+        local stock_sort = table.sort
+        table.sort = function(t, comp)
+            stock_sort(t, comp)
+            if t == self.mods and installer_name ~= nil then
+                for i, mod in ipairs(t) do
+                    if mod.modname == installer_name then
+                        table.remove(t, i)
+                        table.insert(t, 1, mod)
+                        break
+                    end
+                end
+            end
+        end
         local loaded, problem = pcall(load_mods, self, ...)
+        table.sort = stock_sort
         batch = previous
         for _, owner in ipairs(current.owners) do
             rawset(owner, "__ds_installer", nil)

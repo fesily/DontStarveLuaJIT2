@@ -426,6 +426,12 @@ ds_add_standalone_lua_test(offline_plugins crash_recovery lua
     tests/plugin/crash_recovery_spec.lua)
 ds_add_standalone_lua_test(offline_plugins plugin_package_load lua
     tests/plugin/package_load_spec.lua)
+ds_add_standalone_lua_test(offline_plugins installer_loadmods_order_puc51 lua
+    tests/plugin/loadmods_order_spec.lua)
+if (TARGET ${LUAJIT_HOST_EXECUTABLE_TARGET})
+    ds_add_standalone_lua_test(offline_plugins installer_loadmods_order ${LUAJIT_HOST_EXECUTABLE_TARGET}
+        tests/plugin/loadmods_order_spec.lua)
+endif ()
 ds_add_standalone_lua_test(offline_plugins plugin_option_bake lua
     tests/plugin/bake_plugin_options_spec.lua)
 set_property(TEST plugin_option_bake PROPERTY ENVIRONMENT "BAKE_PLUGIN_OPTIONS_AS_MODULE=1")
