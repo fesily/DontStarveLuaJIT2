@@ -335,7 +335,7 @@ if (NOT WIN32)
     set_target_properties(InjectorStub PROPERTIES NO_SONAME TRUE)
     if (UNIX AND NOT APPLE)
         # Game PRELOAD path is bin64/lib64; package mirror under bin64/<plat>/lib64
-        install(TARGETS InjectorStub LIBRARY DESTINATION "${DS_INSTALL_SHELL_DIR}/lib64" COMPONENT injector_shell)
+        install(TARGETS InjectorStub LIBRARY DESTINATION "${DS_INSTALL_SHELL_DIR}/${DS_PLATFORM_LIBDIR}" COMPONENT injector_shell)
     else()
         # macOS: do not install stub next to real libInjector.dylib at package root.
         install(TARGETS InjectorStub LIBRARY DESTINATION "${DS_INSTALL_SHELL_DIR}/shell" COMPONENT injector_shell)
@@ -413,6 +413,9 @@ function(ds_add_dynamic_plugin name)
         ${DONTSTARVEINJECTOR_UTIL_DIR}
         ${PROJECT_SOURCE_DIR}/src/SignatureProvider)
     target_compile_features(${name} PRIVATE cxx_std_23)
+    if (DISABLE_TRACY_FUTURE)
+        target_compile_definitions(${name} PRIVATE DISABLE_TRACY_FUTURE)
+    endif()
     target_link_libraries(${name} PRIVATE Injector)
     # Multi-config generators (Ninja Multi-Config / VS) need per-config props;
     # bare RUNTIME_OUTPUT_DIRECTORY alone can leave stale flat plugins/plugin_*.dll.
@@ -474,12 +477,17 @@ if (TARGET Frida::Gum AND FRIDA_GUM_RUNTIME AND EXISTS "${FRIDA_GUM_RUNTIME}")
 endif()
 
 if (_ds_gum_stage_ok)
-    add_subdirectory(plugins/plugin_debug_profiler)
-    set(_ds_gum_plugins plugin_debug_profiler)
-    if ((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
-        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-        add_subdirectory(plugins/plugin_network_stats)
-        list(APPEND _ds_gum_plugins plugin_network_stats)
+    set(_ds_gum_plugins )
+    # debug.profiler and network.stats carry x64-only frame-hook / TLS shapes;
+    # keep them out of 32-bit builds instead of shipping dead providers.
+    if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+        add_subdirectory(plugins/plugin_debug_profiler)
+        list(APPEND _ds_gum_plugins plugin_debug_profiler)
+        if ((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+            CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+            add_subdirectory(plugins/plugin_network_stats)
+            list(APPEND _ds_gum_plugins plugin_network_stats)
+        endif()
     endif()
     # Windows-only packages: their whole implementation (and therefore every export the
     # module registers) lives inside `#ifdef _WIN32`, so off Windows the module would

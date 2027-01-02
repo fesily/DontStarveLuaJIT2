@@ -34,6 +34,9 @@ namespace function_relocation {
             for (uint8_t i = 0; i < x86.op_count; ++i) {
                 const auto &op = x86.operands[i];
                 reloc |= op.type == X86_OP_MEM && reg_is_ip(op.mem.base);
+#if defined(__i386__) || defined(_M_IX86)
+                reloc |= op.type == X86_OP_MEM && op.mem.base == X86_REG_EBX;
+#endif
                 // No module context here: conservatively end at register immediates.
                 reloc |= (insn.id == X86_INS_MOV || insn.id == X86_INS_MOVABS) && op.type == X86_OP_IMM;
             }

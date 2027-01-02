@@ -20,7 +20,11 @@ namespace function_relocation {
         }
         cs_arch_register_x86();
         static_assert(sizeof(csh) == sizeof(uintptr_t));
+        #if defined(__i386__) || defined(_M_IX86)
+        auto ec = cs_open(CS_ARCH_X86, CS_MODE_32, &ctx.hcs);
+#else
         auto ec = cs_open(CS_ARCH_X86, CS_MODE_64, &ctx.hcs);
+#endif
         if (ec != CS_ERR_OK)
             return false;
         cs_option(ctx.hcs, CS_OPT_DETAIL, CS_OPT_ON);

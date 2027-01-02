@@ -21,11 +21,21 @@ ExecutionErrorStorage decode_execution_error_storage(uintptr_t helper) {
     if (helper == 0) {
         return storage;
     }
-    const auto mem_target = [](const cs_insn &insn, const auto &op) -> uintptr_t {
-        if (op.type != X86_OP_MEM || !function_relocation::reg_is_ip(op.mem.base)) {
+    uintptr_t ebx_base = 0;
+    const auto mem_target = [&ebx_base](const cs_insn &insn, const auto &op) -> uintptr_t {
+        if (op.type != X86_OP_MEM) {
             return 0;
         }
-        return (uintptr_t) ((int64_t) (insn.address + insn.size) + (int64_t) op.mem.disp);
+        if (function_relocation::reg_is_ip(op.mem.base)) {
+            return (uintptr_t) ((int64_t) (insn.address + insn.size) + (int64_t) op.mem.disp);
+        }
+#if defined(__i386__) || defined(_M_IX86)
+        if (ebx_base != 0 && op.mem.base == X86_REG_EBX && op.mem.index == X86_REG_INVALID &&
+            op.mem.segment == X86_REG_INVALID && op.mem.scale == 1) {
+            return ebx_base + static_cast<intptr_t>(op.mem.disp);
+        }
+#endif
+        return 0;
     };
     // Register -> rip-relative `lea` target seen so far (plus plain register moves, which
     // only forward an already known target). Small: the helper body is a handful of moves.
@@ -70,6 +80,14 @@ ExecutionErrorStorage decode_execution_error_storage(uintptr_t helper) {
             continue;
         }
         const auto &x86 = insn.detail->x86;
+#if defined(__i386__) || defined(_M_IX86)
+        if (insn.id == X86_INS_ADD && x86.op_count == 2 &&
+            x86.operands[0].type == X86_OP_REG && x86.operands[0].reg == X86_REG_EBX &&
+            x86.operands[1].type == X86_OP_IMM) {
+            ebx_base = static_cast<uintptr_t>(insn.address) +
+                       static_cast<uintptr_t>(x86.operands[1].imm);
+        }
+#endif
         for (int i = 0; i < x86.op_count; ++i) {
             const auto &op = x86.operands[i];
             if (op.type == X86_OP_IMM && op.imm == 0x1000) {
@@ -90,12 +108,14 @@ ExecutionErrorStorage decode_execution_error_storage(uintptr_t helper) {
             x86.operands[1].imm == 0) {
             storage.flag = mem_target(insn, x86.operands[0]);
         }
-        if (storage.flag != 0 && insn.id == X86_INS_MOV && x86.op_count == 2 &&
+        if (insn.id == X86_INS_MOV && x86.op_count == 2 &&
             x86.operands[0].type == X86_OP_MEM &&
-            x86.operands[1].type == X86_OP_REG &&
-            mem_target(insn, x86.operands[0]) == storage.flag) {
+            x86.operands[1].type == X86_OP_REG) {
+            const uintptr_t target = mem_target(insn, x86.operands[0]);
             const uintptr_t block = lea_lookup(x86.operands[1].reg);
-            if (block != 0) {
+            if (target != 0 && block != 0 && target != block &&
+                (storage.flag == 0 || storage.flag == target)) {
+                storage.flag = target;
                 storage.buffer = block;
                 store_seen = true;
             }
@@ -164,7 +184,7 @@ bool verify_build_type(const ds::sig::EntryDef &, const ds::sig::ContextView &ct
 
 #endif // DS_SIG_TARGET_WINDOWS_X64
 
-#if defined(DS_SIG_TARGET_LINUX_X64)
+#if defined(DS_SIG_TARGET_LINUX_X64) || defined(DS_SIG_TARGET_LINUX_X86)
 // Linux's accessor is `endbr64; lea rax,[rip+"release"]; ret`. Every literal
 // getter in the same cluster shares that body (~190 candidates per binary), so
 // the lea target string is the only per-entry fact; the address order does not
@@ -190,18 +210,43 @@ bool verify_build_type_linux(const ds::sig::EntryDef &, const ds::sig::ContextVi
     // or the endbr64 directly before it. Anything else means the range resolved
     // to a neighbouring function.
     const bool at_entry = target == raw_hit;
+#if defined(DS_SIG_TARGET_LINUX_X86)
+    constexpr char kEndbr[5] = "\xF3\x0F\x1E\xFB";
+#else
+    constexpr char kEndbr[5] = "\xF3\x0F\x1E\xFA";
+#endif
     const bool after_endbr64 = target + 4 == raw_hit && gum_memory_is_readable(reinterpret_cast<gpointer>(target), 4) &&
-                               std::memcmp(reinterpret_cast<const void *>(target), "\xF3\x0F\x1E\xFA", 4) == 0;
+                               std::memcmp(reinterpret_cast<const void *>(target), kEndbr, 4) == 0;
+#if defined(DS_SIG_TARGET_LINUX_X86)
+    // PIC getters run a thunk + GOT-base add between endbr32 and the lea, so
+    // the lea sits a few instructions inside the FDE entry.
+    const bool in_entry = raw_hit >= target && raw_hit - target <= 0x20 &&
+                          gum_memory_is_readable(reinterpret_cast<gpointer>(target), 4) &&
+                          std::memcmp(reinterpret_cast<const void *>(target), kEndbr, 4) == 0;
+    if (!at_entry && !after_endbr64 && !in_entry) {
+        std::snprintf(detail, detail_cap, "lea is not part of the FDE entry it resolved to");
+        return false;
+    }
+#else
     if (!at_entry && !after_endbr64) {
         std::snprintf(detail, detail_cap, "lea is not part of the FDE entry it resolved to");
         return false;
     }
+#endif
     const auto &x86 = insn->detail->x86;
     if (x86.op_count != 2 || x86.operands[0].type != X86_OP_REG || x86.operands[1].type != X86_OP_MEM) {
         std::snprintf(detail, detail_cap, "candidate is not a register lea from memory");
         return false;
     }
-    const auto string_address = function_relocation::read_operand_rip_mem(*insn, x86.operands[1]);
+    uintptr_t string_address = function_relocation::read_operand_rip_mem(*insn, x86.operands[1]);
+#if defined(DS_SIG_TARGET_LINUX_X86)
+    if (string_address == 0 && x86.operands[1].type == X86_OP_MEM &&
+        x86.operands[1].mem.segment == X86_REG_INVALID &&
+        x86.operands[1].mem.index == X86_REG_INVALID && module.got_base != 0) {
+        // i386 PIC getter: lea reg, disp(GOT_BASE_REG).
+        string_address = module.got_base + static_cast<intptr_t>(x86.operands[1].mem.disp);
+    }
+#endif
     if (string_address == 0 || !module.in_rodata(string_address) ||
         !gum_memory_is_readable(reinterpret_cast<gpointer>(string_address), sizeof("release"))) {
         std::snprintf(detail, detail_cap, "candidate does not point at a readable .rodata string");
@@ -216,7 +261,7 @@ bool verify_build_type_linux(const ds::sig::EntryDef &, const ds::sig::ContextVi
 
 #endif // DS_SIG_TARGET_LINUX_X64
 
-#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
+#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64) || defined(DS_SIG_TARGET_LINUX_X86)
 bool verify_execution_error(const ds::sig::EntryDef &, const ds::sig::ContextView &, uintptr_t target,
                             uintptr_t, char *detail, size_t detail_cap) {
     const auto storage = ds::core_vm::detail::decode_execution_error_storage(target);
@@ -415,6 +460,78 @@ ds::sig::EntryDef g_entries[] = {
                 .patterns = {"48 8D 05 ?? ?? ?? ?? C3"},
                 .pattern_offset = 0,
                 .platform_mask = ds::sig::kPlatformLinuxX64,
+                .prot_flag = 0,
+                .hits_policy = static_cast<int32_t>(ds::sig::HitsPolicy::FilteredLowest),
+                .resolve_kind = static_cast<int32_t>(ds::sig::ResolveKind::FdeEntry),
+                .definition_revision = 1,
+                .client_only = 0,
+                .server_only = 0,
+                .audit_log = 0,
+                .reserved = 0,
+                .verify = &verify_build_type_linux,
+        },
+};
+#elif defined(DS_SIG_TARGET_LINUX_X86)
+ds::sig::EntryDef g_entries[] = {
+        {
+                .owner = "core.vm",
+                .name = "core.vm.lua_module",
+                .description = "Lua module anchor (linux-x86, entry from exact FDE range)",
+                .patterns = {"81 FA F1 D8 FF FF 7D ?? 81 FA EF D8 FF FF 74 ?? 81 FA F0 D8 FF FF"},
+                .pattern_offset = 0,
+                .platform_mask = ds::sig::kPlatformLinuxX86,
+                .prot_flag = 0,
+                .hits_policy = static_cast<int32_t>(ds::sig::HitsPolicy::Unique),
+                .resolve_kind = static_cast<int32_t>(ds::sig::ResolveKind::FdeEntry),
+                .definition_revision = 1,
+                .client_only = 0,
+                .server_only = 0,
+                .audit_log = 1,
+                .reserved = 0,
+                .verify = nullptr,
+        },
+        {
+                .owner = "core.vm",
+                .name = "core.vm.register_debug_getsize",
+                .description = "Engine debug.getsize registration helper (linux-x86, FDE entry)",
+                .patterns = {"8B 46 0C 5A 8B 40 0C FF 70 10 56 E8"},
+                .pattern_offset = 0,
+                .platform_mask = ds::sig::kPlatformLinuxX86,
+                .prot_flag = 0,
+                .hits_policy = static_cast<int32_t>(ds::sig::HitsPolicy::Unique),
+                .resolve_kind = static_cast<int32_t>(ds::sig::ResolveKind::FdeEntry),
+                .definition_revision = 1,
+                .client_only = 0,
+                .server_only = 0,
+                .audit_log = 1,
+                .reserved = 0,
+                .verify = nullptr,
+        },
+        {
+                .owner = "core.vm",
+                .name = "core.vm.execution_error",
+                .description = "Engine execution-error storage helper (linux-x86 body)",
+                .patterns = {"F3 0F 1E FB 55 57 56 53 E8 ?? ?? ?? ?? 81 C3 ?? ?? ?? ?? "
+                             "83 EC 0C 8B 7C 24 20 8B 83 ?? ?? ?? ?? 85 C0 74 0C 83 C4 0C 5B 5E 5F 5D C3"},
+                .pattern_offset = 0,
+                .platform_mask = ds::sig::kPlatformLinuxX86,
+                .prot_flag = 0,
+                .hits_policy = static_cast<int32_t>(ds::sig::HitsPolicy::Unique),
+                .resolve_kind = static_cast<int32_t>(ds::sig::ResolveKind::RawOffset),
+                .definition_revision = 1,
+                .client_only = 0,
+                .server_only = 0,
+                .audit_log = 1,
+                .reserved = 0,
+                .verify = &verify_execution_error,
+        },
+        {
+                .owner = "core.vm",
+                .name = "core.vm.build_type",
+                .description = "Engine GetBuildType accessor (linux-x86, filtered by its release string)",
+                .patterns = {"8D 80 ?? ?? ?? ?? C3"},
+                .pattern_offset = 0,
+                .platform_mask = ds::sig::kPlatformLinuxX86,
                 .prot_flag = 0,
                 .hits_policy = static_cast<int32_t>(ds::sig::HitsPolicy::FilteredLowest),
                 .resolve_kind = static_cast<int32_t>(ds::sig::ResolveKind::FdeEntry),

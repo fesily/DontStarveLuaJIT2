@@ -173,7 +173,7 @@ module_handler_t loadlib(const char *name, int mode) {
         push_root(fs::current_path(ec));
     }
 #if defined(__linux__)
-    push_root(getExePath().parent_path() / "lib64");
+    push_root(getExePath().parent_path() / DS_PLATFORM_LIBDIR);
 #endif
 
     const fs::path base = input.filename().empty() ? input : input.filename();

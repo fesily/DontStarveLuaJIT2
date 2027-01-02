@@ -20,6 +20,8 @@ namespace ds::sig {
 uint32_t host_platform() {
 #if defined(DS_SIG_TARGET_WINDOWS_X64)
     return kPlatformWindowsX64;
+#elif defined(DS_SIG_TARGET_LINUX_X86)
+    return kPlatformLinuxX86;
 #elif defined(DS_SIG_TARGET_LINUX_X64)
     return kPlatformLinuxX64;
 #elif defined(DS_SIG_TARGET_MACOS_ARM64)
@@ -37,6 +39,8 @@ const char *platform_name(uint32_t platform) {
         return "windows-x64";
     case kPlatformLinuxX64:
         return "linux-x64";
+    case kPlatformLinuxX86:
+        return "linux-x86";
     case kPlatformMacosX64:
         return "macos-x64";
     case kPlatformMacosArm64:

@@ -65,6 +65,9 @@ foreach(_prefix "${CURRENT_PACKAGES_DIR}" "${CURRENT_PACKAGES_DIR}/debug")
     if(EXISTS "${_prefix}/lib/libmimalloc.a")
         file(RENAME "${_prefix}/lib/libmimalloc.a" "${_prefix}/lib/libmimalloc-override.a")
     endif()
+    if(EXISTS "${_prefix}/lib/libmimalloc-debug.a")
+        file(RENAME "${_prefix}/lib/libmimalloc-debug.a" "${_prefix}/lib/libmimalloc-override-debug.a")
+    endif()
     file(REMOVE_RECURSE
         "${_prefix}/include"
         "${_prefix}/share"

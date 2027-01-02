@@ -496,7 +496,7 @@ Generator<int> update_signatures(Signatures &signatures, uintptr_t targetLuaModu
             return {addr, 128};
         };
 
-        auto fill_pattern_at = [](uint64_t entry, function_relocation::SignatureInfo &sig) {
+        auto fill_pattern_at = [&moduleMain](uint64_t entry, function_relocation::SignatureInfo &sig) {
             if (entry == 0) {
                 return;
             }
@@ -504,14 +504,26 @@ Generator<int> update_signatures(Signatures &signatures, uintptr_t targetLuaModu
             function_relocation::disasm ds{
                     std::span{reinterpret_cast<uint8_t *>(entry), n}};
             std::string pat;
+            bool ebx_is_got = false;
             for (auto &insn: ds) {
                 if (!pat.empty()) pat.push_back(' ');
                 const auto &x86 = insn.detail->x86;
+#if defined(__i386__) || defined(_M_IX86)
+                if (insn.id == X86_INS_ADD && moduleMain.got_base != 0 &&
+                    x86.op_count == 2 && x86.operands[0].type == X86_OP_REG &&
+                    x86.operands[0].reg == X86_REG_EBX &&
+                    x86.operands[1].type == X86_OP_IMM &&
+                    insn.address + static_cast<uintptr_t>(x86.operands[1].imm) ==
+                            moduleMain.got_base) {
+                    ebx_is_got = true;
+                }
+#endif
                 const bool module_immediate =
                         (insn.id == X86_INS_MOV || insn.id == X86_INS_MOVABS) &&
                         x86.op_count == 2 && x86.operands[1].type == X86_OP_IMM &&
                         gum_memory_is_readable(reinterpret_cast<void *>(x86.operands[1].imm), 1);
-                pat += function_relocation::instruction_pattern(insn, module_immediate);
+                pat += function_relocation::instruction_pattern(
+                        insn, module_immediate, moduleMain.got_base, ebx_is_got);
             }
             if (!pat.empty()) {
                 sig.pattern = std::move(pat);

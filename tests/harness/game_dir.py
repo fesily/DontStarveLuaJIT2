@@ -35,6 +35,25 @@ CLIENT_EXE_RELATIVE = (
 _MIN_REAL_EXE_BYTES = 1_000_000
 
 
+def bin32_enabled() -> bool:
+    """True when the harness targets the 32-bit (x86) game layout."""
+    value = os.environ.get("DS_TEST_BIN32", "").strip()
+    return bool(value) and value.upper() not in ("0", "OFF", "FALSE", "NO")
+
+
+# 32-bit dedicated-server/client entry points. The installed launcher replaces
+# the shipped ELF with a shell wrapper, so prefer the wrapper itself (it sets the
+# 32-bit library paths and stub preload) and fall back to the kept ELF.
+SERVER_EXE_RELATIVE_32 = (
+    Path("bin") / "dontstarve_dedicated_server_nullrenderer",
+    Path("bin") / "dontstarve_dedicated_server_nullrenderer_1",
+)
+CLIENT_EXE_RELATIVE_32 = (
+    Path("bin") / "dontstarve_steam",
+    Path("bin") / "dontstarve_steam_1",
+)
+
+
 def repo_root() -> Path:
     return Path(os.environ.get("REPO_ROOT", Path(__file__).resolve().parents[2]))
 
@@ -56,6 +75,11 @@ def default_game_dirs() -> List[Path]:
 
 
 def find_server_exe(game_dir: Path) -> Optional[Path]:
+    if bin32_enabled():
+        for rel in SERVER_EXE_RELATIVE_32:
+            candidate = game_dir / rel
+            if candidate.is_file():
+                return candidate
     candidates = [game_dir / rel for rel in SERVER_EXE_RELATIVE]
     for candidate in candidates:
         if candidate.is_file() and candidate.stat().st_size > _MIN_REAL_EXE_BYTES:
@@ -67,6 +91,11 @@ def find_server_exe(game_dir: Path) -> Optional[Path]:
 
 
 def find_client_exe(game_dir: Path) -> Optional[Path]:
+    if bin32_enabled():
+        for rel in CLIENT_EXE_RELATIVE_32:
+            candidate = game_dir / rel
+            if candidate.is_file():
+                return candidate
     candidates = [game_dir / rel for rel in CLIENT_EXE_RELATIVE]
     for candidate in candidates:
         if candidate.is_file() and candidate.stat().st_size > _MIN_REAL_EXE_BYTES:

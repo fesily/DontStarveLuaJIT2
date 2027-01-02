@@ -18,6 +18,7 @@ on:
       - synchronize
       - reopened
       - closed
+  workflow_dispatch:
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -561,8 +562,82 @@ jobs:
           path: ${{ github.workspace }}/dist/${{ matrix.target }}_symbols.zip
           if-no-files-found: error
 
+  build-linux-x86:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Build 32-bit Linux package in Ubuntu 20.04 (glibc 2.31)
+        # Build on Ubuntu 20.04 so the produced ELF only references symbols
+        # available on the target container (glibc <= 2.29 for Mod/libInjector.so).
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e GITHUB_ACTIONS=true \
+            -v "$PWD:/src" \
+            -w /src \
+            ubuntu:20.04 \
+            bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                ca-certificates curl git zip unzip python3 python3-pip make file \
+                pkg-config ninja-build software-properties-common \
+                gcc-multilib g++-multilib libffi-dev libpcre2-dev zlib1g-dev
+              add-apt-repository -y ppa:ubuntu-toolchain-r/test
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                gcc-13 g++-13 gcc-13-multilib g++-13-multilib
+              python3 -m pip install --no-cache-dir cmake==3.31.6
+              git config --global --add safe.directory /src
+
+              # Rebuild the 32-bit Lua 5.1 training/VM library from in-tree
+              # sources; see docs/linux-x86-binary-provenance.md.
+              bash src/lua51/build_lua51_x86.sh
+              sha256sum Mod/deps/linux-x86/liblua51.so
+
+              ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+              cmake -S . -B build32 -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE=/src/vcpkg/scripts/buildsystems/vcpkg.cmake \
+                -DVCPKG_TARGET_TRIPLET=x86-linux-custom \
+                -DVCPKG_INSTALLED_DIR=/src/build32/vcpkg_installed \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER=gcc-13 \
+                -DCMAKE_CXX_COMPILER=g++-13 \
+                -DCMAKE_C_FLAGS=-m32 \
+                -DCMAKE_CXX_FLAGS=-m32 \
+                -DCMAKE_ASM_FLAGS=-m32 \
+                -DCMAKE_LIBRARY_PATH=/usr/lib32 \
+                -DDISABLE_TRACY_FUTURE=ON
+              cmake --build build32 -j"$(nproc)"
+              cmake --install build32
+            '
+
+      - name: Package linux_x86_Mod.zip
+        run: |
+          set -euo pipefail
+          test -f Mod/libInjector.so
+          test -f Mod/bin/linux/lib32/libInjector.so
+          test -f Mod/deps/libstdc++.so.6.0.35
+          rm -rf Mod/bin64
+          rm -f linux_x86_Mod.zip
+          zip -qr linux_x86_Mod.zip Mod
+          ls -lh linux_x86_Mod.zip
+
+      - name: Upload packaged mod
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux_x86-mod-zip
+          path: linux_x86_Mod.zip
+          if-no-files-found: error
+
   publish-release:
-    needs: compile
+    needs: [compile, build-linux-x86]
     if: startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/preview-')
     strategy:
       fail-fast: false
@@ -570,6 +645,7 @@ jobs:
         include:
           - { os: windows-2025-vs2026, target: windows, platform: win32-x64 }
           - { os: ubuntu-24.04,   target: linux,   platform: linux-x64 }
+          - { os: ubuntu-latest,  target: linux_x86, platform: linux-x86 }
           # - { os: macos-14,       target: macos,   platform: macos-x64 }
     runs-on: ${{ matrix.os }}
     steps:
@@ -600,7 +676,7 @@ jobs:
           allowUpdates: true
 
   publish-preview:
-    needs: compile
+    needs: [compile, build-linux-x86]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     steps:
@@ -633,7 +709,7 @@ jobs:
           commit: ${{ github.sha }}
 
   publish-pr-preview:
-    needs: compile
+    needs: [compile, build-linux-x86]
     if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     env:
@@ -679,7 +755,7 @@ jobs:
           do
             cp -f "$f" release-assets/
           done
-          for req in windows_Mod.zip linux_Mod.zip; do
+          for req in windows_Mod.zip linux_Mod.zip linux_x86_Mod.zip; do
             [ -f "release-assets/$req" ] || { echo "::error::missing expected PR preview asset: $req"; exit 1; }
           done
 

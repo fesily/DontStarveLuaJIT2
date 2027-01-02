@@ -95,7 +95,6 @@ file(GENERATE
 if (NOT DS_PUC_ONLY)
 # The two shipped VMs; the arena-GC build exercises the GCMARK traversal path.
 set(DS_PUC_DUMP_VM_DEFAULT $<TARGET_FILE:luajit-5.1>)
-set(DS_PUC_DUMP_VM_ARENAGC $<TARGET_FILE:luajit-5.1-arenagc>)
 
 ds_add_test(offline_vm puc_string_dump_default
     COMMAND test_puc_dump_host --vm ${DS_PUC_DUMP_VM_DEFAULT} --self-test)
@@ -103,15 +102,20 @@ set_tests_properties(puc_string_dump_default PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     LABELS "plugin;puc_dump")
 
-ds_add_test(offline_vm puc_string_dump_arenagc
-    COMMAND test_puc_dump_host --vm ${DS_PUC_DUMP_VM_ARENAGC} --self-test)
-set_tests_properties(puc_string_dump_arenagc PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    LABELS "plugin;puc_dump")
-
-# One build target that produces everything the two tests and the Lua spec need.
-add_custom_target(puc_string_dump_artifacts
-    DEPENDS test_puc_dump_host luajit-5.1 luajit-5.1-arenagc lua luac)
+if (TARGET luajit-5.1-arenagc)
+    set(DS_PUC_DUMP_VM_ARENAGC $<TARGET_FILE:luajit-5.1-arenagc>)
+    ds_add_test(offline_vm puc_string_dump_arenagc
+        COMMAND test_puc_dump_host --vm ${DS_PUC_DUMP_VM_ARENAGC} --self-test)
+    set_tests_properties(puc_string_dump_arenagc PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        LABELS "plugin;puc_dump")
+    # One build target that produces everything the two tests and the Lua spec need.
+    add_custom_target(puc_string_dump_artifacts
+        DEPENDS test_puc_dump_host luajit-5.1 luajit-5.1-arenagc lua luac)
+else ()
+    add_custom_target(puc_string_dump_artifacts
+        DEPENDS test_puc_dump_host luajit-5.1 lua luac)
+endif ()
 endif ()
 
 # Mod/scripts/luajit_surface.lua: plugin environment writes through to DST's
@@ -130,7 +134,14 @@ if (NOT DS_PUC_ONLY)
 # corresponding switch in 3rd/luajit/src/lj_arch.h is turned off.
 # Includes the top-level Lua-to-Lua and Lua-to-C tail-frame cases and the
 # result-forwarding checks for a C callee.
-foreach(_ds_vm_parity_case metamethod_name tailcall_lines mainchunk_tailcall xpcall_tailcall c_tailcall_values)
+set(_ds_vm_parity_cases metamethod_name)
+if(LUA_COMPAT_TAILCALL_COUNT_ON)
+    list(APPEND _ds_vm_parity_cases tailcall_lines mainchunk_tailcall)
+endif()
+if(LUA_COMPAT_TAILCALL_CFRAME_ON)
+    list(APPEND _ds_vm_parity_cases xpcall_tailcall c_tailcall_values)
+endif()
+foreach(_ds_vm_parity_case IN LISTS _ds_vm_parity_cases)
     ds_add_standalone_lua_test(offline_vm luajit_parity_${_ds_vm_parity_case} ${LUAJIT_HOST_EXECUTABLE_TARGET}
         tests/lua_vm_parity/${_ds_vm_parity_case}.lua --option=-joff)
     set_property(TEST luajit_parity_${_ds_vm_parity_case} APPEND PROPERTY LABELS luajit_parity)
@@ -146,9 +157,11 @@ ds_add_test(offline_vm luajit_variant_registry
         -P ${CMAKE_CURRENT_SOURCE_DIR}/luajit_variant_registry_test.cmake
 )
 
-ds_add_test(offline_vm luajit_gengc_output_name
-    COMMAND ${CMAKE_COMMAND}
-        -DLUAJIT_GENGC_TARGET_FILE_NAME_FILE=${CMAKE_BINARY_DIR}/$<CONFIG>/luajit_gengc_target_file_name.txt
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/luajit_gengc_output_name_test.cmake
-)
+if (TARGET luajit-5.1-arenagc)
+    ds_add_test(offline_vm luajit_gengc_output_name
+        COMMAND ${CMAKE_COMMAND}
+            -DLUAJIT_GENGC_TARGET_FILE_NAME_FILE=${CMAKE_BINARY_DIR}/$<CONFIG>/luajit_gengc_target_file_name.txt
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/luajit_gengc_output_name_test.cmake
+    )
+endif ()
 endif ()

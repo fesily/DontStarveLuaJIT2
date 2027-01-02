@@ -57,7 +57,16 @@ namespace function_relocation::detail {
                 }
                 // Slot address only for the graph path; discovery reads the slot
                 // because an entry thunk's body lives behind it.
-                const uintptr_t slot = read_operand_rip_mem(insn, op);
+                uintptr_t slot = 0;
+#if defined(__i386__) || defined(_M_IX86)
+                if (op.mem.base == X86_REG_EBX && op.mem.index == X86_REG_INVALID &&
+                    module.got_base != 0) {
+                    slot = module.got_base + static_cast<intptr_t>(op.mem.disp);
+                } else
+#endif
+                {
+                    slot = read_operand_rip_mem(insn, op);
+                }
                 if (slot == 0) return ThunkStep::Unresolved;
 #ifndef _WIN32
                 if (!module.in_got_plt(slot)) return ThunkStep::Unresolved;

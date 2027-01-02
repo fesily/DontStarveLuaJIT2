@@ -1,15 +1,15 @@
 #!/bin/bash
 
-# DontStarveLuaJIT2 shell installer (Linux x64).
+# DontStarveLuaJIT2 shell installer (Linux x64 / x86).
 #
 # Sole job: install the injection shell - the stub libInjector.so into the
-# game's bin64/lib64 plus the LD_PRELOAD launchers. The rest of the package -
-# libInjector.so, plugins/, deps/, signatures_*.json - is shipped in place by
-# the release package. This script never stages, migrates or deletes mod files.
-# The one thing it writes in the game data dir is the resolve pin
-# <game>/data/unsafedata/ds_luajit_injector.path: one UTF-8 line with the
-# absolute path of the real module, overwritten on every install so a stale pin
-# can never keep loading a previous tree.
+# game's bin64/lib64 (x64) or bin/lib32 (x86) plus the LD_PRELOAD launchers.
+# The rest of the package - libInjector.so, plugins/, deps/, signatures_*.json
+# - is shipped in place by the release package. This script never stages,
+# migrates or deletes mod files. The one thing it writes in the game data dir is
+# the resolve pin <game>/data/unsafedata/ds_luajit_injector.path: one UTF-8 line
+# with the absolute path of the real module, overwritten on every install so a
+# stale pin can never keep loading a previous tree.
 
 # Needs bash (arrays + `local`); re-exec instead of dying with a dash syntax
 # error when started as `sh install_linux.sh`.
@@ -17,8 +17,33 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exec bash "$0" "$@"
 fi
 
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
+
+# Select the x64 (bin64/lib64) or x86 (bin/lib32) payload. Prefer an explicit
+# x86 shell in bin/linux/lib32 when the tree also carries older x64 files;
+# stock x64 packages remain bit-for-bit compatible.
+if [ -f "$script_dir/bin/linux/lib32/libInjector.so" ] || { [ -d "$script_dir/bin/linux" ] && [ ! -d "$script_dir/bin64/linux" ]; }; then
+    bindir="bin"
+    libdir="lib32"
+    exe_suffix=""
+    process_suffix=""
+elif [ -d "$script_dir/bin64/linux" ]; then
+    bindir="bin64"
+    libdir="lib64"
+    exe_suffix="_x64"
+    process_suffix="_x64"
+elif [ -d "$script_dir/bin/linux" ]; then
+    bindir="bin"
+    libdir="lib32"
+    exe_suffix=""
+    process_suffix=""
+else
+    echo "[ERROR] No payload under $script_dir/bin64/linux or $script_dir/bin/linux"
+    exit 1
+fi
+
 # List of processes to check
-processes=("dontstarve_steam_x64" "dontstarve_dedicated_server_nullrenderer_x64")
+processes=("dontstarve_steam${process_suffix}" "dontstarve_dedicated_server_nullrenderer${process_suffix}")
 
 # Terminate running processes
 for process in "${processes[@]}"; do
@@ -30,15 +55,12 @@ for process in "${processes[@]}"; do
     fi
 done
 
-# The script's own folder decides source/destination; the caller's cwd is
-# irrelevant (logical pwd keeps a symlinked mod folder path intact).
-script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
-source="$script_dir/bin64/linux"
+source="$script_dir/${bindir}/linux"
 
 if echo "$script_dir" | grep -q "workshop/content/322330"; then
-    destination="$script_dir/../../../../common/Don't Starve Together/bin64"
+    destination="$script_dir/../../../../common/Don't Starve Together/${bindir}"
 else
-    destination="$script_dir/../../bin64"
+    destination="$script_dir/../../${bindir}"
 fi
 
 # Verify if the source directory exists
@@ -63,7 +85,7 @@ boot_log_file="$game_root/data/unsafedata/ds_luajit_boot.log"
 # Static post-install check: the shell the installer owns, the real module the
 # package ships, and unresolved dependencies.
 static_check() {
-    local stub="$destination/lib64/libInjector.so"
+    local stub="$destination/$libdir/libInjector.so"
     local real="$script_dir/libInjector.so"
     local fail=0
 
@@ -101,9 +123,9 @@ static_check() {
     fi
 
     if [ -f "$real" ] && command -v ldd >/dev/null 2>&1; then
-        # Mirror the launcher env: libsteam_api.so comes from the game's lib64.
+        # Mirror the launcher env: libsteam_api.so comes from the game's lib dir.
         local ldd_out
-        ldd_out=$(LD_LIBRARY_PATH="$destination/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$real" 2>&1)
+        ldd_out=$(LD_LIBRARY_PATH="$destination/$libdir:$script_dir/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$real" 2>&1)
         local unresolved
         unresolved=$(printf '%s\n' "$ldd_out" | grep -c "not found")
         if [ "$unresolved" = "0" ]; then
@@ -124,16 +146,26 @@ static_check() {
 # process. Opt-in (`install_linux.sh selftest`) because it runs the injector's
 # boot path outside the game; DS_LUAJIT_FORCE_NO_CORE_VM=1 keeps it light.
 live_probe() {
-    local stub="$destination/lib64/libInjector.so"
+    local stub="$destination/$libdir/libInjector.so"
     if [ ! -f "$stub" ]; then
         echo "[SELFTEST] stub missing; run the installer first"
         return 1
     fi
 
-    # Probe binary inside the game's bin64, so the stub derives the real game
-    # root (marker / mods scan) exactly like an actual launch would.
+    # Probe binary inside the game bin directory, so the stub derives the real
+    # game root (marker / mods scan) exactly like an actual launch would. On
+    # x86 the dedicated-server crash reporter is a small 32-bit ELF that exits
+    # immediately; x64 uses /bin/true.
     local probe="$destination/.ds_luajit_selftest_probe"
     local probe_src="/bin/true"
+    if [ "$bindir" = "bin" ]; then
+        if [ -x "$destination/dst_crashreporter" ]; then
+            probe_src="$destination/dst_crashreporter"
+        else
+            echo "[SELFTEST] no 32-bit probe binary available; run static_check instead"
+            return 1
+        fi
+    fi
     [ -x "$probe_src" ] || probe_src="/bin/echo"
     if ! cp -f "$probe_src" "$probe"; then
         echo "[SELFTEST] cannot stage a probe binary in $destination"
@@ -144,9 +176,9 @@ live_probe() {
     echo "[SELFTEST] loading the stub through a throwaway process ..."
     local out
     out=$(DS_LUAJIT_FORCE_NO_CORE_VM=1 \
-          LD_LIBRARY_PATH="$destination/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+          LD_LIBRARY_PATH="$destination/$libdir:$script_dir/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
           LD_PRELOAD="$stub" \
-          "$probe" 2>&1)
+          "$probe" 2>&1 || true)
     rm -f "$probe"
     printf '%s\n' "$out" | sed 's/^/[SELFTEST] /'
 
@@ -166,15 +198,43 @@ uninstall() {
     # Remove the game stub + the legacy marker, and undo the launcher rewrite
     # so the game starts again without the shell.
     echo "[INFO] removing injector shell from $destination ..."
-    rm -f "$destination/lib64/libInjector.so"
+    rm -f "$destination/$libdir/libInjector.so"
     rm -f "$game_root/data/unsafedata/ds_luajit_injector.path"
-    for bin in dontstarve_steam_x64 dontstarve_dedicated_server_nullrenderer_x64; do
+    for bin in "dontstarve_steam${exe_suffix}" "dontstarve_dedicated_server_nullrenderer${exe_suffix}"; do
         if [ -f "$destination/${bin}_1" ]; then
             mv -f "$destination/${bin}_1" "$destination/$bin" && echo "[INFO] restored original $bin"
         fi
     done
     echo "[INFO] removing success"
     exit 0
+}
+
+# Rewrite one game executable into a position-independent LD_PRELOAD launcher.
+# The original ELF is kept as <name>_1; a second run sees the small wrapper
+# script and skips it.
+rewrite_launcher() {
+    local name="$1"
+    local target="$destination/$name"
+    local real="${name}_1"
+
+    if [ -f "$target" ] && [ "$(stat -c%s "$target")" -gt 1048576 ]; then
+        mv "$target" "$destination/$real"
+        cat > "$target" <<LAUNCHER
+#!/bin/sh
+set -eu
+bin_dir=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+mod_root="$script_dir"
+[ -d "\$mod_root/deps" ] || mod_root="\$bin_dir/../mods/DontStarveLuaJIT2"
+export LD_LIBRARY_PATH="\$bin_dir/${libdir}:\$mod_root/deps\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+export LD_PRELOAD="\$bin_dir/${libdir}/libInjector.so"
+cd "\$bin_dir"
+exec "\$bin_dir/${real}" "\$@"
+LAUNCHER
+        chmod +x "$target"
+        echo "rewrite $name success"
+    else
+        echo "skip rewrite $name."
+    fi
 }
 
 if [ "${1:-}" = "uninstall" ]; then
@@ -187,13 +247,13 @@ if [ "${1:-}" = "selftest" ]; then
     exit $?
 fi
 
-# 1) Shell: stub into game bin64/lib64 (LD_PRELOAD path) - the only artifact
-#    this script installs.
-echo "[INFO] install shell -> $destination/lib64"
-mkdir -p "$destination/lib64"
+# 1) Shell: stub into game bin64/lib64 (x64) or bin/lib32 (x86) - the only
+#    artifact this script installs.
+echo "[INFO] install shell -> $destination/$libdir"
+mkdir -p "$destination/$libdir"
 shell_src=""
-if [ -f "$source/lib64/libInjector.so" ]; then
-    shell_src="$source/lib64/libInjector.so"
+if [ -f "$source/$libdir/libInjector.so" ]; then
+    shell_src="$source/$libdir/libInjector.so"
 elif [ -f "$source/stub/libInjector.so" ]; then
     # legacy/alternate package layout
     shell_src="$source/stub/libInjector.so"
@@ -202,54 +262,25 @@ elif [ -f "$source/shell/libInjector.so" ]; then
     shell_src="$source/shell/libInjector.so"
 fi
 if [ -z "$shell_src" ]; then
-    echo "[ERROR] inject shell missing: no stub libInjector.so under $source/lib64 (or stub/shell)"
+    echo "[ERROR] inject shell missing: no stub libInjector.so under $source/$libdir (or stub/shell)"
     exit 1
 fi
-if [ -f "$destination/lib64/libInjector.so" ] && cmp -s "$shell_src" "$destination/lib64/libInjector.so"; then
+if [ -f "$destination/$libdir/libInjector.so" ] && cmp -s "$shell_src" "$destination/$libdir/libInjector.so"; then
     echo "[INFO] shell already up to date."
 else
-    cp -a "$shell_src" "$destination/lib64/libInjector.so"
+    cp -a "$shell_src" "$destination/$libdir/libInjector.so"
     if [ $? -ne 0 ]; then
         echo "[ERROR] install shell failed"
         exit 1
     fi
 fi
 
-# 2) Launchers: LD_PRELOAD=./lib64/libInjector.so (stub). The real binaries are
-#    kept as *_1, so a second run sees the small wrapper and skips.
+# 2) Launchers: LD_PRELOAD=<bin>/<libdir>/libInjector.so (stub). The real
+#    binaries are kept as *_1, so a second run sees the small wrapper and skips.
 cd "$destination" || exit 1
 
-if [ -f dontstarve_steam_x64 ] && [ "$(stat -c%s dontstarve_steam_x64)" -gt 1048576 ]; then
-    mv dontstarve_steam_x64 dontstarve_steam_x64_1
-
-    cat > dontstarve_steam_x64 <<'EOF'
-#!/bin/bash
-export LD_LIBRARY_PATH=./lib64
-export LD_PRELOAD=./lib64/libInjector.so
-./dontstarve_steam_x64_1
-EOF
-
-    chmod +x dontstarve_steam_x64
-    echo "rewrite dontstarve_steam_x64 success"
-else
-    echo "skip rewrite dontstarve_steam_x64."
-fi
-
-if [ -f dontstarve_dedicated_server_nullrenderer_x64 ] && [ "$(stat -c%s dontstarve_dedicated_server_nullrenderer_x64)" -gt 1048576 ]; then
-    mv dontstarve_dedicated_server_nullrenderer_x64 dontstarve_dedicated_server_nullrenderer_x64_1
-
-    cat > dontstarve_dedicated_server_nullrenderer_x64 <<'EOF'
-#!/bin/bash
-export LD_LIBRARY_PATH=./lib64
-export LD_PRELOAD=./lib64/libInjector.so
-./dontstarve_dedicated_server_nullrenderer_x64_1 "$@"
-EOF
-
-    chmod +x dontstarve_dedicated_server_nullrenderer_x64
-    echo "rewrite dontstarve_dedicated_server_nullrenderer_x64 success"
-else
-    echo "skip rewrite dontstarve_dedicated_server_nullrenderer_x64."
-fi
+rewrite_launcher "dontstarve_steam${exe_suffix}"
+rewrite_launcher "dontstarve_dedicated_server_nullrenderer${exe_suffix}"
 
 # 3) Injector resolve pin: <game>/data/unsafedata/ds_luajit_injector.path holds
 #    one UTF-8 line with the absolute path of the real module. The shell resolves

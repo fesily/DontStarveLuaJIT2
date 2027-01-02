@@ -39,8 +39,13 @@
 #error "not defined WORKER_DIR"
 #endif
 
+#if defined(__i386__) || defined(_M_IX86)
+const char *game_path = GAMEDIR R"(/bin/dontstarve_steam)" EXECUTABLE_SUFFIX;
+const char *game_server_path = GAMEDIR R"(/bin/dontstarve_dedicated_server_nullrenderer)" EXECUTABLE_SUFFIX;
+#else
 const char *game_path = GAMEDIR R"(/bin64/dontstarve_steam_x64)" EXECUTABLE_SUFFIX;
 const char *game_server_path = GAMEDIR R"(/bin64/dontstarve_dedicated_server_nullrenderer_x64)" EXECUTABLE_SUFFIX;
+#endif
 const char *lua51_path = LUA51_PATH;
 const char *worker_dir = WORKER_DIR;
 

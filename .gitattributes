@@ -29,3 +29,6 @@ CMakeLists.txt text eol=lf
 *.yaml text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
+
+# Unified diff patches keep mandatory context-line spaces
+*.patch whitespace=-blank-at-eol,-blank-at-eof

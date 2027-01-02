@@ -64,7 +64,7 @@ using namespace ds::plugin;
 // Dev branch patch lives with the VM path (was replace_game_branch_flag_to_dev in Injector).
 // Only Windows and Linux define core.vm.build_type. macOS has no such accessor,
 // so there the flag stays injector-side (modconfiguration_*_dev / modindex_dev).
-#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
+#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64) || defined(DS_SIG_TARGET_LINUX_X86)
 using GetBuildTypeFn = const char *(*)(void *self);
 GetBuildTypeFn original_get_build_type = nullptr;
 
@@ -79,7 +79,7 @@ void replace_game_branch_flag_to_dev(const std::string &mainPath) {
     if (!InjectorConfig::instance()->AppVersionDevPatch) {
         return;
     }
-#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64)
+#if defined(DS_SIG_TARGET_WINDOWS_X64) || defined(DS_SIG_TARGET_LINUX_X64) || defined(DS_SIG_TARGET_LINUX_X86)
 
     static bool patched = false;
     if (patched) {

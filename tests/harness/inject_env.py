@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import List, Optional
 
-from harness.game_dir import repo_root
+from harness.game_dir import bin32_enabled, repo_root
 from harness.resources import temporary_path
 
 
@@ -81,7 +81,7 @@ def _real_injector(game_dir: Path) -> Optional[Path]:
 
     root = repo_root()
     candidates: List[Path] = []
-    override = _env_path("DS_LUAJIT_INJECTOR")
+    override = _env_path("DS_TEST_INJECTOR") or _env_path("DS_LUAJIT_INJECTOR")
     if override is not None:
         candidates.append(override)
     override_dir = _env_path("DS_LUAJIT_INJECTOR_DIR")
@@ -98,30 +98,46 @@ def build_inject_env(game_dir: Path, extra: Optional[dict] = None) -> dict:
 
     if sys.platform.startswith("linux"):
         real = _real_injector(game_dir)
-        # Prefer package/build stub paths, then installed game stub.
-        stub = _first_existing(
-            [
+        use_bin32 = bin32_enabled()
+        if use_bin32:
+            stub_candidates = [
+                root / "Mod" / "bin" / "linux" / "lib32" / "libInjector.so",
+                root / "Mod" / "bin" / "linux" / "stub" / "libInjector.so",
+                game_dir / "bin" / "lib32" / "libInjector.so",
+            ]
+            game_stub = game_dir / "bin" / "lib32" / "libInjector.so"
+        else:
+            stub_candidates = [
                 root / "Mod" / "bin64" / "linux" / "lib64" / "libInjector.so",
                 root / "Mod" / "bin64" / "linux" / "stub" / "libInjector.so",
                 root / "Mod" / "bin64" / "linux" / "shell" / "libInjector.so",
                 game_dir / "bin64" / "lib64" / "libInjector.so",
             ]
-        )
+            game_stub = game_dir / "bin64" / "lib64" / "libInjector.so"
+        # Prefer package/build stub paths, then installed game stub.
+        stub = _first_existing(stub_candidates)
         # Avoid treating the real module as stub when both live under the same tree.
         if stub is not None and real is not None and stub.resolve() == real.resolve():
-            stub = game_dir / "bin64" / "lib64" / "libInjector.so"
-            if not stub.exists():
-                stub = None
+            stub = game_stub if game_stub.exists() else None
 
         if real is not None:
             env["DS_LUAJIT_INJECTOR"] = str(real)
             print(f"[harness] DS_LUAJIT_INJECTOR={real}")
 
+        if use_bin32:
+            plugin_dir = os.environ.get("DS_TEST_PLUGIN_DIR", "").strip()
+            if plugin_dir:
+                env.setdefault("DS_LUAJIT_PLUGIN_DIR", plugin_dir)
+
         preload = stub if stub is not None else real
         if preload is not None:
             env["LD_PRELOAD"] = str(preload)
             lib_dir = str(preload.parent)
-            env["LD_LIBRARY_PATH"] = lib_dir + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+            prev = os.environ.get("LD_LIBRARY_PATH", "")
+            parts = [lib_dir, str(root / "Mod" / "deps")]
+            if prev:
+                parts.append(prev)
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(parts)
             kind = "stub" if stub is not None else "real fallback"
             print(f"[harness] LD_PRELOAD={preload} ({kind})")
         else:
@@ -187,6 +203,13 @@ def stage_inject_shell(game_dir: Path, *, restore: Optional[ExitStack] = None) -
     root = repo_root()
     bin64 = game_dir / "bin64"
 
+    if restore is not None:
+        # Game launches pin the resolved Injector into the shared game tree.
+        # Keep the production marker intact when a test exits.
+        restore.enter_context(
+            temporary_path(game_dir / "data" / "unsafedata" / "ds_luajit_injector.path")
+        )
+
     if sys.platform.startswith("win"):
         winmm = bin64 / "Winmm.dll"
         winmm_alt = bin64 / "winmm.dll"
@@ -218,15 +241,25 @@ def stage_inject_shell(game_dir: Path, *, restore: Optional[ExitStack] = None) -
         return True
 
     if sys.platform.startswith("linux"):
-        stub_dst = bin64 / "lib64" / "libInjector.so"
+        use_bin32 = bin32_enabled()
+        if use_bin32:
+            stub_dst = game_dir / "bin" / "lib32" / "libInjector.so"
+            stub_src = _first_existing(
+                [
+                    root / "Mod" / "bin" / "linux" / "lib32" / "libInjector.so",
+                    root / "Mod" / "bin" / "linux" / "stub" / "libInjector.so",
+                ]
+            )
+        else:
+            stub_dst = bin64 / "lib64" / "libInjector.so"
+            stub_src = _first_existing(
+                [
+                    root / "Mod" / "bin64" / "linux" / "lib64" / "libInjector.so",
+                    root / "Mod" / "bin64" / "linux" / "stub" / "libInjector.so",
+                    root / "Mod" / "bin64" / "linux" / "shell" / "libInjector.so",
+                ]
+            )
         real = _real_injector(game_dir)
-        stub_src = _first_existing(
-            [
-                root / "Mod" / "bin64" / "linux" / "lib64" / "libInjector.so",
-                root / "Mod" / "bin64" / "linux" / "stub" / "libInjector.so",
-                root / "Mod" / "bin64" / "linux" / "shell" / "libInjector.so",
-            ]
-        )
         if stub_src is not None:
             existed = stub_dst.exists()
             if _copy_if_different(stub_src, stub_dst, restore=restore):
@@ -234,11 +267,15 @@ def stage_inject_shell(game_dir: Path, *, restore: Optional[ExitStack] = None) -
                 print(f"[harness] {action} POSIX stub shell -> {stub_dst}")
 
         if real is None and not stub_dst.exists():
-            print("[harness] libInjector real/stub missing under Mod package and game bin64")
+            layer = "bin/lib32" if use_bin32 else "bin64/lib64"
+            print(f"[harness] libInjector real/stub missing under Mod package and game {layer}")
             return False
 
-        # Remove stale real module at game bin64 root (keep lib64 stub).
-        stale = bin64 / "libInjector.so"
+        # Remove stale real module at game bin root (keep lib dir stub).
+        if use_bin32:
+            stale = game_dir / "bin" / "libInjector.so"
+        else:
+            stale = bin64 / "libInjector.so"
         if stale.exists() and (real is None or real.resolve() != stale.resolve()):
             _remove_stale(stale, restore)
         return True

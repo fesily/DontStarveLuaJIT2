@@ -88,6 +88,8 @@ namespace function_relocation {
         GumMemoryRange plt{};
         GumMemoryRange got_plt{};
         GumMemoryRange bss{};
+        // ELF: DT_PLTGOT base used by i386 PIC code (EBX) and GOT-slot decoding.
+        uintptr_t got_base = 0;
 #ifndef _WIN32
         GumMemoryRange ehframe{};
 #endif  
@@ -143,6 +145,8 @@ namespace function_relocation {
         // libraries loaded in the same process (which is exactly what breaks the
         // training-library call graph inside the game process).
         std::unordered_map<uintptr_t, std::string> import_slot_names;
+        // i386 lazy PLT stubs index .rel.plt by relocation order (push $imm).
+        std::vector<uintptr_t> import_slot_by_index;
 
         // Defined GLOBAL/WEAK functions from the file: name -> address. Dynamic
         // definitions referenced by PLT relocations take precedence over .symtab.

@@ -12,7 +12,7 @@
 // switch below is the single place the condition is written, and the provider
 // TU, the owning module_init and the offline tool all use it. It tests the
 // compiler's platform macros so it never depends on include order.
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(_M_X64)))
 #  define DS_SIG_HAVE_DEBUG_PROFILER 1
 #endif
 

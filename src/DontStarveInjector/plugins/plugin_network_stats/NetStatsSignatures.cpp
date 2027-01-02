@@ -12,6 +12,8 @@ using namespace ds::sig;
 
 #if defined(DS_SIG_TARGET_WINDOWS_X64)
 constexpr uint32_t kWin = kPlatformWindowsX64;
+#elif defined(DS_SIG_TARGET_LINUX_X86)
+constexpr uint32_t kLinux = kPlatformLinuxX86;
 #else
 constexpr uint32_t kLinux = kPlatformLinuxX64;
 #endif

@@ -10,7 +10,7 @@
 
 namespace ds {
 
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
     namespace {
 
         constexpr size_t entry_jump_size = 5;
@@ -82,9 +82,20 @@ namespace ds {
 
             auto *relay = page->address + page->used;
             page->used += relay_size;
-            std::array<uint8_t, relay_size> code{0xff, 0x25, 0, 0, 0, 0};
-            const auto destination = reinterpret_cast<uint64_t>(replacement);
-            std::memcpy(code.data() + 6, &destination, sizeof(destination));
+            std::array<uint8_t, relay_size> code{0xff, 0x25};
+            const auto destination = reinterpret_cast<uintptr_t>(replacement);
+            if constexpr (sizeof(uintptr_t) == 8) {
+                std::memcpy(code.data() + 6, &destination, sizeof(destination));
+            } else {
+                // i386 has no RIP-relative addressing: jmp dword ptr [abs32] reads
+                // the target from a literal slot inside this relay, preserving all
+                // registers and flags. Storing the destination directly after
+                // opcode 0xff 0x25 would instead dereference the code bytes.
+                const auto slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(relay) + 8);
+                const auto destination32 = static_cast<uint32_t>(destination);
+                std::memcpy(code.data() + 2, &slot, sizeof(slot));
+                std::memcpy(code.data() + 8, &destination32, sizeof(destination32));
+            }
             return gum_memory_patch_code(relay, code.size(), write_relay, &code) ? relay : nullptr;
         }
 
@@ -137,7 +148,7 @@ namespace ds {
         if (interceptor == nullptr || target == nullptr || replacement == nullptr || target == replacement) {
             return GUM_REPLACE_WRONG_SIGNATURE;
         }
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
         auto &state = registry();
         std::lock_guard lock(state.mutex);
         if (auto *record = find_record(state, interceptor, target); record != nullptr && record->active) {
@@ -163,7 +174,7 @@ namespace ds {
     }
 
     bool FastHook::Revert(GumInterceptor *interceptor, void *target) {
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
         auto &state = registry();
         std::lock_guard lock(state.mutex);
         auto *record = find_record(state, interceptor, target);

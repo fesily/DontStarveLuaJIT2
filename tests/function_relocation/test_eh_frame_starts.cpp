@@ -82,21 +82,42 @@ namespace {
     // Independent FDE reader (libdwarf on the file, PT_LOAD for the load bias).
     bool read_fdes(const std::filesystem::path &path, ElfFdes &out) {
         std::ifstream file(path, std::ios::binary);
-        Elf64_Ehdr header{};
-        file.read(reinterpret_cast<char *>(&header), sizeof(header));
-        if (!file || std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 ||
-            header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_phentsize != sizeof(Elf64_Phdr)) {
+        unsigned char ident[EI_NIDENT]{};
+        file.read(reinterpret_cast<char *>(ident), sizeof(ident));
+        if (!file || std::memcmp(ident, ELFMAG, SELFMAG) != 0 || ident[EI_DATA] != ELFDATA2LSB) {
             return false;
         }
+        file.clear();
+        file.seekg(0);
         uintptr_t preferred_base = UINTPTR_MAX;
-        file.seekg(header.e_phoff);
-        for (size_t i = 0; i < header.e_phnum; ++i) {
-            Elf64_Phdr ph{};
-            file.read(reinterpret_cast<char *>(&ph), sizeof(ph));
-            if (!file) return false;
-            if (ph.p_type == PT_LOAD) {
-                preferred_base = std::min(preferred_base, uintptr_t(ph.p_vaddr & ~uint64_t{0xfff}));
+        if (ident[EI_CLASS] == ELFCLASS64) {
+            Elf64_Ehdr header{};
+            file.read(reinterpret_cast<char *>(&header), sizeof(header));
+            if (!file || header.e_phentsize != sizeof(Elf64_Phdr)) return false;
+            file.seekg(header.e_phoff);
+            for (size_t i = 0; i < header.e_phnum; ++i) {
+                Elf64_Phdr ph{};
+                file.read(reinterpret_cast<char *>(&ph), sizeof(ph));
+                if (!file) return false;
+                if (ph.p_type == PT_LOAD) {
+                    preferred_base = std::min(preferred_base, uintptr_t(ph.p_vaddr & ~uint64_t{0xfff}));
+                }
             }
+        } else if (ident[EI_CLASS] == ELFCLASS32) {
+            Elf32_Ehdr header{};
+            file.read(reinterpret_cast<char *>(&header), sizeof(header));
+            if (!file || header.e_phentsize != sizeof(Elf32_Phdr)) return false;
+            file.seekg(header.e_phoff);
+            for (size_t i = 0; i < header.e_phnum; ++i) {
+                Elf32_Phdr ph{};
+                file.read(reinterpret_cast<char *>(&ph), sizeof(ph));
+                if (!file) return false;
+                if (ph.p_type == PT_LOAD) {
+                    preferred_base = std::min(preferred_base, uintptr_t(ph.p_vaddr & ~uint32_t{0xfff}));
+                }
+            }
+        } else {
+            return false;
         }
         if (preferred_base == UINTPTR_MAX) return false;
         out.preferred_base = preferred_base;
@@ -248,12 +269,18 @@ TEST_CASE("test_eh_frame_starts/loaded_pic_lua_call") {
     const auto entry = reinterpret_cast<uintptr_t>(dlsym(library.handle, "lua_gettop"));
     REQUIRE_NE(entry, 0);
     // The interior pattern still recovers the entry from the FDE boundary.
-    function_relocation::MemorySignature signature{"48 8B 47 10 48 2B 47 18", 7};
+#if defined(__i386__) || defined(_M_IX86)
+    constexpr int interior_offset = 4;
+    function_relocation::MemorySignature signature{"8b 54 24 04 8b 42 08", interior_offset};
+#else
+    constexpr int interior_offset = 7;
+    function_relocation::MemorySignature signature{"48 8B 47 10 48 2B 47 18", interior_offset};
+#endif
     signature.log = false;
     const auto raw = signature.scan(path.c_str());
     REQUIRE_NE(raw, 0);
     REQUIRE_EQ(signature.scan_function(path.c_str()), entry);
-    REQUIRE_EQ(signature.pattern_offset, 7);
+    REQUIRE_EQ(signature.pattern_offset, interior_offset);
     REQUIRE_EQ(signature.scan(path.c_str()), raw);
     REQUIRE_EQ(library.close(), 0);
 }

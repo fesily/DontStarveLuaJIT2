@@ -22,7 +22,8 @@ inline disasm::insn_type decode_xref(std::span<const uint8_t> body, size_t xref_
     const auto &x86 = insn->detail->x86;
     if (x86.op_count != 2 || x86.operands[0].type != X86_OP_REG) return {};
     const auto &op = x86.operands[1];
-    if ((insn->id == X86_INS_LEA || insn->id == X86_INS_MOV) && op.type == X86_OP_MEM && reg_is_ip(op.mem.base)) return insn;
+    if ((insn->id == X86_INS_LEA || insn->id == X86_INS_MOV) && op.type == X86_OP_MEM &&
+        (reg_is_ip(op.mem.base) || op.mem.base == X86_REG_EBX)) return insn;
     if ((insn->id == X86_INS_MOV || insn->id == X86_INS_MOVABS) && op.type == X86_OP_IMM) return insn;
     return {};
 }

@@ -74,6 +74,7 @@ namespace function_relocation {
         // Initialised to the entry so a first instruction that cannot be decoded
         // still ends the body somewhere sane.
         uintptr_t next_insn_address = address;
+        uintptr_t ebx_base = 0;
         for (const auto &insn: ds) {
             next_insn_address = insn.address + insn.size;
             if (!m.in_text(insn.address) ||
@@ -122,14 +123,34 @@ namespace function_relocation {
                 case X86_INS_SUB:
                 case X86_INS_CMP:
                     if (x86_details.operands[1].type == X86_OP_IMM) {
+#if defined(__i386__) || defined(_M_IX86)
+                        // i386 PIC prologue: call __x86.get_pc_thunk.bx; add ,%ebx.
+                        // The immediate is image-layout relative; remember EBX as the
+                        // module GOT base and do not record it as a stable constant.
+                        if (insn.id == X86_INS_ADD && m.got_base != 0 &&
+                            x86_details.op_count >= 2 &&
+                            x86_details.operands[0].type == X86_OP_REG &&
+                            x86_details.operands[0].reg == X86_REG_EBX &&
+                            insn.address + static_cast<uintptr_t>(x86_details.operands[1].imm) == m.got_base) {
+                            ebx_base = m.got_base;
+                            break;
+                        }
+#endif
                         cur_block->const_numbers.push_back(x86_details.operands[1].imm);
                     }
                     break;
                 case X86_INS_MOV:
                 case X86_INS_LEA: {
                     if (x86_details.op_count == 2) {
+                        const auto is_ebx_mem = [&](const cs_x86_op &o) {
+                            return ebx_base != 0 && o.type == X86_OP_MEM && o.mem.base == X86_REG_EBX;
+                        };
+                        const bool ebx_relative = x86_details.op_count >= 2 &&
+                                                  (is_ebx_mem(x86_details.operands[0]) ||
+                                                   is_ebx_mem(x86_details.operands[1]));
                         if (x86_details.disp != 0) {
-                            const auto is_offset = ((x86_details.operands[1].type == X86_OP_MEM &&
+                            const auto is_offset = !ebx_relative &&
+                                                   ((x86_details.operands[1].type == X86_OP_MEM &&
                                                      !reg_is_ip(x86_details.operands[1].mem.base)) ||
                                                     (x86_details.operands[0].type == X86_OP_MEM &&
                                                      !reg_is_ip(x86_details.operands[0].mem.base)));
@@ -148,6 +169,13 @@ namespace function_relocation {
                                 op.mem.index == X86_REG_INVALID &&
                                 op.mem.segment == X86_REG_INVALID) {
                                 auto target = next_insn_address + op.mem.disp;
+                                if (m.in_rodata(target))
+                                    str = read_data_string((char *) target);
+                            } else if (ebx_base != 0 && op.type == X86_OP_MEM &&
+                                       op.mem.base == X86_REG_EBX &&
+                                       op.mem.index == X86_REG_INVALID &&
+                                       op.mem.segment == X86_REG_INVALID) {
+                                auto target = ebx_base + static_cast<intptr_t>(op.mem.disp);
                                 if (m.in_rodata(target))
                                     str = read_data_string((char *) target);
                             }

@@ -34,7 +34,7 @@ inline std::filesystem::path signature_strip_shell_dirs(std::filesystem::path p)
     while (!p.empty()) {
         const auto leaf = p.filename();
         if (leaf == "bin64" || leaf == "bin" || leaf == "windows" || leaf == "linux" ||
-            leaf == "osx" || leaf == "lib64" || leaf == "shell") {
+            leaf == "osx" || leaf == "lib64" || leaf == "lib32" || leaf == "shell") {
             p = p.parent_path();
             continue;
         }
